@@ -366,6 +366,26 @@ TEST(ParameterizationEvaluate, givenWrongControlPointsSize_Throws)
       "Size of control_points must be input_dim*num_control_points");
 }
 
+TEST(ParameterizationBasisMatrix,
+     givenParameterization_ColumnsEvaluateUnitPoints)
+{
+  const int T{10};
+  const std::vector<ampc::Parameterization> params{
+      ampc::Parameterization::moveBlocking(T, 4),
+      ampc::Parameterization::linearInterp(T, 4, 1.5),
+      ampc::Parameterization::bspline(T, 3, 6),
+      ampc::Parameterization::fromBasis(T, MatrixXd::Random(T, 3))};
+  for (const auto& p : params) {
+    const MatrixXd basis{p.getBasisMatrix()};
+    ASSERT_EQ(basis.rows(), T);
+    ASSERT_EQ(basis.cols(), p.num_control_points);
+    for (int i{0}; i < p.num_control_points; ++i) {
+      const VectorXd e{VectorXd::Unit(p.num_control_points, i)};
+      EXPECT_TRUE(expectEigenNear(basis.col(i), p.evaluate(1, e), 0.0)) << p;
+    }
+  }
+}
+
 TEST(ParameterizationMoveBlocking, givenEmptyChangePoints_Throws)
 {
   const VectorXd change_points{0};
@@ -924,16 +944,6 @@ MatrixXd coxDeBoorBasis(int T, int p, const VectorXd& knots)
   return basis;
 }
 
-// Dense basis from the stored band
-MatrixXd bandBasis(const ampc::Parameterization& p)
-{
-  MatrixXd basis{MatrixXd::Zero(p.horizon_steps, p.num_control_points)};
-  for (int k{0}; k < p.horizon_steps; ++k)
-    basis.row(k).segment(p.band_start(k), p.band_width) =
-        p.band_weights.col(k).transpose();
-  return basis;
-}
-
 // Smallest over largest singular value (0 when there are more columns than
 // rows, which can not have full column rank)
 double inverseCondition(const MatrixXd& basis)
@@ -968,7 +978,7 @@ TEST(ParameterizationRank, givenRepeatedInteriorKnots_EigenMatchesCoxDeBoor)
         const auto param{ampc::Parameterization::bspline(T, p, active)};
         ++num_accepted;
         const MatrixXd expected{coxDeBoorBasis(T, p, param.knots)};
-        EXPECT_TRUE(expectEigenNear(bandBasis(param), expected, 1e-14))
+        EXPECT_TRUE(expectEigenNear(param.getBasisMatrix(), expected, 1e-14))
             << "p = " << p << ", mult = " << mult << ", t = " << t;
         EXPECT_GT(inverseCondition(expected), 1e-6);
 
@@ -1083,7 +1093,7 @@ TEST(ParameterizationRank, givenRandomKnots_AcceptedIffBasisHasFullRank)
       ++num_accepted;
       for (Index i{p + 1}; i + 1 < knots.size() - p; ++i)
         num_repeated += knots(i) == knots(i - 1);
-      ASSERT_TRUE(expectEigenNear(bandBasis(param), expected, 1e-13))
+      ASSERT_TRUE(expectEigenNear(param.getBasisMatrix(), expected, 1e-13))
           << "trial " << trial;
       min_accepted = std::min(min_accepted, inv_cond);
       ASSERT_GT(inv_cond, 1e-12) << "trial " << trial;
@@ -1111,7 +1121,7 @@ TEST(ParameterizationRank, givenSubSampleGeometricInterval_Accepts)
   // point still has its own sample
   const auto p{ampc::Parameterization::bspline(20, 1, 5, 3.0)};
   EXPECT_LT(p.knots(2) - p.knots(1), 1.0);
-  EXPECT_GT(inverseCondition(bandBasis(p)), 1e-3);
+  EXPECT_GT(inverseCondition(p.getBasisMatrix()), 1e-3);
   EXPECT_EQ(ampc::Parameterization::makeClampedKnots(20, 1, 5, 3.0), p.knots);
   EXPECT_NO_THROW(ampc::Parameterization::moveBlocking(20, 4, 3.0));
   EXPECT_NO_THROW(ampc::Parameterization::linearInterp(20, 5, 1.0 / 3.0));
@@ -1123,7 +1133,7 @@ TEST(ParameterizationFromBasis, givenBasis_StoresDenseBand)
 {
   const int T{10}, m{2};
   const auto bspline{ampc::Parameterization::bspline(T, 2, 5)};
-  const MatrixXd basis{bandBasis(bspline)};
+  const MatrixXd basis{bspline.getBasisMatrix()};
   const auto param{ampc::Parameterization::fromBasis(T, basis)};
 
   EXPECT_EQ(param.type, ampc::Parameterization::Type::Custom);
@@ -1135,7 +1145,7 @@ TEST(ParameterizationFromBasis, givenBasis_StoresDenseBand)
   EXPECT_EQ(param.band_width, 5);
   EXPECT_TRUE(param.band_start.isZero());
   EXPECT_TRUE(expectEigenNear(param.band_weights, basis.transpose(), 0.0));
-  EXPECT_TRUE(expectEigenNear(bandBasis(param), basis, 0.0));
+  EXPECT_TRUE(expectEigenNear(param.getBasisMatrix(), basis, 0.0));
 
   const VectorXd ctrls{VectorXd::LinSpaced(m * 5, -1, 2)};
   EXPECT_TRUE(expectEigenNear(param.evaluate(m, ctrls),

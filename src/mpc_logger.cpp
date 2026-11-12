@@ -292,11 +292,8 @@ void MPCLogger::captureMPCSnapshot()
 
   // the sampled basis row by row (horizon_steps x num_control_points), for
   // every parameterization, so logged control points can be evaluated offline
-  Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor> basis{
-      Eigen::MatrixXd::Zero(param.horizon_steps, param.num_control_points)};
-  for (int k{0}; k < param.horizon_steps; ++k)
-    basis.row(k).segment(param.band_start(k), param.band_width) =
-        param.band_weights.col(k).transpose();
+  const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>
+      basis{param.getBasisMatrix()};
   setBuiltinMetadata("basis", Eigen::VectorXd{Eigen::Map<const Eigen::VectorXd>{
                                   basis.data(), basis.size()}});
 

@@ -545,6 +545,21 @@ class Parameterization:
             input_traj (vector): The evaluated input trajectory.
         """
 
+    def getBasisMatrix(
+        self,
+    ) -> typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, n]"]:
+        """
+        Dense sampled basis, the matrix fromBasis() takes.
+
+        Entry (k, i) is the weight of control point i in the input at step k, so for one
+        input the trajectory is the basis times the control points. Assembled from the
+        band (see band_weights) on each call, so it allocates; keep it out of control
+        loops.
+
+        Returns:
+            basis (matrix): Basis of size horizon_steps x num_control_points.
+        """
+
     @property
     def band_start(
         self,

@@ -74,15 +74,6 @@ void ChannelMatrix::add(const VectorParameterization& input_param,
   f.addControlMatrix(P_c_, P_c_values_);
 }
 
-MatrixXd sampledBasis(const Parameterization& param)
-{
-  MatrixXd Phi{MatrixXd::Zero(param.horizon_steps, param.num_control_points)};
-  for (int k{0}; k < param.horizon_steps; ++k)
-    for (int i{0}; i < param.band_width; ++i)
-      Phi(k, param.band_start(k) + i) = param.band_weights(i, k);
-  return Phi;
-}
-
 // ---- InputTrajectoryCost ----------------------------------------------------
 
 InputTrajectoryCost::InputTrajectoryCost(
@@ -90,7 +81,7 @@ InputTrajectoryCost::InputTrajectoryCost(
     input_param_{input_param},
     G_{[&input_param] {
       // Construction only: G = Phi^T Phi
-      const MatrixXd Phi{sampledBasis(input_param.parameterization())};
+      const MatrixXd Phi{input_param.parameterization().getBasisMatrix()};
       return MatrixXd{Phi.transpose() * Phi};
     }()},
     q_c_{VectorXd::Zero(input_param.numCoefficients())}
@@ -131,7 +122,7 @@ void InputTrajectoryCost::updateVector(const MPCData& d,
 // ---- InputRateCost ----------------------------------------------------------
 
 InputRateCost::InputRateCost(const VectorParameterization& input_param) :
-    InputRateCost{input_param, sampledBasis(input_param.parameterization())}
+    InputRateCost{input_param, input_param.parameterization().getBasisMatrix()}
 {}
 
 InputRateCost::InputRateCost(const VectorParameterization& input_param,
@@ -362,7 +353,7 @@ SlewBounds::SlewBounds(const VectorParameterization& input_param,
   // Construction only: the sampled differences D Phi, k = 1, ..., T-1,
   // omitting rows that are negligible next to the largest (e.g. where a custom
   // basis has decayed), as the input bounds of a custom basis do
-  const MatrixXd Phi{sampledBasis(param)};
+  const MatrixXd Phi{param.getBasisMatrix()};
   const Index num_steps{Phi.rows() - 1};
   if (num_steps <= 0)
     return;

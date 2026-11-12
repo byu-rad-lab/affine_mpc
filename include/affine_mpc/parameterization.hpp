@@ -241,6 +241,17 @@ public:
            const Eigen::Ref<const Eigen::VectorXd>& control_points) const;
 
   /**
+   * @brief Dense sampled basis, the matrix fromBasis() takes.
+   *
+   *   Entry (k, i) is the weight of control point i in the input at step k,
+   *   so for one input the trajectory is the basis times the control points.
+   *   Assembled from the band (see band_weights) on each call, so it
+   *   allocates; keep it out of control loops.
+   * @return Basis of size horizon_steps x num_control_points.
+   */
+  Eigen::MatrixXd getBasisMatrix() const;
+
+  /**
    * @brief Static method for generating a clamped knot vector with uniform or
    *   geometrically spaced active knots (the knots used by the factories).
    *   Useful for generating a starting point that can be modified for custom

@@ -546,6 +546,15 @@ VectorXd Parameterization::evaluate(
   return u_traj;
 }
 
+MatrixXd Parameterization::getBasisMatrix() const
+{
+  MatrixXd basis{MatrixXd::Zero(horizon_steps, num_control_points)};
+  for (int k{0}; k < horizon_steps; ++k)
+    basis.row(k).segment(band_start(k), band_width) =
+        band_weights.col(k).transpose();
+  return basis;
+}
+
 Eigen::VectorXd Parameterization::makeClampedKnots(int horizon_steps,
                                                    int degree,
                                                    int num_control_points,

@@ -309,6 +309,8 @@ A [custom basis](#custom-bases) always bounds the sampled inputs, whatever the m
     auto param = Parameterization::fromBasis(horizon_steps, basis)  // Eigen::MatrixXd, horizon_steps x num_control_points
     ```
 
+`getBasisMatrix()` returns $\Phi$ for any parameterization, B-splines included, e.g. to plot the basis functions or compare bases.
+
 The basis must have finite entries and full column rank, tested by its singular values: the smallest must exceed $10^{-9}$ times the largest.
 Full rank does not make the QP well conditioned, since the condition number of the QP Hessian grows like the square of that of $\Phi$.
 For example, many Laguerre functions with a pole close to 1 pass the rank test, yet can make the QP so badly conditioned that OSQP fails to converge.

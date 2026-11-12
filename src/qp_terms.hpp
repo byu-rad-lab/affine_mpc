@@ -142,11 +142,6 @@ private:
   Eigen::VectorXd P_c_values_;
 };
 
-/// The basis sampled densely: Phi(k, i) is the weight of control point i in
-/// the input at step k (horizon_steps x num_control_points). For construction
-/// only.
-Eigen::MatrixXd sampledBasis(const Parameterization& param);
-
 /// 1/2 sum_k (u_k - u_ref,k)^T R (u_k - u_ref,k) over the sampled inputs
 /// k = 0, ..., T-1 (InputCostMode::Trajectory).
 ///
