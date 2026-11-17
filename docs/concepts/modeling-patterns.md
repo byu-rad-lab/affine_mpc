@@ -56,6 +56,56 @@ Longer delays add one block of past inputs per step.
 Pass the augmented state (the measured state and the inputs already sent) to `solve()`.
 Give the input part of the state zero weight in `Q` (weights only need to be non-negative), and use the input limits as usual since $\bm{u}_k$ is still the decision.
 
+## Change of State Coordinates
+
+Weighting a combination of states, such as the stretch of a spring between two masses or an output $\bm{y} = C \bm{x}$, would take off-diagonal entries in the state weight $Q$.
+The library keeps $Q$ diagonal, since off-diagonal entries make $P$ more work to build in the condensed formulation and add nonzeros to $P$ in the sparse formulation.
+Instead, change the state coordinates so that the combination is a state.
+
+Choose a new state $\bm{z}$ whose coordinates include the combinations to weight, and form the invertible matrix $T$ with $\bm{z} = T \bm{x}$.
+The model in $\bm{z}$ is
+
+$$
+\bm{z}_{k+1} = A_z \bm{z}_k + B_z \bm{u}_k + \bm{w}_z,
+\qquad
+A_z = T A T^{-1}, \quad B_z = T B, \quad \bm{w}_z = T \bm{w}.
+$$
+
+For a continuous-time model, transform $A_{\mathrm{c}}$, $B_{\mathrm{c}}$, and $\bm{w}_{\mathrm{c}}$ the same way before discretizing.
+Then use $\bm{z}$ wherever the library takes a state:
+
+1. Set the model $(A_z, B_z, \bm{w}_z)$, $Q$ for $\bm{z}$, the reference $T \bm{x}_{\mathrm{ref}}$, and the state limits for $\bm{z}$.
+1. Pass $T \bm{x}_0$ to `solve()`.
+1. Convert predicted states back with $\bm{x}_k = T^{-1} \bm{z}_k$ if you need them.
+   Inputs are unchanged, and the logger records $\bm{z}$.
+
+**Example.**
+Two masses on a spring have the state $\bm{x} = (p_1, p_2, v_1, v_2)$.
+To weight the stretch $p_1 - p_2$ and the position $p_2$, use $\bm{z} = (p_1 - p_2, p_2, v_1, v_2)$:
+
+$$
+T = \begin{bmatrix}
+1 & -1 & 0 & 0 \\
+0 & 1 & 0 & 0 \\
+0 & 0 & 1 & 0 \\
+0 & 0 & 0 & 1
+\end{bmatrix}.
+$$
+
+**State limits.**
+State limits apply to the coordinates of $\bm{z}$, such as the stretch and $p_2$ in the example, so where possible, choose $\bm{z}$ to include the quantities you need to limit.
+To limit a quantity that is not a coordinate of $\bm{z}$, such as $p_1 = z_1 + z_2$, use [general and terminal constraints](problem-formulation.md#general-linear-constraints).
+These are hard only, and at $k = 0$ a constraint on the state alone involves only the measured state $\bm{x}_0$, so the QP is infeasible whenever $\bm{x}_0$ violates it (see the warning there).
+
+**Terminal weight.**
+A terminal weight $Q_{\mathrm{f}}$ for $\bm{x}$ becomes $T^{-\T} Q_{\mathrm{f}} T^{-1}$ for $\bm{z}$, which is dense in general (see [Terminal Cost](problem-formulation.md#terminal-cost)).
+`solveDARE(A_z, B_z, Q, R)` with the weight $Q$ for $\bm{z}$ gives the terminal weight for $\bm{z}$ directly.
+
+**Limitations:**
+
+- $A_z$ and $B_z$ can have more nonzeros than $A$ and $B$, and in the sparse formulation the model entries are entries of the QP's constraint matrix (see [Runtime Updates](runtime-updates.md)).
+- A change of state coordinates does not cover outputs that depend on the input, $\bm{y} = C \bm{x} + D \bm{u}$ with $D \neq 0$.
+
 ## Deviation Form for Other Bases
 
 The patterns above use absolute inputs, which works because every built-in parameterization can hold a constant input.

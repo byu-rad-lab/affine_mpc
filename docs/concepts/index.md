@@ -115,7 +115,7 @@ The weighted norm used above is defined as $\: \left\lVert \bm{y} \right\rVert^2
 - [Input Parameterization](input-parameterization.md): supported parameterizations and how they are implemented through B-splines.
 - [QP Formulation](qp-formulation.md): conversion from MPC to QP.
 - [Runtime Updates](runtime-updates.md): OSQP sparsity rules and what may change between solves.
-- [Modeling Patterns](modeling-patterns.md): operating points, offset-free tracking, input delay, and deviation form.
+- [Modeling Patterns](modeling-patterns.md): operating points, offset-free tracking, input delay, changes of state coordinates, and deviation form.
 - [Model Update Strategies](model-updates.md): when to update the model of a nonlinear plant relative to the state measurement, and where the library work goes in each case.
 
 <!-- ## Practical Takeaway -->

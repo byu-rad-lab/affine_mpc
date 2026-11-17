@@ -29,6 +29,7 @@ $$
 $$
 
 This generates a dynamically feasible input trajectory by minimizing state tracking error while respecting input limits.
+$Q$ is diagonal; to weight combinations of states, change the state coordinates (see [Change of State Coordinates](modeling-patterns.md#change-of-state-coordinates)).
 In `affine_mpc`, the parameterization mapping function $g_k$ is implemented with B-splines,
 so saturating the control points saturates the entire input trajectory as well
 (due to the convex hull property of B-splines).
