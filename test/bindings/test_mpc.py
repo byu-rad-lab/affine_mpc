@@ -710,3 +710,20 @@ def test_slew_bounds_requires_mode_for_set_slew_rate():
     mpc = ampc.MPC(2, 1, ampc.Parameterization.linearInterp(10, 4))
     with pytest.raises(RuntimeError, match="Slew rate is not enabled"):
         mpc.setSlewRate(slew_rate=np.array([0.5]))
+
+
+def test_solve_dare_matches_scipy():
+    scipy_linalg = pytest.importorskip("scipy.linalg")
+    Ad, Bd, _ = ampc.Discretizer(2, 1).discretize(
+        Ac=np.array([[0.0, 1.0], [-0.6, -0.1]]),
+        Bc=np.array([0.0, 0.2]),
+        wc=np.zeros(2),
+        dt=0.1,
+    )
+    Q, R = np.diag([1.0, 0.1]), np.array([[0.01]])
+    P = ampc.solveDARE(A=Ad, B=Bd, Q=Q, R=R)
+    np.testing.assert_allclose(
+        P, scipy_linalg.solve_discrete_are(Ad, Bd, Q, R), rtol=1e-9
+    )
+    with pytest.raises(ValueError, match="stabilizing"):
+        ampc.solveDARE(np.diag([1.5, 0.5]), np.array([[0.0], [1.0]]), Q, R)

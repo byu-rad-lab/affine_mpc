@@ -12,6 +12,7 @@ PYBIND11_MODULE(_bindings, m)
   moduleAddOptions(m);
   moduleAddParameterization(m);
   moduleAddDiscretizer(m);
+  moduleAddRiccati(m);
   moduleAddOsqpSettings(m);
   moduleAddDaqpSettings(m);
   moduleAddSolveStatus(m);

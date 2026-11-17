@@ -60,6 +60,7 @@ add_library(${PROJECT_NAME}
   src/osqp_solver.cpp
   src/vector_parameterization.cpp
   src/discretizer.cpp
+  src/riccati.cpp
   src/mpc.cpp
   src/formulation.cpp
   src/qp_terms.cpp
@@ -174,6 +175,7 @@ if(AFFINE_MPC_BUILD_TESTS)
     test/affine_mpc/qp_solver_tests.cpp
     test/affine_mpc/parameterization_tests.cpp
     test/affine_mpc/discretizer_tests.cpp
+    test/affine_mpc/riccati_tests.cpp
     test/affine_mpc/mpc_tests.cpp
     test/affine_mpc/condensed_mpc_tests.cpp
     test/affine_mpc/sparse_mpc_tests.cpp
