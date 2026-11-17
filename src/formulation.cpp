@@ -207,6 +207,9 @@ CondensedFormulation::CondensedFormulation(
     v_{VectorXd::Zero(nx_)},
     weighted_S_{nx_, nc_},
     weighted_state_err_{nx_},
+    weighted_S_T_{n_, nc_},
+    terminal_err_{n_},
+    weighted_terminal_err_{n_},
     band_rows_{bandRows(band_cols_, n_, nc_)},
     product_{chooseStateCostProduct(band_rows_, nx_, nc_)}
 {}
@@ -287,6 +290,27 @@ void CondensedFormulation::addStateQuadraticVector(const Ref<const VectorXd>& Q,
     ownQ().noalias() += S_.transpose() * weighted_state_err_;
   q_.stale = false;
   q_.written = true;
+}
+
+void CondensedFormulation::addTerminalStateQuadraticMatrix(
+    const Ref<const MatrixXd>& Q_o)
+{
+  // P += S_T^T Q_o S_T. The last step's state depends on every control point,
+  // so S_T is dense.
+  const auto S_T{S_.bottomRows(n_)};
+  weighted_S_T_.noalias() = Q_o * S_T;
+  startPartialWrite(P_, ownP());
+  ownP().noalias() += S_T.transpose() * weighted_S_T_;
+}
+
+void CondensedFormulation::addTerminalStateQuadraticVector(
+    const Ref<const MatrixXd>& Q_o, const Ref<const VectorXd>& r_T)
+{
+  // q += S_T^T Q_o (v_T - r_T)
+  terminal_err_ = v_.tail(n_) - r_T;
+  weighted_terminal_err_.noalias() = Q_o * terminal_err_;
+  startPartialWrite(q_, ownQ());
+  ownQ().noalias() += S_.bottomRows(n_).transpose() * weighted_terminal_err_;
 }
 
 void CondensedFormulation::addControlQuadraticMatrix(
@@ -537,6 +561,12 @@ RowBlock SparseFormulation::declare(QPLayout& layout)
   for (int i{nc_}; i < nc_ + nx_; ++i)
     P_state_entries_.declare(i, i);
   layout.declareP(P_state_entries_);
+  const int terminal{nc_ + nx_ - n_}; // the first column of x_T
+  P_terminal_entries_.reserve(static_cast<std::size_t>(n_ * (n_ - 1) / 2));
+  for (int j{1}; j < n_; ++j)
+    for (int i{0}; i < j; ++i)
+      P_terminal_entries_.declare(terminal + i, terminal + j);
+  layout.declareP(P_terminal_entries_);
 
   // the dynamics rows (the first rows of A)
   const RowBlock rows{layout.addRows(nx_)};
@@ -610,6 +640,7 @@ void SparseFormulation::endOwnCostMatrix()
 {
   finish(P_ctrl_, P_ctrl_entries_);
   finish(P_state_, P_state_entries_);
+  finish(P_terminal_, P_terminal_entries_);
 }
 
 void SparseFormulation::endOwnCostVector()
@@ -628,6 +659,26 @@ void SparseFormulation::addStateQuadraticVector(const Ref<const VectorXd>& Q,
 {
   // Products with a DiagonalMatrix copy it (a heap allocation) in Eigen 3.4
   assignOrAdd(q_state_, qp_.q.segment(nc_, nx_), -Q.cwiseProduct(r));
+}
+
+void SparseFormulation::addTerminalStateQuadraticMatrix(
+    const Ref<const MatrixXd>& Q_o)
+{
+  // the declared entries are the upper triangle, column by column
+  startPartialWrite(P_terminal_, P_terminal_entries_);
+  Index i{0};
+  for (Index col{1}; col < n_; ++col)
+    for (Index row{0}; row < col; ++row)
+      P_terminal_entries_.set(i++, Q_o(row, col));
+}
+
+void SparseFormulation::addTerminalStateQuadraticVector(
+    const Ref<const MatrixXd>& Q_o, const Ref<const VectorXd>& r_T)
+{
+  // q_T -= Q_o r_T
+  auto q_T{qp_.q.segment(nc_ + nx_ - n_, n_)};
+  startPartialWrite(q_state_, qp_.q.segment(nc_, nx_));
+  q_T.noalias() -= Q_o * r_T;
 }
 
 void SparseFormulation::addControlQuadraticMatrix(const Ref<const VectorXd>& R)

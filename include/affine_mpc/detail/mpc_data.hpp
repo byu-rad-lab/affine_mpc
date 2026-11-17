@@ -167,6 +167,7 @@ struct MPCData
       Bd{Eigen::MatrixXd::Zero(state_dim, input_dim)},
       wd{Eigen::VectorXd::Zero(state_dim)},
       Q_big{state_dim * horizon_steps},
+      Qf_offdiag{Eigen::MatrixXd::Zero(state_dim, state_dim)},
       x_ref{Eigen::VectorXd::Zero(state_dim * horizon_steps)},
       u_min{Eigen::VectorXd::Constant(input_dim, -inf)},
       u_max{Eigen::VectorXd::Constant(input_dim, inf)},
@@ -221,6 +222,11 @@ struct MPCData
 
   /// state weights over the horizon (the last block is the terminal weight)
   Eigen::DiagonalMatrix<double, Eigen::Dynamic> Q_big;
+  /// off-diagonal part of the terminal weight (zero diagonal; its diagonal is
+  /// the last block of Q_big), used when Qf_dense
+  Eigen::MatrixXd Qf_offdiag;
+  /// whether the terminal weight has nonzero off-diagonal entries
+  bool Qf_dense{false};
   /// input weights for every control point (InputCostMode::ControlPoints)
   Eigen::DiagonalMatrix<double, Eigen::Dynamic> R_big;
   /// diagonal input weights, one per input (InputCostMode::Trajectory)

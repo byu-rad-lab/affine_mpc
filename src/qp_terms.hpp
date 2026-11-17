@@ -75,7 +75,8 @@ struct ConstantEntries
   }
 };
 
-/// 1/2 sum_k (x_k - x_ref,k)^T Q_k (x_k - x_ref,k), with Q_{T-1} = Q_f.
+/// 1/2 sum_k (x_k - x_ref,k)^T Q_k (x_k - x_ref,k), with Q_{T-1} = Q_f (Q_k
+/// diagonal for k < T - 1; Q_f diagonal, or dense when d.Qf_dense).
 class StateCost final : public QPTerm
 {
 public:

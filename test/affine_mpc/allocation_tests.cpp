@@ -182,6 +182,22 @@ void checkNoAllocationsAfterInitialize(const ampc::Parameterization& param,
   }
   mpc.setStateWeights(Vector2d{2.0, 0.2});
   EXPECT_EQ(countAllocations([&] { status = solve(); }), 0u) << "weights";
+  // a diagonal terminal weight, as a vector or a matrix, is set without
+  // allocating
+  EXPECT_EQ(countAllocations([&] {
+              mpc.setStateWeights(Vector2d{2.0, 0.2}, Vector2d{3, 1});
+            }),
+            0u)
+      << "setStateWeights(Q, Qf)";
+  Matrix2d Qf;
+  Qf << 3.0, 0.0, 0.0, 1.0;
+  EXPECT_EQ(countAllocations([&] { mpc.setStateWeightsTerminal(Qf); }), 0u)
+      << "setStateWeightsTerminal() with a diagonal matrix";
+  // a dense terminal weight (the setter allocates), kept for the updates below
+  Qf << 3.0, 0.5, 0.5, 1.0;
+  mpc.setStateWeightsTerminal(Qf);
+  EXPECT_EQ(countAllocations([&] { status = solve(); }), 0u)
+      << "dense terminal weight";
   mpc.setModelContinuous2Discrete(1.1 * Ac, Bc, Vector2d{0.0, 0.01}, 0.1);
   EXPECT_EQ(countAllocations([&] { status = solve(); }), 0u) << "model";
   mpc.setModelOffsetDiscrete(Vector2d{0.0, 0.02});

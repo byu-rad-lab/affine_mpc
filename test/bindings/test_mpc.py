@@ -33,9 +33,10 @@ def test_mpc_interface():
         mpc.propagateModel(x=np.zeros(n), u=np.ones(m), x_next=x_next)
 
         mpc.setWeights(Q_diag=np.ones(n), R_diag=np.ones(m))
-        mpc.setWeights(Q_diag=np.ones(n), Qf_diag=np.ones(n), R_diag=np.ones(m))
+        mpc.setWeights(Q_diag=np.ones(n), R_diag=np.ones(m), Qf=np.ones(n))
         mpc.setStateWeights(Q_diag=np.ones(n))
-        mpc.setStateWeights(Q_diag=np.ones(n), Qf_diag=np.ones(n))
+        mpc.setStateWeights(Q_diag=np.ones(n), Qf=np.ones(n))
+        mpc.setStateWeightsTerminal(Qf=np.ones(n))
         mpc.setInputWeights(R_diag=np.ones(m))
 
         mpc.setReferenceState(x_step=np.ones(n))
@@ -112,11 +113,39 @@ def test_mpc_getters_return_set_values():
     assert np.all(mpc.getSlewRate() == np.inf)
 
     Q, Qf, R = np.array([1.0, 2.0]), np.array([3.0, 4.0]), np.array([0.5, 0.6])
-    mpc.setWeights(Q_diag=Q, Qf_diag=Qf, R_diag=R)
+    mpc.setWeights(Q_diag=Q, R_diag=R, Qf=Qf)
     np.testing.assert_array_equal(mpc.getStateWeights(), Q)
     # the 3-argument setWeights used to drop Qf_diag
-    np.testing.assert_array_equal(mpc.getTerminalStateWeights(), Qf)
+    np.testing.assert_array_equal(mpc.getStateWeightsTerminal(), np.diag(Qf))
     np.testing.assert_array_equal(mpc.getInputWeights(), R)
+    # Qf is its diagonal, as an (n,) or (n, 1) array, or the full matrix
+    for shape in [(n,), (n, 1)]:
+        for i, set_Qf in enumerate(
+            [
+                lambda Qf: mpc.setWeights(Q_diag=Q, R_diag=R, Qf=Qf),
+                lambda Qf: mpc.setStateWeights(Q_diag=Q, Qf=Qf),
+                lambda Qf: mpc.setStateWeightsTerminal(Qf=Qf),
+            ]
+        ):
+            Qf_diag = np.array([5.0, 6.0]) + i
+            set_Qf(Qf_diag.reshape(shape))
+            np.testing.assert_array_equal(
+                mpc.getStateWeightsTerminal(), np.diag(Qf_diag)
+            )
+    Qf_dense = np.array([[3.0, 0.5], [0.5, 4.0]])
+    mpc.setStateWeightsTerminal(Qf=Qf_dense)
+    np.testing.assert_array_equal(mpc.getStateWeightsTerminal(), Qf_dense)
+    mpc.setStateWeights(Q_diag=Q, Qf=np.diag(Qf))
+    np.testing.assert_array_equal(mpc.getStateWeightsTerminal(), np.diag(Qf))
+    with pytest.raises(ValueError, match="symmetric"):
+        mpc.setStateWeightsTerminal(np.array([[1.0, 0.5], [0.0, 1.0]]))
+    with pytest.raises(ValueError, match="semidefinite"):
+        mpc.setStateWeightsTerminal(np.array([[1.0, 2.0], [2.0, 1.0]]))
+    with pytest.raises(ValueError, match=r"2x1 \(its diagonal\) or 2x2, got 1x2"):
+        mpc.setStateWeightsTerminal(np.array([[3.0, 4.0]]))
+    with pytest.raises(TypeError):
+        mpc.setWeights(Q_diag=Q, Qf_diag=Qf, R_diag=R)  # renamed to Qf
+    mpc.setWeights(Q_diag=Q, R_diag=R, Qf=Qf)
 
     mpc.setInputLimits(u_min=-np.ones(m), u_max=np.ones(m))
     mpc.setStateLimits(x_min=-5 * np.ones(n), x_max=5 * np.ones(n))

@@ -126,9 +126,10 @@ TEST(MPCTester, givenConfiguration_GettersReturnSetValues)
   EXPECT_TRUE(base.getPreviousInput().isZero());
 
   const Vector2d Q{1.0, 2.0}, Qf{3.0, 4.0}, R{0.5, 0.6};
-  base.setWeights(Q, Qf, R);
+  base.setWeights(Q, R, Qf);
   ASSERT_TRUE(expectEigenNear(base.getStateWeights(), Q, 0.0));
-  ASSERT_TRUE(expectEigenNear(base.getTerminalStateWeights(), Qf, 0.0));
+  ASSERT_TRUE(expectEigenNear(base.getStateWeightsTerminal(),
+                              MatrixXd{Qf.asDiagonal()}, 0.0));
   ASSERT_TRUE(expectEigenNear(base.getInputWeights(), R, 0.0));
 
   const Vector2d u_min{-1.0, -2.0}, u_max{1.0, 2.0};
@@ -229,8 +230,10 @@ TEST(MPCTester, givenSetters_MarkTheirChangeCategoriesOnly)
               "setInputWeights");
   expectMarks([&] { base.setWeights(v2, v1); }, DataChange::Weights,
               "setWeights");
-  expectMarks([&] { base.setWeights(v2, v2, v1); }, DataChange::Weights,
-              "setWeights(Q, Qf, R)");
+  expectMarks([&] { base.setWeights(v2, v1, v2); }, DataChange::Weights,
+              "setWeights(Q, R, Qf)");
+  expectMarks([&] { base.setStateWeightsTerminal(v2); }, DataChange::Weights,
+              "setStateWeightsTerminal");
   expectMarks([&] { base.setReferenceState(v2); }, DataChange::References,
               "setReferenceState");
   expectMarks([&] { base.setReferenceStateTrajectory(VectorXd::Ones(10)); },
@@ -740,7 +743,7 @@ TEST(MPCTester, givenAllWeights_FormsQbigWithTerminalCostCorrectly)
       expectEigenNear(R_big_diag_expected, base.getRbig().diagonal(), 1e-15));
 
   // Specify Qf
-  base.setWeights(Q, Qf, R);
+  base.setWeights(Q, R, Qf);
   Q_big_diag_expected << Q, Q, Q, Qf;
   R_big_diag_expected.setConstant(R(0));
 
@@ -958,7 +961,7 @@ TEST(MPCTester, givenInvalidStateWeights_Throws)
   // same test but on Qf
   expectInvalidArgumentWithMessage(
       [&base, &Q, &Q2]() { base.setStateWeights(Q2, Q); },
-      "State weights must be non-negative");
+      "Qf must have a non-negative diagonal");
 }
 
 TEST(MPCTester, givenInvalidInputWeights_Throws)
@@ -1008,7 +1011,7 @@ TEST(MPCTester, givenWrongSizeArguments_Throws)
   expectInvalidArgumentWithMessage([&]() { base.setStateWeights(x3); },
                                    "Q_diag must have size 2");
   expectInvalidArgumentWithMessage([&]() { base.setStateWeights(x2, x3); },
-                                   "Qf_diag must have size 2");
+                                   "Qf must be 2x1 (its diagonal) or 2x2");
   expectInvalidArgumentWithMessage([&]() { base.setInputWeights(u2); },
                                    "R_diag must have size 1");
 

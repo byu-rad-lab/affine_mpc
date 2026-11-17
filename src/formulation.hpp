@@ -253,6 +253,15 @@ public:
   virtual void
   addStateQuadraticVector(const Eigen::Ref<const Eigen::VectorXd>& Q,
                           const Eigen::Ref<const Eigen::VectorXd>& r) = 0;
+  /// Matrix part of 1/2 (x_T - r_T)^T Q_o (x_T - r_T) on the terminal state,
+  /// Q_o symmetric with a zero diagonal (the off-diagonal part of a dense
+  /// terminal weight, whose diagonal is in addStateQuadraticMatrix()).
+  virtual void addTerminalStateQuadraticMatrix(
+      const Eigen::Ref<const Eigen::MatrixXd>& Q_o) = 0;
+  /// Vector part of the same cost, with the terminal reference r_T.
+  virtual void addTerminalStateQuadraticVector(
+      const Eigen::Ref<const Eigen::MatrixXd>& Q_o,
+      const Eigen::Ref<const Eigen::VectorXd>& r_T) = 0;
   /// Matrix part of 1/2 (c - c_ref)^T diag(R) (c - c_ref).
   virtual void
   addControlQuadraticMatrix(const Eigen::Ref<const Eigen::VectorXd>& R) = 0;
@@ -373,6 +382,11 @@ public:
   void
   addStateQuadraticVector(const Eigen::Ref<const Eigen::VectorXd>& Q,
                           const Eigen::Ref<const Eigen::VectorXd>& r) override;
+  void addTerminalStateQuadraticMatrix(
+      const Eigen::Ref<const Eigen::MatrixXd>& Q_o) override;
+  void addTerminalStateQuadraticVector(
+      const Eigen::Ref<const Eigen::MatrixXd>& Q_o,
+      const Eigen::Ref<const Eigen::VectorXd>& r_T) override;
   void addControlQuadraticMatrix(
       const Eigen::Ref<const Eigen::VectorXd>& R) override;
   void addControlQuadraticVector(
@@ -428,6 +442,10 @@ private:
   Eigen::VectorXd v_;
   Eigen::MatrixXd weighted_S_;         // diag(Q) S, avoids a temp for P
   Eigen::VectorXd weighted_state_err_; // diag(Q) (v - r), avoids a temp
+  // Q_o S_T (S_T: the rows of S for x_T), v_T - r_T, and Q_o (v_T - r_T), for
+  // a dense terminal weight
+  Eigen::MatrixXd weighted_S_T_;
+  Eigen::VectorXd terminal_err_, weighted_terminal_err_;
   // The first row of S that can be nonzero in each column (the first row of
   // the first step whose state the column's control point affects)
   const std::vector<int> band_rows_;
@@ -474,6 +492,11 @@ public:
   void
   addStateQuadraticVector(const Eigen::Ref<const Eigen::VectorXd>& Q,
                           const Eigen::Ref<const Eigen::VectorXd>& r) override;
+  void addTerminalStateQuadraticMatrix(
+      const Eigen::Ref<const Eigen::MatrixXd>& Q_o) override;
+  void addTerminalStateQuadraticVector(
+      const Eigen::Ref<const Eigen::MatrixXd>& Q_o,
+      const Eigen::Ref<const Eigen::VectorXd>& r_T) override;
   void addControlQuadraticMatrix(
       const Eigen::Ref<const Eigen::VectorXd>& R) override;
   void addControlQuadraticVector(
@@ -497,7 +520,10 @@ public:
                       const Eigen::Ref<const Eigen::VectorXd>& hi) override;
 
 private:
-  void beginOwnCostMatrix() override { P_ctrl_.stale = P_state_.stale = true; }
+  void beginOwnCostMatrix() override
+  {
+    P_ctrl_.stale = P_state_.stale = P_terminal_.stale = true;
+  }
   void endOwnCostMatrix() override;
   void beginOwnCostVector() override { q_ctrl_.stale = q_state_.stale = true; }
   void endOwnCostVector() override;
@@ -531,12 +557,15 @@ private:
     }
   };
 
-  // The state cost only has diagonal entries in P, so the cost parts are the
-  // control point block of P (its declared entries), the state block of P's
-  // diagonal, and the two blocks of q.
-  CostPart P_ctrl_, P_state_, q_ctrl_, q_state_;
+  // The cost parts are the control point block of P (its declared entries),
+  // the state block of P's diagonal, the terminal state block of P above the
+  // diagonal (a dense terminal weight), and the two blocks of q.
+  CostPart P_ctrl_, P_state_, P_terminal_, q_ctrl_, q_state_;
   ControlEntries P_ctrl_entries_;
   QPEntries P_state_entries_; // the state block of P's diagonal
+  // the terminal state block of P above the diagonal, column by column (always
+  // declared, so a dense terminal weight can be set after initialization)
+  QPEntries P_terminal_entries_;
   // The dynamics rows: Bd times the basis weights (an n x m block per step and
   // band entry), Ad on x_k (n x n per step k >= 1), and -x_{k+1}
   QPEntries Bd_entries_, Ad_entries_, minus_I_entries_;

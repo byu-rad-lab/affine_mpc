@@ -145,7 +145,8 @@ double directObjective(const ampc::MPC& mpc,
 {
   const int n{2}, m{2}, T{mpc.getHorizonSteps()};
   const VectorXd& x_ref{mpc.getReferenceStateTrajectory()};
-  const VectorXd Q{mpc.getStateWeights()}, Qf{mpc.getTerminalStateWeights()};
+  const VectorXd Q{mpc.getStateWeights()},
+      Qf{mpc.getStateWeightsTerminal().diagonal()};
   x_traj.resize(n * T);
   VectorXd x{x0}, x_next{n};
   double cost{0.0};

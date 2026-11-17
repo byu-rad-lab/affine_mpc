@@ -1,12 +1,14 @@
 #include "affine_mpc/mpc.hpp"
 
 #include <Eigen/Core>
+#include <Eigen/Eigenvalues>
 #include <Eigen/SparseCore>
 #include <algorithm>
 #include <cassert>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -169,6 +171,64 @@ Map<VectorXd> stackedOutput(Ref<MatrixXd> dst,
         + " must have contiguous columns, not be a block of a larger "
           "matrix with more rows.");
   return {dst.data(), dim * steps};
+}
+
+// Checks a terminal state weight given as its diagonal (n x 1) or in full
+// (n x n) and returns whether it has off-diagonal entries. Only those need the
+// symmetry and eigenvalue checks, which allocate.
+bool validateTerminalWeight(const Ref<const MatrixXd>& Qf,
+                            const Index n,
+                            const char* func)
+{
+  const bool is_vector{Qf.rows() == n && Qf.cols() == 1};
+  if (!is_vector && (Qf.rows() != n || Qf.cols() != n))
+    throw std::invalid_argument(std::string{"[MPC::"} + func + "] Qf must be "
+                                + std::to_string(n) + "x1 (its diagonal) or "
+                                + std::to_string(n) + "x" + std::to_string(n)
+                                + ", got " + std::to_string(Qf.rows()) + "x"
+                                + std::to_string(Qf.cols()) + ".");
+  if (!Qf.allFinite())
+    throw std::invalid_argument(std::string{"[MPC::"} + func
+                                + "] Qf must be finite.");
+  if (is_vector || Qf.isDiagonal(0.0)) {
+    if ((is_vector ? Qf.col(0).minCoeff() : Qf.diagonal().minCoeff()) < 0.0)
+      throw std::invalid_argument(std::string{"[MPC::"} + func
+                                  + "] Qf must have a non-negative diagonal.");
+    return false;
+  }
+  const double scale{Qf.cwiseAbs().maxCoeff()};
+  if ((Qf - Qf.transpose()).cwiseAbs().maxCoeff() > 1e-10 * scale)
+    throw std::invalid_argument(std::string{"[MPC::"} + func
+                                + "] Qf must be symmetric.");
+  // rounding can leave a positive semidefinite Qf (e.g. a computed one) with
+  // slightly negative eigenvalues
+  const double tol{100.0 * n * std::numeric_limits<double>::epsilon() * scale};
+  const SelfAdjointEigenSolver<MatrixXd> eig{0.5 * (Qf + Qf.transpose()),
+                                             EigenvaluesOnly};
+  if (eig.info() != Success || eig.eigenvalues().minCoeff() < -tol)
+    throw std::invalid_argument(std::string{"[MPC::"} + func
+                                + "] Qf must be positive semidefinite.");
+  return true;
+}
+
+// Stores a terminal state weight checked by validateTerminalWeight(). Its
+// diagonal goes with the stage weights (a diagonal Qf is then exactly the
+// diagonal path), and the rest only into the dense terminal cost.
+void storeTerminalWeight(const Ref<const MatrixXd>& Qf,
+                         const bool dense,
+                         detail::MPCData& d)
+{
+  auto Qf_diag{d.Q_big.diagonal().tail(Qf.rows())};
+  if (Qf.cols() == 1)
+    Qf_diag = Qf.col(0);
+  else if (!dense)
+    Qf_diag = Qf.diagonal();
+  else {
+    d.Qf_offdiag = 0.5 * (Qf + Qf.transpose());
+    Qf_diag = d.Qf_offdiag.diagonal().cwiseMax(0.0);
+    d.Qf_offdiag.diagonal().setZero();
+  }
+  d.Qf_dense = dense && !d.Qf_offdiag.isZero(0.0);
 }
 
 } // namespace
@@ -721,10 +781,10 @@ void MPC::setWeights(const Ref<const VectorXd>& Q_diag,
 }
 
 void MPC::setWeights(const Ref<const VectorXd>& Q_diag,
-                     const Ref<const VectorXd>& Qf_diag,
-                     const Ref<const VectorXd>& R_diag)
+                     const Ref<const VectorXd>& R_diag,
+                     const Ref<const MatrixXd>& Qf)
 {
-  setStateWeights(Q_diag, Qf_diag);
+  setStateWeights(Q_diag, Qf);
   setInputWeights(R_diag);
 }
 
@@ -735,20 +795,29 @@ void MPC::setStateWeights(const Ref<const VectorXd>& Q_diag)
     throw std::invalid_argument(
         "[MPC::setStateWeights] State weights must be non-negative.");
   data_.Q_big.diagonal() = Q_diag.replicate(horizon_steps_, 1);
+  data_.Qf_dense = false;
   pending_ |= DataChange::Weights;
 }
 
 void MPC::setStateWeights(const Ref<const VectorXd>& Q_diag,
-                          const Ref<const VectorXd>& Qf_diag)
+                          const Ref<const MatrixXd>& Qf)
 {
   validateSize(Q_diag.size(), state_dim_, "setStateWeights", "Q_diag");
-  validateSize(Qf_diag.size(), state_dim_, "setStateWeights", "Qf_diag");
-  if (Q_diag.minCoeff() < 0.0 || Qf_diag.minCoeff() < 0.0)
+  if (Q_diag.minCoeff() < 0.0)
     throw std::invalid_argument(
         "[MPC::setStateWeights] State weights must be non-negative.");
+  const bool dense{validateTerminalWeight(Qf, state_dim_, "setStateWeights")};
   data_.Q_big.diagonal().head(state_dim_ * (horizon_steps_ - 1)) =
       Q_diag.replicate(horizon_steps_ - 1, 1);
-  data_.Q_big.diagonal().tail(state_dim_) = Qf_diag;
+  storeTerminalWeight(Qf, dense, data_);
+  pending_ |= DataChange::Weights;
+}
+
+void MPC::setStateWeightsTerminal(const Ref<const MatrixXd>& Qf)
+{
+  const bool dense{
+      validateTerminalWeight(Qf, state_dim_, "setStateWeightsTerminal")};
+  storeTerminalWeight(Qf, dense, data_);
   pending_ |= DataChange::Weights;
 }
 
@@ -988,9 +1057,12 @@ VectorXd MPC::getStateWeights() const
   return data_.Q_big.diagonal().head(state_dim_);
 }
 
-VectorXd MPC::getTerminalStateWeights() const
+MatrixXd MPC::getStateWeightsTerminal() const
 {
-  return data_.Q_big.diagonal().tail(state_dim_);
+  MatrixXd Qf{data_.Qf_dense ? data_.Qf_offdiag
+                             : MatrixXd::Zero(state_dim_, state_dim_)};
+  Qf.diagonal() = data_.Q_big.diagonal().tail(state_dim_);
+  return Qf;
 }
 
 VectorXd MPC::getInputWeights() const
@@ -1163,8 +1235,15 @@ std::ostream& print(std::ostream& os, const MPC& mpc, bool capitalize_bools)
 
   const IOFormat fmt{
       StreamPrecision, DontAlignCols, ", ", ", ", "", "", "[", "]"};
-  os << "\n  Q = " << mpc.getStateWeights().format(fmt)
-     << "\n  Qf = " << mpc.getTerminalStateWeights().format(fmt);
+  const IOFormat mat_fmt{
+      StreamPrecision, DontAlignCols, ", ", ", ", "[", "]", "[", "]"};
+  // a dense terminal weight as a matrix, a diagonal one as its diagonal
+  const MatrixXd Qf{mpc.getStateWeightsTerminal()};
+  os << "\n  Q = " << mpc.getStateWeights().format(fmt) << "\n  Qf = ";
+  if (Qf.isDiagonal(0.0))
+    os << Qf.diagonal().format(fmt);
+  else
+    os << Qf.format(mat_fmt);
   if (mpc.getOptions().input_cost != InputCostMode::Off)
     os << "\n  R = " << mpc.getInputWeights().format(fmt);
   if (mpc.getOptions().use_input_rate_cost)
@@ -1181,8 +1260,6 @@ std::ostream& print(std::ostream& os, const MPC& mpc, bool capitalize_bools)
     os << "\n  u0_slew = " << mpc.getSlewRateInitial().format(fmt);
   if (mpc.getOptions().slew_bounds != SlewBoundMode::Off)
     os << "\n  slew_rate = " << mpc.getSlewRate().format(fmt);
-  const IOFormat mat_fmt{
-      StreamPrecision, DontAlignCols, ", ", ", ", "[", "]", "[", "]"};
   if (mpc.getOptions().num_general_constraints > 0)
     os << "\n  Hx = " << mpc.getGeneralConstraintStateMatrix().format(mat_fmt)
        << "\n  Hu = " << mpc.getGeneralConstraintInputMatrix().format(mat_fmt)
@@ -1213,8 +1290,15 @@ printInline(std::ostream& os, const MPC& mpc, bool capitalize_bools)
 
   const IOFormat fmt{
       StreamPrecision, DontAlignCols, ", ", ", ", "", "", "[", "]"};
-  os << ", Q=" << mpc.getStateWeights().format(fmt)
-     << ", Qf=" << mpc.getTerminalStateWeights().format(fmt);
+  const IOFormat mat_fmt{
+      StreamPrecision, DontAlignCols, ", ", ", ", "[", "]", "[", "]"};
+  // a dense terminal weight as a matrix, a diagonal one as its diagonal
+  const MatrixXd Qf{mpc.getStateWeightsTerminal()};
+  os << ", Q=" << mpc.getStateWeights().format(fmt) << ", Qf=";
+  if (Qf.isDiagonal(0.0))
+    os << Qf.diagonal().format(fmt);
+  else
+    os << Qf.format(mat_fmt);
   if (mpc.getOptions().input_cost != InputCostMode::Off)
     os << ", R=" << mpc.getInputWeights().format(fmt);
   if (mpc.getOptions().use_input_rate_cost)
@@ -1231,8 +1315,6 @@ printInline(std::ostream& os, const MPC& mpc, bool capitalize_bools)
     os << ", u0_slew=" << mpc.getSlewRateInitial().format(fmt);
   if (mpc.getOptions().slew_bounds != SlewBoundMode::Off)
     os << ", slew_rate=" << mpc.getSlewRate().format(fmt);
-  const IOFormat mat_fmt{
-      StreamPrecision, DontAlignCols, ", ", ", ", "[", "]", "[", "]"};
   if (mpc.getOptions().num_general_constraints > 0)
     os << ", Hx=" << mpc.getGeneralConstraintStateMatrix().format(mat_fmt)
        << ", Hu=" << mpc.getGeneralConstraintInputMatrix().format(mat_fmt)

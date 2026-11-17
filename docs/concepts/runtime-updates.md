@@ -138,7 +138,7 @@ the discretization $e^{A_c \Delta t}$ fills in the pattern of $A_c$
 `ModelSparsity::Full` avoids the representative model at the cost of slower solves when the model has structural zeros.
 
 The rest of the pattern does not depend on this choice.
-The sparse formulation tracks every weight position of $P$ (its diagonal, and the banded blocks of the input rate and sampled-input costs)
+The sparse formulation tracks every weight position of $P$ (its diagonal, the upper triangle of the terminal state block for a dense $Q_{\mathrm{f}}$, and the banded blocks of the input rate and sampled-input costs)
 and every entry of $H_x$, $H_u$, and $H_{\mathrm{f}}$, whatever their values when `initializeSolver()` is called,
 so its weights and constraint matrices may change between zero and nonzero freely.
 In the condensed formulation, the model and the weights enter $P$ and $A_\mathrm{qp}$ through matrix products,
@@ -177,7 +177,7 @@ Entries related to optional constraints assume the corresponding constraint fami
 | $\bm{w}$ only                                    | `setModelOffsetDiscrete()`, `setModelOffsetContinuous2Discrete()` |
 | $\bm{x}_{\mathrm{ref}}$                          | `setReferenceState()`, `setReferenceStateTrajectory()`    |
 | $\bm{c}_{\mathrm{ref}}$ or $\bm{u}_{\mathrm{ref}}$   | `setReferenceInput()`, `setReferenceInputControlPoints()`, `setReferenceInputTrajectory()` |
-| $Q$, $Q_{\mathrm{f}}$                                | `setWeights()`, `setStateWeights()`                       |
+| $Q$, $Q_{\mathrm{f}}$                                | `setWeights()`, `setStateWeights()`, `setStateWeightsTerminal()` |
 | $R$                                                  | `setWeights()`, `setInputWeights()`                       |
 | $R_\Delta$                                           | `setInputRateWeights()`                                   |
 | $\bm{\rho}_1$, $\bm{\rho}_2$          | `setStateBoundPenalties()`                                |
@@ -202,7 +202,7 @@ The categories differ in cost:
 | Initial state $\bm{x}_0$ | `solve()` | $\bm{v}$, $q$, state-limit and constraint bounds | first dynamics-row bounds, general constraint bounds | No |
 | Model offset $\bm{w}$ | `setModelOffset*()` | $\bm{v}$, $q$, state-limit and constraint bounds | dynamics-row bounds | No |
 | Model $A$, $B$ | `setModelDiscrete()`, `setModelContinuous2Discrete()` | $S$, $P$, state-bound and constraint rows of $A_\mathrm{qp}$ | dynamics blocks of $A_\mathrm{qp}$ | Yes |
-| Weights | `setWeights()`, `setStateWeights()`, `setInputWeights()`, `setInputRateWeights()`, `setStateBoundPenalties()` | $P$, $q$ | weight blocks of $P$, $q$ | Yes |
+| Weights | `setWeights()`, `setStateWeights()`, `setStateWeightsTerminal()`, `setInputWeights()`, `setInputRateWeights()`, `setStateBoundPenalties()` | $P$, $q$ | weight blocks of $P$, $q$ | Yes |
 | References | `setReference*()` | $q$ | $q$ | No |
 | Limits and slew rates | `setInputLimits()`, `setStateLimits()`, `setSlewRate()`, `setSlewRateInitial()`, constraint bounds | $\bm{\ell}$, $\bm{\upsilon}$ | $\bm{\ell}$, $\bm{\upsilon}$ | No |
 | Constraint matrices $H_x$, $H_u$, $H_\mathrm{f}$ | `setGeneralConstraints()`, `setTerminalConstraints()` | constraint rows of $A_\mathrm{qp}$ (with $S$) and their bounds | constraint rows of $A_\mathrm{qp}$, general constraint bounds | Yes |

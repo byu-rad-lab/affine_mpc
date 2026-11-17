@@ -176,6 +176,7 @@ if(AFFINE_MPC_BUILD_TESTS)
     test/affine_mpc/parameterization_tests.cpp
     test/affine_mpc/discretizer_tests.cpp
     test/affine_mpc/riccati_tests.cpp
+    test/affine_mpc/terminal_weight_tests.cpp
     test/affine_mpc/mpc_tests.cpp
     test/affine_mpc/condensed_mpc_tests.cpp
     test/affine_mpc/sparse_mpc_tests.cpp

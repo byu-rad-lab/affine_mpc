@@ -129,6 +129,8 @@ $$
     \quad \quad \quad \bar{R} = I_\eta \otimes R
 $$
 
+$\bar{Q}$ is diagonal, except for its last block with a dense $Q_{\mathrm{f}}$ ([Terminal Cost](problem-formulation.md#terminal-cost)).
+
 Now the cost function can be written as
 
 $$

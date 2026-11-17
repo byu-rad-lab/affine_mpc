@@ -22,7 +22,7 @@
     | $\bm{c}_{\mathrm{ref},i} \in \R^m$ | reference control point at index $i$ |
     | $\bm{u}_{\mathrm{ref},k} \in \R^m$ | reference input at horizon step $k$ (`InputCostMode::Trajectory`) |
     | $Q \in \R^{n \times n} \succeq 0$ | diagonal state weights |
-    | $Q_{\mathrm{f}} \in \R^{n \times n} \succeq 0$ | diagonal terminal state weights |
+    | $Q_{\mathrm{f}} \in \R^{n \times n} \succeq 0$ | terminal state weights, diagonal or dense ([Terminal Cost](problem-formulation.md#terminal-cost)) |
     | $R \in \R^{m \times m} \succeq 0$ | diagonal input weights, on the control points or the sampled inputs (`input_cost`) |
     | $R_\Delta \in \R^{m \times m} \succeq 0$ | diagonal input rate weights |
     | $\bm{u}_{\min}, \bm{u}_{\max} \in \R^m$ | input limits |

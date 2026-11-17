@@ -1457,7 +1457,7 @@ TEST(ConsistencyTester, givenNoActiveConstraints_SolutionMatchesLeastSquares)
     mpc.setModelDiscrete(A, B, w);
     const double inf{std::numeric_limits<double>::infinity()};
     mpc.setInputLimits(VectorXd::Constant(m, -inf), VectorXd::Constant(m, inf));
-    mpc.setWeights(Q, Qf, R);
+    mpc.setWeights(Q, R, Qf);
     mpc.setReferenceStateTrajectory(x_ref);
     mpc.setReferenceInputControlPoints(c_ref);
     auto settings{ampc::OSQPSolver::getRecommendedSettings(true)};

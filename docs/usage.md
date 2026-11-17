@@ -275,14 +275,14 @@ Without input cost:
 === "Python"
 
     ```python
-    mpc.setStateWeights(Q_diag, Qf_diag)
+    mpc.setStateWeights(Q_diag, Qf)
     mpc.setStateWeights(Q_diag)  # Qf = Q
     ```
 
 === "C++"
 
     ```cpp
-    mpc.setStateWeights(Q_diag, Qf_diag);
+    mpc.setStateWeights(Q_diag, Qf);
     mpc.setStateWeights(Q_diag); // Qf = Q
     ```
 
@@ -292,11 +292,11 @@ With input cost:
 
     ```python
     # set together
-    mpc.setWeights(Q_diag, Qf_diag, R_diag)
+    mpc.setWeights(Q_diag, R_diag, Qf)
     mpc.setWeights(Q_diag, R_diag)  # Qf = Q
 
     # OR set individually
-    mpc.setStateWeights(Q_diag, Qf_diag)
+    mpc.setStateWeights(Q_diag, Qf)
     mpc.setInputWeights(R_diag)
     ```
 
@@ -304,12 +304,32 @@ With input cost:
 
     ```cpp
     // set together
-    mpc.setWeights(Q_diag, Qf_diag, R_diag);
+    mpc.setWeights(Q_diag, R_diag, Qf);
     mpc.setWeights(Q_diag, R_diag); // Qf = Q
 
     // OR set individually
-    mpc.setStateWeights(Q_diag, Qf_diag);
+    mpc.setStateWeights(Q_diag, Qf);
     mpc.setInputWeights(R_diag);
+    ```
+
+The terminal weight `Qf` is either its diagonal (a vector of size $n$) or the full $n \times n$ matrix, which may be dense, such as the solution of the discrete algebraic Riccati equation (see [Terminal Cost](concepts/problem-formulation.md#terminal-cost)).
+`setStateWeightsTerminal()` sets it alone, keeping $Q$.
+`setStateWeights(Q_diag)` and `setWeights(Q_diag, R_diag)` reset it to $Q$, so call `setStateWeightsTerminal()` after them:
+
+=== "Python"
+
+    ```python
+    Qf = ampc.solveDARE(Ad, Bd, np.diag(Q_diag), np.diag(R_diag))
+    mpc.setStateWeightsTerminal(Qf)
+    ```
+
+=== "C++"
+
+    ```cpp
+    const Eigen::MatrixXd Qf{affine_mpc::solveDARE(
+        Ad, Bd, Q_diag.asDiagonal().toDenseMatrix(),
+        R_diag.asDiagonal().toDenseMatrix())};
+    mpc.setStateWeightsTerminal(Qf);
     ```
 
 With `InputCostMode::ControlPoints`, the input weight `R` weights the control points, not the sampled inputs (`InputCostMode::Trajectory` weights the sampled inputs).

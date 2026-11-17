@@ -266,6 +266,48 @@ With the condensed formulation, as with the model, an entry of these matrices th
     so the problem is infeasible whenever $\bm{x}_0$ violates it, as with hard state bounds.
     OSQP can also need many iterations when more constraints are active than there are control points.
 
+### Terminal Cost
+
+$$
+\left\lVert \bm{x}_{\mathrm{ref},T} - \bm{x}_T \right\rVert^2_{Q_{\mathrm{f}}},
+\qquad
+Q_{\mathrm{f}} = P_\infty
+$$
+
+The terminal weight $Q_{\mathrm{f}}$ equals $Q$ by default and can be set as its diagonal or as any symmetric positive semidefinite matrix with `setStateWeightsTerminal(Qf)` (or `setStateWeights(Q_diag, Qf)`).
+The usual dense choice is the solution $P_\infty$ of the discrete algebraic Riccati equation (DARE),
+
+$$
+P_\infty = A^\T P_\infty A - A^\T P_\infty B \left(R + B^\T P_\infty B\right)^{-1} B^\T P_\infty A + Q,
+$$
+
+which `solveDARE(A, B, Q, R)` computes.
+$\bm{x}^\T P_\infty \bm{x}$ is the cost-to-go of the unconstrained infinite-horizon regulator with the same weights,
+so the terminal cost stands in for the cost after the horizon, which a diagonal $Q_{\mathrm{f}}$ (e.g. $Q_{\mathrm{f}} = Q$) ignores.
+The equation weights every sampled input with $R$, as `InputCostMode::Trajectory` does; with `ControlPoints`, pass the per-sample equivalent of the control point weight, roughly $R \, \eta / T$ for $\eta$ control points spread evenly over $T$ steps.
+$R$ must be positive definite, so without an input cost use a small $R$ that reflects how cheap the input is.
+
+**When you may want to use it:**
+
+- The horizon ends before the state settles, so the predicted trajectory is cut off mid-transient
+- You want a shorter horizon (less work per step) without the loss of tracking that a shorter horizon with $Q_{\mathrm{f}} = Q$ brings
+- The weights should account for how the states are coupled near the reference (the off-diagonal entries of $P_\infty$)
+
+!!! warning
+
+    $P_\infty$ assumes the controller after the horizon is unconstrained.
+    When constraints are active through the horizon (e.g. inputs saturating through a large step),
+    the terminal cost underestimates the remaining cost, and a short horizon with $Q_{\mathrm{f}} = P_\infty$ can plan maneuvers the limits can not recover from and destabilize the system.
+    Choose the horizon long enough to cover the part of the transient with active constraints, and shorten it only where the constraints are inactive near its end.
+    Without a terminal constraint, neither choice of $Q_{\mathrm{f}}$ guarantees stability.
+
+The model is an affine approximation that changes with the operating point, but $P_\infty$ need not follow it:
+compute it at a representative operating point, prefer the larger cost-to-go when the operating envelope is wide (stability arguments need the terminal cost to be at least the cost-to-go near the reference), and recompute it when the operating region or the weights change, not at every step.
+`solveDARE()` and the validation of a dense $Q_{\mathrm{f}}$ allocate.
+
+A dense $Q_{\mathrm{f}}$ costs little: in the condensed formulation, one more product with the $n$ rows of $S$ for $\bm{x}_T$ whenever the weights or the model change, and in the sparse formulation nothing extra, since its pattern always holds the terminal state block of $P$.
+In the condensed formulation, set a representative dense $Q_{\mathrm{f}}$ before `initializeSolver()` if one will be set later (see [Runtime Updates](runtime-updates.md)).
+
 ## From MPC to QP
 
 The next two pages provide the missing steps:

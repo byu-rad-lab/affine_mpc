@@ -420,7 +420,9 @@ public:
   /**
    * @brief Set state and input weights for the cost function.
    *
-   *   This method can only be called if `input_cost` is not Off.
+   *   The terminal state weight is also set to Q_diag (see
+   *   setStateWeights(Q_diag)). This method can only be called if
+   *   `input_cost` is not Off.
    * @param Q_diag Vector for diagonal of state weight matrix (non-negative).
    * @param R_diag Vector for diagonal of input weight matrix (non-negative).
    */
@@ -428,22 +430,24 @@ public:
                   const Eigen::Ref<const Eigen::VectorXd>& R_diag);
 
   /**
-   * @brief Set state, terminal state, and input weights for the cost function.
+   * @brief Set state, input, and terminal state weights for the cost function.
    *
    *   This method can only be called if `input_cost` is not Off.
    * @param Q_diag Vector for diagonal of state weight matrix (non-negative).
-   * @param Qf_diag Vector for diagonal of terminal state weight matrix
-   *   (non-negative).
    * @param R_diag Vector for diagonal of input weight matrix (non-negative).
+   * @param Qf Terminal state weight, its diagonal or the full matrix (see
+   *   setStateWeightsTerminal()).
    */
   void setWeights(const Eigen::Ref<const Eigen::VectorXd>& Q_diag,
-                  const Eigen::Ref<const Eigen::VectorXd>& Qf_diag,
-                  const Eigen::Ref<const Eigen::VectorXd>& R_diag);
+                  const Eigen::Ref<const Eigen::VectorXd>& R_diag,
+                  const Eigen::Ref<const Eigen::MatrixXd>& Qf);
 
   /**
    * @brief Set only the state weights for the cost function.
    *
-   *   The terminal state weights are also set to `Q_diag`.
+   *   The terminal state weight is also set to Q_diag, replacing one set
+   *   before, so call setStateWeightsTerminal() after this one for a different
+   *   terminal weight.
    * @param Q_diag Vector for diagonal of state weight matrix (non-negative).
    */
   void setStateWeights(const Eigen::Ref<const Eigen::VectorXd>& Q_diag);
@@ -451,11 +455,42 @@ public:
   /**
    * @brief Set only the state and terminal state weights for the cost function.
    * @param Q_diag Vector for diagonal of state weight matrix (non-negative).
-   * @param Qf_diag Vector for diagonal of terminal state weight matrix
-   *   (non-negative).
+   * @param Qf Terminal state weight, its diagonal or the full matrix (see
+   *   setStateWeightsTerminal()).
    */
   void setStateWeights(const Eigen::Ref<const Eigen::VectorXd>& Q_diag,
-                       const Eigen::Ref<const Eigen::VectorXd>& Qf_diag);
+                       const Eigen::Ref<const Eigen::MatrixXd>& Qf);
+
+  /**
+   * @brief Set only the terminal state weight Q_f; the stage weights Q are
+   *   unchanged.
+   *
+   *   The terminal cost is (x_ref,T - x_T)^T Q_f (x_ref,T - x_T). Unlike Q and
+   *   R, Q_f may be dense, since its off-diagonal terms enter only the last
+   *   step.
+   *   A common dense choice is the solution of the discrete algebraic Riccati
+   *   equation (see solveDARE()), the cost-to-go of the unconstrained
+   *   infinite-horizon controller after the horizon.
+   *
+   *   A dense Q_f costs one product with the terminal rows of the prediction
+   *   matrix per weight or model update in the condensed formulation, and
+   *   nothing extra in the sparse formulation. In the condensed formulation,
+   *   its off-diagonal entries follow the initial-nonzeros rule of the QP's P
+   *   (see initializeSolver()), so set a representative dense Q_f before
+   *   initializeSolver() if one will be set later. Checking a dense Q_f takes
+   *   an eigenvalue decomposition (allocates), so set it when the operating
+   *   region changes, not at every solve. A diagonal Q_f, as a vector or a
+   *   matrix, is checked without allocating and gives the same QP as its
+   *   diagonal.
+   * @param Qf Terminal state weight: its diagonal (size state_dim,
+   *   non-negative) or the full matrix (state_dim x state_dim, positive
+   *   semidefinite, and symmetric up to a relative tolerance of 1e-10; its
+   *   symmetric part is used).
+   * @throws std::invalid_argument if Qf has the wrong shape, is not finite, has
+   *   a negative diagonal entry, or has off-diagonal entries and is not
+   *   symmetric or not positive semidefinite.
+   */
+  void setStateWeightsTerminal(const Eigen::Ref<const Eigen::MatrixXd>& Qf);
 
   /**
    * @brief Set only the input weights for the cost function.
@@ -757,10 +792,13 @@ public:
   Eigen::VectorXd getStateWeights() const;
 
   /**
-   * @brief Get the diagonal of the terminal state weight matrix Q_f.
-   * @return Vector of size state_dim.
+   * @brief Get the terminal state weight matrix Q_f, diagonal or dense (see
+   *   setStateWeightsTerminal()).
+   *
+   *   Assembled on each call, so it allocates.
+   * @return Matrix of size state_dim x state_dim.
    */
-  Eigen::VectorXd getTerminalStateWeights() const;
+  Eigen::MatrixXd getStateWeightsTerminal() const;
 
   /**
    * @brief Get the diagonal of the input weight matrix R.

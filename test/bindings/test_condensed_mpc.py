@@ -44,9 +44,10 @@ def test_implicit_mpc_interface():
         mpc.setPreviousInput(u_prev=np.zeros(m))
 
         mpc.setWeights(Q_diag=np.ones(n), R_diag=np.ones(m))
-        mpc.setWeights(Q_diag=np.ones(n), Qf_diag=np.ones(n), R_diag=np.ones(m))
+        mpc.setWeights(Q_diag=np.ones(n), R_diag=np.ones(m), Qf=np.ones(n))
         mpc.setStateWeights(Q_diag=np.ones(n))
-        mpc.setStateWeights(Q_diag=np.ones(n), Qf_diag=np.ones(n))
+        mpc.setStateWeights(Q_diag=np.ones(n), Qf=np.ones(n))
+        mpc.setStateWeightsTerminal(Qf=np.ones(n))
         mpc.setInputWeights(R_diag=np.ones(m))
 
         mpc.setReferenceState(x_step=np.ones(n))

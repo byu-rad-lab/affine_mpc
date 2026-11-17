@@ -18,11 +18,15 @@ namespace affine_mpc::detail {
 void StateCost::updateMatrix(const MPCData& d, FormulationImpl& f, QP&)
 {
   f.addStateQuadraticMatrix(d.Q_big.diagonal());
+  if (d.Qf_dense)
+    f.addTerminalStateQuadraticMatrix(d.Qf_offdiag);
 }
 
 void StateCost::updateVector(const MPCData& d, FormulationImpl& f, QP&)
 {
   f.addStateQuadraticVector(d.Q_big.diagonal(), d.x_ref);
+  if (d.Qf_dense)
+    f.addTerminalStateQuadraticVector(d.Qf_offdiag, d.x_ref.tail(d.Ad.rows()));
 }
 
 // ---- InputCost --------------------------------------------------------------

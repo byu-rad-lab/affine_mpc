@@ -1712,6 +1712,13 @@ class MPC:
         Get the diagonal of the state weight matrix Q (size state_dim).
         """
 
+    def getStateWeightsTerminal(
+        self,
+    ) -> typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, n]"]:
+        """
+        Get the terminal state weight matrix Q_f (state_dim x state_dim), diagonal or dense (see setStateWeightsTerminal()).
+        """
+
     def getTerminalConstraintMatrix(
         self,
     ) -> typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, n]"]:
@@ -1743,13 +1750,6 @@ class MPC:
 
         Raises:
             RuntimeError: If `num_terminal_constraints` is zero.
-        """
-
-    def getTerminalStateWeights(
-        self,
-    ) -> typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"]:
-        """
-        Get the diagonal of the terminal state weight matrix Q_f (size state_dim).
         """
 
     @typing.overload
@@ -2373,7 +2373,8 @@ class MPC:
         """
         Set only the state weights for the cost function.
 
-        The terminal state weights are also set to `Q_diag`.
+        The terminal state weight is also set to Q_diag, replacing one set before, so
+        call setStateWeightsTerminal() after this one for a different terminal weight.
 
         Args:
             Q_diag: Vector for diagonal of state weight matrix (non-negative).
@@ -2383,14 +2384,53 @@ class MPC:
     def setStateWeights(
         self,
         Q_diag: typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"],
-        Qf_diag: typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"],
+        Qf: typing.Annotated[
+            numpy.typing.NDArray[numpy.float64], "[m, n]", "flags.f_contiguous"
+        ],
     ) -> None:
         """
         Set only the state and terminal state weights for the cost function.
 
         Args:
             Q_diag: Vector for diagonal of state weight matrix (non-negative).
-            Qf_diag: Vector for diagonal of terminal state weight matrix (non-negative).
+            Qf: Terminal state weight, its diagonal or the full matrix (see
+                setStateWeightsTerminal()).
+        """
+
+    def setStateWeightsTerminal(
+        self,
+        Qf: typing.Annotated[
+            numpy.typing.NDArray[numpy.float64], "[m, n]", "flags.f_contiguous"
+        ],
+    ) -> None:
+        """
+        Set only the terminal state weight Q_f; the stage weights Q are unchanged.
+
+        The terminal cost is (x_ref,T - x_T)^T Q_f (x_ref,T - x_T). Unlike Q and R, Q_f
+        may be dense, since its off-diagonal terms enter only the last step. A common
+        dense choice is the solution of the discrete algebraic Riccati equation (see
+        solveDARE()), the cost-to-go of the unconstrained infinite-horizon controller
+        after the horizon.
+
+        A dense Q_f costs one product with the terminal rows of the prediction matrix
+        per weight or model update in the condensed formulation, and nothing extra in
+        the sparse formulation. In the condensed formulation, its off-diagonal entries
+        follow the initial-nonzeros rule of the QP's P (see initializeSolver()), so set
+        a representative dense Q_f before initializeSolver() if one will be set later.
+        Checking a dense Q_f takes an eigenvalue decomposition, so set it when the
+        operating region changes, not at every solve. A diagonal Q_f, as a vector or a
+        matrix, is checked without allocating and gives the same QP as its diagonal.
+
+        Args:
+            Qf: Terminal state weight: its diagonal (size state_dim, non-negative) or
+                the full matrix (state_dim x state_dim, positive semidefinite, and
+                symmetric up to a relative tolerance of 1e-10; its symmetric part is
+                used).
+
+        Raises:
+            ValueError: If Qf has the wrong shape, is not finite, has a negative
+                diagonal entry, or has off-diagonal entries and is not symmetric or not
+                positive semidefinite.
         """
 
     def setTerminalConstraints(
@@ -2437,6 +2477,7 @@ class MPC:
         """
         Set state and input weights for the cost function.
 
+        The terminal state weight is also set to Q_diag (see setStateWeights(Q_diag)).
         This method can only be called if `input_cost` is not Off.
 
         Args:
@@ -2448,18 +2489,21 @@ class MPC:
     def setWeights(
         self,
         Q_diag: typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"],
-        Qf_diag: typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"],
         R_diag: typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"],
+        Qf: typing.Annotated[
+            numpy.typing.NDArray[numpy.float64], "[m, n]", "flags.f_contiguous"
+        ],
     ) -> None:
         """
-        Set state, terminal state, and input weights for the cost function.
+        Set state, input, and terminal state weights for the cost function.
 
         This method can only be called if `input_cost` is not Off.
 
         Args:
             Q_diag: Vector for diagonal of state weight matrix (non-negative).
-            Qf_diag: Vector for diagonal of terminal state weight matrix (non-negative).
             R_diag: Vector for diagonal of input weight matrix (non-negative).
+            Qf: Terminal state weight, its diagonal or the full matrix (see
+                setStateWeightsTerminal()).
         """
 
     def solve(
