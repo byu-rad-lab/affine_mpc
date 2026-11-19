@@ -935,6 +935,8 @@ $$
 \bm{h}_{\min} \leq H_x \bm{x}_k + H_u \bm{u}_k \leq \bm{h}_{\max} \quad k = 1, \dots, T-1.
 $$
 
+A $k = 0$ row without an input part (a zero row of $H_u$, or a basis with $\bm{u}_0 = \mathbf{0}$) has bounds $\pm\infty$ instead, since it can not change the solution and would only make the QP infeasible when $\bm{x}_0$ violates it.
+
 With $\bm{u} = \Psi^p(\bm{\tau})\, \bm{c}$, the input part of all $n_h T$ rows is $(I_T \otimes H_u)\, \Psi^p(\bm{\tau})\, \bm{c}$: row block $k$ holds $H_u$ times the basis weights of $\bm{u}_k$ on the control points of its band.
 The state part of the rows for $k \geq 1$ is $H_x$ applied to $\bm{x}_1, \dots, \bm{x}_{T-1}$, which each formulation writes as it writes state rows:
 

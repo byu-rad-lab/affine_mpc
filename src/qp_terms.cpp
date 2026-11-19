@@ -485,7 +485,10 @@ GeneralConstraints::GeneralConstraints(
     p_{num_constraints},
     T_{input_param.parameterization().horizon_steps},
     Hx_{StateRowMap::general(num_constraints, state_dim)},
-    Hx0_{num_constraints}
+    Hx0_{num_constraints},
+    u0_has_basis_{
+        (input_param.parameterization().band_weights.col(0).array() != 0.0)
+            .any()}
 {}
 
 void GeneralConstraints::declare(QPLayout& layout, FormulationImpl& f)
@@ -529,10 +532,16 @@ void GeneralConstraints::updateVector(const MPCData& d,
   // Hx_ was refreshed by updateMatrix(), which runs first on every change of
   // Hx (ConstraintMatrices is in both parts' dependencies)
   assert(Hx_.matches(d.Hx));
-  // k = 0: h - Hx x_0
+  // k = 0: h - Hx x_0 on Hu u_0. A row without an input part at k = 0 (a zero
+  // row of Hu, or u_0 = 0 in the basis) can not change the solution and would
+  // only make the QP infeasible when x_0 violates it, so it is left unbounded,
+  // as the state limits leave x_0
   Hx0_.noalias() = d.Hx * d.x0;
-  qp.l.segment(rows_.offset, p_) = d.h_min - Hx0_;
-  qp.u.segment(rows_.offset, p_) = d.h_max - Hx0_;
+  for (int i{0}; i < p_; ++i) {
+    const bool has_input{u0_has_basis_ && (d.Hu.row(i).array() != 0.0).any()};
+    qp.l(rows_.offset + i) = has_input ? d.h_min(i) - Hx0_(i) : -MPCData::inf;
+    qp.u(rows_.offset + i) = has_input ? d.h_max(i) - Hx0_(i) : MPCData::inf;
+  }
   f.setStateBounds(state_rows_, Hx_, d.h_min, d.h_max);
 }
 

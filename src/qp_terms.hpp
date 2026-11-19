@@ -375,7 +375,8 @@ private:
 /// The QP's predicted states are x_1, ..., x_T, and x_0 is the measured state:
 /// the k = 0 rows are Hu u_0 with Hx x_0 moved into the bounds (so the bounds
 /// depend on X0 in every formulation), and the rows for k >= 1 are the
-/// formulation's state rows Hx x_k plus Hu u_k on the control points.
+/// formulation's state rows Hx x_k plus Hu u_k on the control points. A k = 0
+/// row without an input part is left unbounded.
 class GeneralConstraints final : public QPTerm
 {
 public:
@@ -404,7 +405,8 @@ private:
   // Hu times the basis weights of u_k, a p x m block per step k and band
   // entry, on the control points
   QPEntries Hu_;
-  Eigen::VectorXd Hx0_; // Hx x_0
+  Eigen::VectorXd Hx0_;     // Hx x_0
+  const bool u0_has_basis_; // whether u_0 depends on the control points
 };
 
 /// hf_min <= Hf x_T <= hf_max (`num_terminal_constraints` rows).

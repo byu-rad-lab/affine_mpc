@@ -655,8 +655,9 @@ public:
    *   positive. Must be called prior to `initializeSolver()`, but can also be
    *   called after if the constraints change between solves. x_0 is the
    *   measured state passed to solve(), so the k = 0 constraints act on u_0
-   *   given x_0; a constraint without an input part (a zero row of Hu) only
-   *   checks x_0 at k = 0, and the problem is infeasible if x_0 violates it.
+   *   given x_0; a constraint without an input part (a zero row of Hu) is
+   *   not applied at k = 0, since it could not change u_0, so like the state
+   *   limits it does not constrain x_0.
    *   The predicted states x_1, ..., x_{T-1} are paired with the inputs
    *   u_1, ..., u_{T-1}; constrain the final state x_T with
    *   setTerminalConstraints(). Pass `-inf` or `inf` for a side without a

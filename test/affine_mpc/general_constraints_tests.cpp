@@ -91,8 +91,8 @@ const ampc::Options general_and_terminal{.num_general_constraints = 1,
 
 // Hx = rows of the identity and Hu = 0 on every step, plus the same rows as
 // terminal constraints, equal state limits on the same states: the general
-// rows also hold x_0 (inside the limits here) and stop at x_{T-1}, which the
-// terminal rows cover
+// rows skip x_0 (their k = 0 rows have no input part) and stop at x_{T-1},
+// which the terminal rows cover
 template <ampc::Formulation F> void checkIdentityRowsMatchStateLimits()
 {
   struct Case
@@ -306,6 +306,45 @@ TEST(GeneralConstraintsTester, givenNewX0_CondensedMovesOnlyBounds)
 TEST(GeneralConstraintsTester, givenNewX0_SparseMovesOnlyBounds)
 {
   checkInitialRowsFollowX0<ampc::Formulation::Sparse>();
+}
+
+// A row without an input part can not change u_0, so its k = 0 row is
+// unbounded: x_0 outside the limit still solves, as with state limits, and
+// the row is bounded again once Hu gives it an input part
+template <ampc::Formulation F> void checkStateOnlyRowsSkipX0()
+{
+  ConstraintInspector mpc{2, 1, param, general_only, F};
+  configure(mpc, 100.0);
+  const RowVector2d Hx{0.0, 1.0}; // a velocity limit
+  const VectorXd h_min{VectorXd::Constant(1, -0.5)},
+      h_max{VectorXd::Constant(1, 0.5)};
+  // nonzero at initialization, so the condensed pattern holds the Hu entries
+  mpc.setGeneralConstraints(Hx, MatrixXd::Constant(1, 1, 0.1), h_min, h_max);
+  ASSERT_TRUE(mpc.initializeSolver(polishedSettings()));
+  mpc.setGeneralConstraints(Hx, MatrixXd::Zero(1, 1), h_min, h_max);
+
+  const Vector2d x0{0.0, 0.8}; // outside the velocity limit
+  ASSERT_EQ(mpc.solve(x0), ampc::SolveStatus::Success);
+  const int row{mpc.rows().general_constraints.offset};
+  EXPECT_EQ(mpc.l()(row), -inf);
+  EXPECT_EQ(mpc.u()(row), inf);
+  // the predicted velocities are within the limit
+  EXPECT_LE(states(mpc).row(1).head(T - 1).maxCoeff(), 0.5 + 1e-6);
+
+  mpc.setGeneralConstraints(Hx, MatrixXd::Constant(1, 1, 0.1), h_min, h_max);
+  mpc.assemble(x0);
+  EXPECT_DOUBLE_EQ(mpc.l()(row), -0.5 - 0.8);
+  EXPECT_DOUBLE_EQ(mpc.u()(row), 0.5 - 0.8);
+}
+
+TEST(GeneralConstraintsTester, givenStateOnlyRows_CondensedSkipsX0)
+{
+  checkStateOnlyRowsSkipX0<ampc::Formulation::Condensed>();
+}
+
+TEST(GeneralConstraintsTester, givenStateOnlyRows_SparseSkipsX0)
+{
+  checkStateOnlyRowsSkipX0<ampc::Formulation::Sparse>();
 }
 
 // hf_min <= Hf x_T <= hf_max holds at the final predicted state; here it pins

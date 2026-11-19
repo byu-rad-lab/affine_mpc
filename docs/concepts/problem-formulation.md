@@ -263,8 +263,8 @@ With the condensed formulation, as with the model, an entry of these matrices th
 
 !!! danger
 
-    A constraint without an input part (a zero row of $H_u$) only checks the measured state at $k = 0$,
-    so the problem is infeasible whenever $\bm{x}_0$ violates it, as with hard state bounds.
+    A constraint without an input part (a zero row of $H_u$) is not applied at $k = 0$, so it does not constrain the measured state $\bm{x}_0$,
+    but it applies to $\bm{x}_1$, which $\bm{u}_0$ may not be able to bring within its limits, as with hard state bounds.
     OSQP can also need many iterations when more constraints are active than there are control points.
 
 ### Terminal Cost
