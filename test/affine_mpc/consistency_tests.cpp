@@ -1443,14 +1443,14 @@ TEST(ConsistencyTester, givenNoActiveConstraints_SolutionMatchesLeastSquares)
     S.col(j) = simulate(VectorXd::Unit(m * nc, j), Vector2d::Zero(), false);
   const VectorXd v{simulate(VectorXd::Zero(m * nc), x0, true)};
 
-  VectorXd Q_big{n * T};
+  VectorXd Q_bar{n * T};
   for (int k{0}; k < T; ++k)
-    Q_big.segment(n * k, n) = k < T - 1 ? Q : Qf;
-  const VectorXd R_big{R.replicate(nc, 1)};
-  const MatrixXd H{S.transpose() * Q_big.asDiagonal() * S
-                   + MatrixXd(R_big.asDiagonal())};
-  const VectorXd g{S.transpose() * Q_big.asDiagonal() * (x_ref - v)
-                   + R_big.asDiagonal() * c_ref};
+    Q_bar.segment(n * k, n) = k < T - 1 ? Q : Qf;
+  const VectorXd R_bar{R.replicate(nc, 1)};
+  const MatrixXd H{S.transpose() * Q_bar.asDiagonal() * S
+                   + MatrixXd(R_bar.asDiagonal())};
+  const VectorXd g{S.transpose() * Q_bar.asDiagonal() * (x_ref - v)
+                   + R_bar.asDiagonal() * c_ref};
   const VectorXd c_expected{H.ldlt().solve(g)};
 
   auto check = [&](ampc::MPC& mpc) {

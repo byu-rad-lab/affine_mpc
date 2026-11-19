@@ -47,6 +47,10 @@ public:
   /// entries of a constraint matrix) if every category that refreshes that
   /// state is also in vectorDependsOn().
   virtual DataChangeSet vectorDependsOn(const FormulationImpl& f) const = 0;
+  /// Cache what the term derives from the weights alone. Called for the cost
+  /// terms on every change of the weights, before any matrix or vector part,
+  /// so both parts may read the cache.
+  virtual void cacheWeights(const MPCData& /*d*/) {}
   virtual void updateMatrix(const MPCData& d, FormulationImpl& f, QP& qp) = 0;
   virtual void updateVector(const MPCData& d, FormulationImpl& f, QP& qp) = 0;
 
@@ -76,10 +80,11 @@ struct ConstantEntries
 };
 
 /// 1/2 sum_k (x_k - x_ref,k)^T Q_k (x_k - x_ref,k), with Q_{T-1} = Q_f (Q_k
-/// diagonal for k < T - 1; Q_f diagonal, or dense when d.Qf_dense).
+/// diagonal for k < T - 1; Q_f diagonal or dense).
 class StateCost final : public QPTerm
 {
 public:
+  StateCost(int state_dim, int horizon_steps);
   bool isCost() const noexcept override { return true; }
   DataChangeSet matrixDependsOn(const FormulationImpl& f) const override
   {
@@ -90,8 +95,17 @@ public:
     return DataChange::Weights | DataChange::References
            | f.stateMatrixDependsOn() | f.stateOffsetDependsOn();
   }
+  void cacheWeights(const MPCData& d) override;
   void updateMatrix(const MPCData& d, FormulationImpl& f, QP& qp) override;
   void updateVector(const MPCData& d, FormulationImpl& f, QP& qp) override;
+
+private:
+  // From cacheWeights(): the diagonal weights stacked over the horizon, the
+  // last block Q_f's diagonal, and Q_f's off-diagonal part, added when it is
+  // nonzero
+  Eigen::VectorXd Q_bar_;
+  Eigen::MatrixXd Qf_offdiag_;
+  bool Qf_dense_{false};
 };
 
 /// 1/2 sum_i (c_i - c_ref,i)^T R (c_i - c_ref,i) on the control points
@@ -99,6 +113,7 @@ public:
 class InputCost final : public QPTerm
 {
 public:
+  explicit InputCost(const VectorParameterization& input_param);
   bool isCost() const noexcept override { return true; }
   DataChangeSet matrixDependsOn(const FormulationImpl&) const override
   {
@@ -108,8 +123,12 @@ public:
   {
     return DataChange::Weights | DataChange::References;
   }
+  void cacheWeights(const MPCData& d) override;
   void updateMatrix(const MPCData& d, FormulationImpl& f, QP& qp) override;
   void updateVector(const MPCData& d, FormulationImpl& f, QP& qp) override;
+
+private:
+  Eigen::VectorXd R_bar_; // R repeated for every control point
 };
 
 /// A symmetric matrix G on one input channel's control points, added on every

@@ -338,7 +338,7 @@ TEST(SparseMPCProtectedTester, givenStateWeightsOnly_FormsCorrectCostTerms)
   P_expected.diagonal().tail(x_traj_dim) = Q_diag.replicate(T, 1);
   ASSERT_TRUE(expectEigenNear(P, P_expected, 1e-15));
 
-  // State cost part of q: -Q_big * x_goal
+  // State cost part of q: -Q_bar * x_goal
   VectorXd q_expected{ctrls_dim + x_traj_dim};
   q_expected.setZero();
   q_expected.tail(x_traj_dim) =

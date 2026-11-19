@@ -94,13 +94,14 @@ QPBuilder::QPBuilder(const Formulation kind,
   // The options select the terms; each term's rows follow the previous ones
   QPLayout layout{formulation_->numVariables()};
   rows_.dynamics = formulation_->declare(layout);
-  add<StateCost>(layout);
+  add<StateCost>(layout, state_dim,
+                 input_param.parameterization().horizon_steps);
   // before InputCost, so the sparse formulation assigns its control point
   // block once instead of zeroing it first for InputCost's diagonal
   if (opts.use_input_rate_cost)
     add<InputRateCost>(layout, input_param);
   if (opts.input_cost == InputCostMode::ControlPoints)
-    add<InputCost>(layout);
+    add<InputCost>(layout, input_param);
   else if (opts.input_cost == InputCostMode::Trajectory)
     add<InputTrajectoryCost>(layout, input_param);
   rows_.input_bounds = add<InputBounds>(layout, input_param, opts.input_bounds,
@@ -218,6 +219,9 @@ FormulationImpl::Update QPBuilder::apply(const DataChangeSet changes,
   // cached, see QPTerm::vectorDependsOn())
   FormulationImpl::Update written{f.update(changes, d)};
 
+  if (changes.has(DataChange::Weights))
+    for (QPTerm* term : cost_terms_)
+      term->cacheWeights(d);
   if (changes.has(cost_matrix_deps_)) {
     f.beginCostMatrix();
     for (QPTerm* term : cost_terms_)

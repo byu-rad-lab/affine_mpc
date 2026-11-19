@@ -166,21 +166,19 @@ struct MPCData
       Ad{Eigen::MatrixXd::Zero(state_dim, state_dim)},
       Bd{Eigen::MatrixXd::Zero(state_dim, input_dim)},
       wd{Eigen::VectorXd::Zero(state_dim)},
-      Q_big{state_dim * horizon_steps},
-      Qf_offdiag{Eigen::MatrixXd::Zero(state_dim, state_dim)},
+      Q_diag{Eigen::VectorXd::Ones(state_dim)},
+      Qf{Eigen::MatrixXd::Identity(state_dim, state_dim)},
       x_ref{Eigen::VectorXd::Zero(state_dim * horizon_steps)},
       u_min{Eigen::VectorXd::Constant(input_dim, -inf)},
       u_max{Eigen::VectorXd::Constant(input_dim, inf)},
       x0{Eigen::VectorXd::Zero(state_dim)}
   {
-    Q_big.setIdentity();
-    if (opts.input_cost == InputCostMode::ControlPoints) {
-      R_big.setIdentity(input_dim * num_ctrl_pts);
+    if (opts.input_cost != InputCostMode::Off)
+      R_diag.setOnes(input_dim);
+    if (opts.input_cost == InputCostMode::ControlPoints)
       ctrls_ref.setZero(input_dim * num_ctrl_pts);
-    } else if (opts.input_cost == InputCostMode::Trajectory) {
-      R.setOnes(input_dim);
+    else if (opts.input_cost == InputCostMode::Trajectory)
       u_ref.setZero(input_dim * horizon_steps);
-    }
     if (opts.slew_initial_input)
       u0_slew.setConstant(input_dim, inf);
     if (opts.slew_initial_input || opts.use_input_rate_cost)
@@ -220,17 +218,12 @@ struct MPCData
   Eigen::MatrixXd Bd; ///< discrete input matrix
   Eigen::VectorXd wd; ///< discrete model offset
 
-  /// state weights over the horizon (the last block is the terminal weight)
-  Eigen::DiagonalMatrix<double, Eigen::Dynamic> Q_big;
-  /// off-diagonal part of the terminal weight (zero diagonal; its diagonal is
-  /// the last block of Q_big), used when Qf_dense
-  Eigen::MatrixXd Qf_offdiag;
-  /// whether the terminal weight has nonzero off-diagonal entries
-  bool Qf_dense{false};
-  /// input weights for every control point (InputCostMode::ControlPoints)
-  Eigen::DiagonalMatrix<double, Eigen::Dynamic> R_big;
-  /// diagonal input weights, one per input (InputCostMode::Trajectory)
-  Eigen::VectorXd R;
+  /// diagonal state weights, one per state, for every step but the last
+  Eigen::VectorXd Q_diag;
+  /// terminal state weight (symmetric, with a non-negative diagonal)
+  Eigen::MatrixXd Qf;
+  /// diagonal input weights, one per input (`input_cost` not Off)
+  Eigen::VectorXd R_diag;
   /// diagonal input rate weights, one per input (`use_input_rate_cost`)
   Eigen::VectorXd R_rate;
 

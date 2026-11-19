@@ -15,30 +15,59 @@ namespace affine_mpc::detail {
 
 // ---- StateCost --------------------------------------------------------------
 
-void StateCost::updateMatrix(const MPCData& d, FormulationImpl& f, QP&)
+StateCost::StateCost(const int state_dim, const int horizon_steps) :
+    Q_bar_{state_dim * horizon_steps}, Qf_offdiag_{state_dim, state_dim}
+{}
+
+void StateCost::cacheWeights(const MPCData& d)
 {
-  f.addStateQuadraticMatrix(d.Q_big.diagonal());
-  if (d.Qf_dense)
-    f.addTerminalStateQuadraticMatrix(d.Qf_offdiag);
+  // One copy per step: replicate() reads element i as Q_diag(i % n), which
+  // does not vectorize and was several times slower from n = 12
+  const Index n{d.Q_diag.size()};
+  for (Index i{0}; i < Q_bar_.size() - n; i += n)
+    Q_bar_.segment(i, n) = d.Q_diag;
+  Q_bar_.tail(n) = d.Qf.diagonal();
+  Qf_offdiag_ = d.Qf;
+  Qf_offdiag_.diagonal().setZero();
+  Qf_dense_ = !Qf_offdiag_.isZero(0.0);
+}
+
+void StateCost::updateMatrix(const MPCData&, FormulationImpl& f, QP&)
+{
+  f.addStateQuadraticMatrix(Q_bar_);
+  if (Qf_dense_)
+    f.addTerminalStateQuadraticMatrix(Qf_offdiag_);
 }
 
 void StateCost::updateVector(const MPCData& d, FormulationImpl& f, QP&)
 {
-  f.addStateQuadraticVector(d.Q_big.diagonal(), d.x_ref);
-  if (d.Qf_dense)
-    f.addTerminalStateQuadraticVector(d.Qf_offdiag, d.x_ref.tail(d.Ad.rows()));
+  f.addStateQuadraticVector(Q_bar_, d.x_ref);
+  if (Qf_dense_)
+    f.addTerminalStateQuadraticVector(Qf_offdiag_, d.x_ref.tail(d.Ad.rows()));
 }
 
 // ---- InputCost --------------------------------------------------------------
 
-void InputCost::updateMatrix(const MPCData& d, FormulationImpl& f, QP&)
+InputCost::InputCost(const VectorParameterization& input_param) :
+    R_bar_{input_param.numCoefficients()}
+{}
+
+void InputCost::cacheWeights(const MPCData& d)
 {
-  f.addControlQuadraticMatrix(d.R_big.diagonal());
+  // one copy per control point, as in StateCost::cacheWeights()
+  const Index m{d.R_diag.size()};
+  for (Index i{0}; i < R_bar_.size(); i += m)
+    R_bar_.segment(i, m) = d.R_diag;
+}
+
+void InputCost::updateMatrix(const MPCData&, FormulationImpl& f, QP&)
+{
+  f.addControlQuadraticMatrix(R_bar_);
 }
 
 void InputCost::updateVector(const MPCData& d, FormulationImpl& f, QP&)
 {
-  f.addControlQuadraticVector(d.R_big.diagonal(), d.ctrls_ref);
+  f.addControlQuadraticVector(R_bar_, d.ctrls_ref);
 }
 
 // ---- ChannelMatrix ----------------------------------------------------------
@@ -100,7 +129,7 @@ void InputTrajectoryCost::updateMatrix(const MPCData& d,
                                        FormulationImpl& f,
                                        QP&)
 {
-  G_.add(input_param_, d.R, f);
+  G_.add(input_param_, d.R_diag, f);
 }
 
 void InputTrajectoryCost::updateVector(const MPCData& d,
@@ -117,7 +146,7 @@ void InputTrajectoryCost::updateVector(const MPCData& d,
       const int cp{param.band_start(k) + i};
       for (int ch{0}; ch < m; ++ch)
         q_c_(input_param_.coefficientIndex(ch, cp)) -=
-            w * d.R(ch) * d.u_ref(k * m + ch);
+            w * d.R_diag(ch) * d.u_ref(k * m + ch);
     }
   }
   f.addControlLinear(q_c_);

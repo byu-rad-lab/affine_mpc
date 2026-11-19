@@ -5,6 +5,7 @@
 #include <limits>
 
 #include <sstream>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -33,9 +34,6 @@ public:
   auto getAd() const { return readModel(*this).Ad; }
   auto getBd() const { return readModel(*this).Bd; }
   auto getWd() const { return readModel(*this).wd; }
-  // the stacked weights are internal (the public getters return Q, Qf, R)
-  auto getQbig() const { return data().Q_big; }
-  auto getRbig() const { return data().R_big; }
   // the bound rows are written when the pending changes are applied; the
   // views are read-only so a test can not write into the QP storage
   MatrixXd getASlew() const
@@ -440,26 +438,6 @@ TEST(MPCTester, givenInvalidDiscretizationArgs_Throws)
       "Ac*dt must be finite");
 }
 
-TEST(MPCTester, givenQandR_FormsQbigAndRbigCorrectly)
-{
-  const int n{2}, m{2}, T{3}, nc{3}, deg{1};
-  MPCTester base{
-      n, m, {T, deg, nc}, {.input_cost = ampc::InputCostMode::ControlPoints}};
-  Eigen::Vector2d Q{1, 2}, R{3, 4};
-  base.setWeights(Q, R);
-
-  Eigen::DiagonalMatrix<double, n * T> Qbig_expected;
-  Qbig_expected.diagonal() << Q, Q, Q;
-  Eigen::DiagonalMatrix<double, m * nc> Rbig_expected;
-  Rbig_expected.diagonal() << R, R, R;
-
-
-  ASSERT_TRUE(expectEigenNear(Qbig_expected.diagonal(),
-                              base.getQbig().diagonal(), 1e-6));
-  ASSERT_TRUE(expectEigenNear(Rbig_expected.diagonal(),
-                              base.getRbig().diagonal(), 1e-6));
-}
-
 TEST(MPCConstructorTester, givenEachConstructor_StoresFormulationAndOptions)
 {
   using ampc::Formulation;
@@ -680,77 +658,67 @@ TEST(MPCTester, givenStackedOrMatrixReferences_StoresTheSameTrajectory)
                               trajectory.getReferenceInputTrajectory(), 0));
 }
 
-TEST(MPCTester, givenStateWeights_FormsQbigWithTerminalCostCorrectly)
+// The diagonal of P on one block of QP variables in the sparse formulation,
+// where the state cost puts the stacked state weights on the "states" block
+// and the control point cost the stacked input weights on "control_points"
+VectorXd sparseCostDiagonal(ampc::MPC& mpc, const std::string& block)
 {
-  const int n{2}, m{1}, T{4}, nc{3}, deg{1};
-  MPCTester base{n, m, {T, deg, nc}};
-
-  Eigen::Vector2d Q{1.0, 2.0}, Qf{10.0, 20.0};
-
-  base.setStateWeights(Q);
-
-  // Qf = Q when not specified, so all steps should use Q
-  Eigen::Matrix<double, n * T, 1> Q_big_diag_expected;
-  Q_big_diag_expected << Q, Q, Q, Q;
-  ASSERT_TRUE(
-      expectEigenNear(Q_big_diag_expected, base.getQbig().diagonal(), 1e-15));
-
-  // Intermediate steps use Q, final step uses Qf
-  base.setStateWeights(Q, Qf);
-  Q_big_diag_expected << Q, Q, Q, Qf;
-
-  ASSERT_TRUE(
-      expectEigenNear(Q_big_diag_expected, base.getQbig().diagonal(), 1e-15));
+  const int n{mpc.getStateDim()}, m{mpc.getInputDim()};
+  mpc.setModelDiscrete(MatrixXd::Identity(n, n), MatrixXd::Ones(n, m),
+                       VectorXd::Zero(n));
+  mpc.setInputLimits(-VectorXd::Ones(m), VectorXd::Ones(m));
+  ampc::QuadraticProgram qp;
+  mpc.assembleQP(VectorXd::Zero(n), qp);
+  for (const ampc::QPBlock& b : mpc.getQPVariableBlocks())
+    if (b.name == block)
+      return MatrixXd{qp.P}.diagonal().segment(b.offset, b.size);
+  ADD_FAILURE() << "no block " << block;
+  return {};
 }
 
-TEST(MPCTester, givenInputWeights_FormsQbigWithTerminalCostCorrectly)
+TEST(MPCTester, givenStateWeights_StacksThemWithTerminalWeight)
 {
   const int n{2}, m{1}, T{4}, nc{3}, deg{1};
-  MPCTester base{
-      n, m, {T, deg, nc}, {.input_cost = ampc::InputCostMode::ControlPoints}};
+  ampc::MPC mpc{n, m, {T, deg, nc}, {}, ampc::Formulation::Sparse};
 
-  Eigen::Vector<double, 1> R{3.0};
+  const Vector2d Q{1.0, 2.0}, Qf{10.0, 20.0};
+  VectorXd Q_bar{n * T};
 
-  Eigen::Matrix<double, 1 * nc, 1> R_big_diag_expected;
+  // Qf = Q when not specified, so all steps use Q
+  mpc.setStateWeights(Q);
+  Q_bar << Q, Q, Q, Q;
+  EXPECT_TRUE(expectEigenNear(Q_bar, sparseCostDiagonal(mpc, "states"), 1e-15));
 
-  base.setInputWeights(R);
-  R_big_diag_expected.setConstant(R(0));
-
-  ASSERT_TRUE(
-      expectEigenNear(R_big_diag_expected, base.getRbig().diagonal(), 1e-15));
+  // the intermediate steps use Q and the final step Qf
+  mpc.setStateWeights(Q, Qf);
+  Q_bar << Q, Q, Q, Qf;
+  EXPECT_TRUE(expectEigenNear(Q_bar, sparseCostDiagonal(mpc, "states"), 1e-15));
 }
 
-TEST(MPCTester, givenAllWeights_FormsQbigWithTerminalCostCorrectly)
+TEST(MPCTester, givenInputWeights_StacksThemOverControlPoints)
 {
-  const int n{2}, m{1}, T{4}, nc{3}, deg{1};
-  MPCTester base{
-      n, m, {T, deg, nc}, {.input_cost = ampc::InputCostMode::ControlPoints}};
+  const int n{2}, m{2}, T{4}, nc{3}, deg{1};
+  ampc::MPC mpc{n,
+                m,
+                {T, deg, nc},
+                {.input_cost = ampc::InputCostMode::ControlPoints},
+                ampc::Formulation::Sparse};
 
-  Eigen::Vector2d Q{1.0, 2.0}, Qf{10.0, 20.0};
-  Eigen::Vector<double, 1> R{3.0};
+  const Vector2d R{3.0, 4.0};
+  VectorXd R_bar{m * nc};
+  R_bar << R, R, R;
 
-  Eigen::Matrix<double, n * T, 1> Q_big_diag_expected;
-  Eigen::Matrix<double, 1 * nc, 1> R_big_diag_expected;
+  mpc.setInputWeights(R);
+  EXPECT_TRUE(
+      expectEigenNear(R_bar, sparseCostDiagonal(mpc, "control_points"), 1e-15));
 
-  // Qf = Q when not specified, so all steps should use Q
-  base.setWeights(Q, R);
-  Q_big_diag_expected << Q, Q, Q, Q;
-  R_big_diag_expected.setConstant(R(0));
-
-  ASSERT_TRUE(
-      expectEigenNear(Q_big_diag_expected, base.getQbig().diagonal(), 1e-15));
-  ASSERT_TRUE(
-      expectEigenNear(R_big_diag_expected, base.getRbig().diagonal(), 1e-15));
-
-  // Specify Qf
-  base.setWeights(Q, R, Qf);
-  Q_big_diag_expected << Q, Q, Q, Qf;
-  R_big_diag_expected.setConstant(R(0));
-
-  ASSERT_TRUE(
-      expectEigenNear(Q_big_diag_expected, base.getQbig().diagonal(), 1e-15));
-  ASSERT_TRUE(
-      expectEigenNear(R_big_diag_expected, base.getRbig().diagonal(), 1e-15));
+  // through setWeights too, with and without Qf
+  mpc.setWeights(Vector2d::Ones(), 2.0 * R);
+  EXPECT_TRUE(expectEigenNear(
+      2.0 * R_bar, sparseCostDiagonal(mpc, "control_points"), 1e-15));
+  mpc.setWeights(Vector2d::Ones(), 3.0 * R, Vector2d::Ones());
+  EXPECT_TRUE(expectEigenNear(
+      3.0 * R_bar, sparseCostDiagonal(mpc, "control_points"), 1e-15));
 }
 
 TEST(MPCTester, givenInvalidStateDim_Throws)

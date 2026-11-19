@@ -464,10 +464,10 @@ TEST(CondensedMPCProtectedTester, givenBandedBasis_StateCostMatchesPlainProduct)
           mpc.setStateWeights(Q, Qf);
           mpc.findPAndQ(VectorXd::Zero(s.n));
 
-          VectorXd Q_big{s.n * s.T};
-          Q_big << Q.replicate(s.T - 1, 1), Qf;
+          VectorXd Q_bar{s.n * s.T};
+          Q_bar << Q.replicate(s.T - 1, 1), Qf;
           const MatrixXd S{mpc.getS()};
-          const MatrixXd P_plain{S.transpose() * Q_big.asDiagonal() * S};
+          const MatrixXd P_plain{S.transpose() * Q_bar.asDiagonal() * S};
           const MatrixXd P{mpc.getP()};
           const double rel{(P - P_plain).cwiseAbs().maxCoeff()
                            / P_plain.cwiseAbs().maxCoeff()};

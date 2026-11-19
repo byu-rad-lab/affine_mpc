@@ -174,9 +174,9 @@ Map<VectorXd> stackedOutput(Ref<MatrixXd> dst,
 }
 
 // Checks a terminal state weight given as its diagonal (n x 1) or in full
-// (n x n) and returns whether it has off-diagonal entries. Only those need the
-// symmetry and eigenvalue checks, which allocate.
-bool validateTerminalWeight(const Ref<const MatrixXd>& Qf,
+// (n x n). Only one with off-diagonal entries needs the symmetry and
+// eigenvalue checks, which allocate.
+void validateTerminalWeight(const Ref<const MatrixXd>& Qf,
                             const Index n,
                             const char* func)
 {
@@ -194,7 +194,7 @@ bool validateTerminalWeight(const Ref<const MatrixXd>& Qf,
     if ((is_vector ? Qf.col(0).minCoeff() : Qf.diagonal().minCoeff()) < 0.0)
       throw std::invalid_argument(std::string{"[MPC::"} + func
                                   + "] Qf must have a non-negative diagonal.");
-    return false;
+    return;
   }
   const double scale{Qf.cwiseAbs().maxCoeff()};
   if ((Qf - Qf.transpose()).cwiseAbs().maxCoeff() > 1e-10 * scale)
@@ -208,27 +208,20 @@ bool validateTerminalWeight(const Ref<const MatrixXd>& Qf,
   if (eig.info() != Success || eig.eigenvalues().minCoeff() < -tol)
     throw std::invalid_argument(std::string{"[MPC::"} + func
                                 + "] Qf must be positive semidefinite.");
-  return true;
 }
 
-// Stores a terminal state weight checked by validateTerminalWeight(). Its
-// diagonal goes with the stage weights (a diagonal Qf is then exactly the
-// diagonal path), and the rest only into the dense terminal cost.
-void storeTerminalWeight(const Ref<const MatrixXd>& Qf,
-                         const bool dense,
-                         detail::MPCData& d)
+// Stores a terminal state weight checked by validateTerminalWeight() as the
+// full matrix, without allocating: its symmetric part, which is exactly a
+// diagonal Qf, with diagonal entries that rounding left slightly negative
+// (within the eigenvalue check's tolerance) clamped to zero.
+void storeTerminalWeight(const Ref<const MatrixXd>& Qf, MatrixXd& dst)
 {
-  auto Qf_diag{d.Q_big.diagonal().tail(Qf.rows())};
   if (Qf.cols() == 1)
-    Qf_diag = Qf.col(0);
-  else if (!dense)
-    Qf_diag = Qf.diagonal();
+    dst = Qf.col(0).asDiagonal();
   else {
-    d.Qf_offdiag = 0.5 * (Qf + Qf.transpose());
-    Qf_diag = d.Qf_offdiag.diagonal().cwiseMax(0.0);
-    d.Qf_offdiag.diagonal().setZero();
+    dst = 0.5 * (Qf + Qf.transpose());
+    dst.diagonal() = dst.diagonal().cwiseMax(0.0);
   }
-  d.Qf_dense = dense && !d.Qf_offdiag.isZero(0.0);
 }
 
 } // namespace
@@ -794,8 +787,8 @@ void MPC::setStateWeights(const Ref<const VectorXd>& Q_diag)
   if (Q_diag.minCoeff() < 0.0)
     throw std::invalid_argument(
         "[MPC::setStateWeights] State weights must be non-negative.");
-  data_.Q_big.diagonal() = Q_diag.replicate(horizon_steps_, 1);
-  data_.Qf_dense = false;
+  data_.Q_diag = Q_diag;
+  data_.Qf = Q_diag.asDiagonal();
   pending_ |= DataChange::Weights;
 }
 
@@ -806,18 +799,16 @@ void MPC::setStateWeights(const Ref<const VectorXd>& Q_diag,
   if (Q_diag.minCoeff() < 0.0)
     throw std::invalid_argument(
         "[MPC::setStateWeights] State weights must be non-negative.");
-  const bool dense{validateTerminalWeight(Qf, state_dim_, "setStateWeights")};
-  data_.Q_big.diagonal().head(state_dim_ * (horizon_steps_ - 1)) =
-      Q_diag.replicate(horizon_steps_ - 1, 1);
-  storeTerminalWeight(Qf, dense, data_);
+  validateTerminalWeight(Qf, state_dim_, "setStateWeights");
+  data_.Q_diag = Q_diag;
+  storeTerminalWeight(Qf, data_.Qf);
   pending_ |= DataChange::Weights;
 }
 
 void MPC::setStateWeightsTerminal(const Ref<const MatrixXd>& Qf)
 {
-  const bool dense{
-      validateTerminalWeight(Qf, state_dim_, "setStateWeightsTerminal")};
-  storeTerminalWeight(Qf, dense, data_);
+  validateTerminalWeight(Qf, state_dim_, "setStateWeightsTerminal");
+  storeTerminalWeight(Qf, data_.Qf);
   pending_ |= DataChange::Weights;
 }
 
@@ -830,10 +821,7 @@ void MPC::setInputWeights(const Ref<const VectorXd>& R_diag)
   if (R_diag.minCoeff() < 0.0)
     throw std::invalid_argument(
         "[MPC::setInputWeights] Input weights must be non-negative.");
-  if (opts_.input_cost == InputCostMode::ControlPoints)
-    data_.R_big.diagonal() = R_diag.replicate(num_ctrl_pts_, 1);
-  else
-    data_.R = R_diag;
+  data_.R_diag = R_diag;
   pending_ |= DataChange::Weights;
 }
 
@@ -1052,27 +1040,16 @@ void MPC::setPreviousInput(const Ref<const VectorXd>& u_prev)
   pending_ |= DataChange::PreviousInput;
 }
 
-VectorXd MPC::getStateWeights() const
-{
-  return data_.Q_big.diagonal().head(state_dim_);
-}
+VectorXd MPC::getStateWeights() const { return data_.Q_diag; }
 
-MatrixXd MPC::getStateWeightsTerminal() const
-{
-  MatrixXd Qf{data_.Qf_dense ? data_.Qf_offdiag
-                             : MatrixXd::Zero(state_dim_, state_dim_)};
-  Qf.diagonal() = data_.Q_big.diagonal().tail(state_dim_);
-  return Qf;
-}
+MatrixXd MPC::getStateWeightsTerminal() const { return data_.Qf; }
 
 VectorXd MPC::getInputWeights() const
 {
   if (opts_.input_cost == InputCostMode::Off)
     throw std::logic_error("[MPC::getInputWeights] Input cost is not enabled "
                            "(input_cost is Off).");
-  if (opts_.input_cost == InputCostMode::Trajectory)
-    return data_.R;
-  return data_.R_big.diagonal().head(input_dim_);
+  return data_.R_diag;
 }
 
 const VectorXd& MPC::getInputRateWeights() const
