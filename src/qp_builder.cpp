@@ -122,7 +122,8 @@ QPBuilder::QPBuilder(const Formulation kind,
                          opts.state_bounds == StateBoundMode::Soft)};
     constraint_blocks_.state_bounds = bounds.constraints();
     if (opts.state_bounds == StateBoundMode::Soft)
-      add<SoftStatePenalty>(layout, bounds.slack());
+      add<SlackPenalty>(layout, bounds.slack(), &MPCData::x_soft_l1,
+                        &MPCData::x_soft_l2);
   }
   if (opts.num_general_constraints > 0)
     constraint_blocks_.general_constraints =

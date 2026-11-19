@@ -79,6 +79,46 @@ struct ConstantEntries
   }
 };
 
+/**
+ * The slacks that soften a block of constraints lo_j <= g_r <= hi_j: one slack
+ * s_j >= 0 per constrained quantity j, shared over the horizon, widens both
+ * sides, lo_j - s_j <= g_r <= hi_j + s_j. One constraint can not hold a slack
+ * on both sides, so each side is its own one-sided constraint: the upper block
+ * (g_r - s_j <= hi_j), the lower block (g_r + s_j >= lo_j), then s >= 0. The
+ * term writes g and the bounds of both blocks; constraint r of each block uses
+ * slack j = r % (number of slacks), so the constraints are grouped by step.
+ * SlackPenalty prices the slacks.
+ */
+class SoftConstraints
+{
+public:
+  /// Declare the slacks and the soft block, `per_side` constraints in each of
+  /// the upper and lower blocks (a multiple of `num_slacks`).
+  void declare(QPLayout& layout, int num_slacks, int per_side);
+  /// Write the slack columns (constant).
+  void writeMatrix() { slack_A_.write(); }
+  /// Write the bounds of s >= 0.
+  void writeSlackBounds(QP& qp) const;
+
+  /// The whole block: the upper, the lower, then the s >= 0 constraints.
+  ConstraintBlock constraints() const noexcept
+  {
+    return {upper_.offset, upper_.size + lower_.size + nonneg_.size};
+  }
+  const ConstraintBlock& upper() const noexcept { return upper_; }
+  const ConstraintBlock& lower() const noexcept { return lower_; }
+  const VarBlock& slack() const noexcept { return slack_; }
+  /// The open sides of the upper and lower constraints, one per slack.
+  const Eigen::VectorXd& minusInf() const noexcept { return minus_inf_; }
+  const Eigen::VectorXd& plusInf() const noexcept { return plus_inf_; }
+
+private:
+  VarBlock slack_;
+  ConstraintBlock upper_, lower_, nonneg_;
+  ConstantEntries slack_A_; // the slack columns
+  Eigen::VectorXd minus_inf_, plus_inf_;
+};
+
 /// 1/2 sum_k (x_k - x_ref,k)^T Q_k (x_k - x_ref,k), with Q_{T-1} = Q_f (Q_k
 /// diagonal for k < T - 1; Q_f diagonal or dense).
 class StateTrackingCost final : public QPTerm
@@ -352,10 +392,7 @@ private:
 ///
 /// Soft (StateBoundMode::Soft): one slack s_j >= 0 per bounded state, shared
 /// over the horizon, widens both of its limits,
-/// x_min,j - s_j <= x_{k,i_j} <= x_max,j + s_j. One row can not hold a slack
-/// on both sides, so each limit is its own one-sided row (2 T rows per
-/// bounded state), plus one row per bounded state for s >= 0.
-/// SoftStatePenalty prices the slacks.
+/// x_min,j - s_j <= x_{k,i_j} <= x_max,j + s_j (see SoftConstraints).
 class StateBounds final : public QPTerm
 {
 public:
@@ -376,19 +413,15 @@ public:
   void updateVector(const MPCData& d, FormulationImpl& f, QP& qp) override;
 
   /// The slack variables (empty unless soft).
-  const VarBlock& slack() const noexcept { return slack_; }
+  const VarBlock& slack() const noexcept { return soft_.slack(); }
 
 private:
   const StateRowMap states_; // the bounded states (rows of the identity)
   const int T_;
-  const bool soft_;
-  // soft only: x - s <= max, x + s >= min
-  ConstraintBlock upper_, lower_, nonneg_;
+  const bool is_soft_;
+  SoftConstraints soft_; // soft only
   // the formulation's rows
   StateConstraints hard_constraints_, upper_constraints_, lower_constraints_;
-  VarBlock slack_;
-  ConstantEntries slack_A_;              // soft only: the slack columns
-  Eigen::VectorXd minus_inf_, plus_inf_; // the open sides of the soft rows
 };
 
 /// h_min <= Hx x_k + Hu u_k <= h_max at every step k = 0, ..., T-1, p rows per
@@ -464,13 +497,15 @@ private:
   StateConstraints state_constraints_;
 };
 
-/// l1^T s + s^T diag(l2) s on the state bound slacks s (StateBoundMode::Soft),
-/// in the units of the rest of the cost (so 1/2 of it enters the QP).
-class SoftStatePenalty final : public QPTerm
+/// l1^T s + s^T diag(l2) s on the slacks s of a SoftConstraints block, in the
+/// units of the rest of the cost (so 1/2 of it enters the QP). The penalties
+/// are the MPCData members `l1` and `l2`.
+class SlackPenalty final : public QPTerm
 {
 public:
-  explicit SoftStatePenalty(const VarBlock& slack) :
-      slack_{slack}, half_l1_{slack.size}
+  using Penalty = Eigen::VectorXd MPCData::*;
+  SlackPenalty(const VarBlock& slack, Penalty l1, Penalty l2) :
+      slack_{slack}, l1_{l1}, l2_{l2}, half_l1_{slack.size}
   {}
   bool isCost() const noexcept override { return true; }
   DataChangeSet matrixDependsOn(const FormulationImpl&) const override
@@ -486,6 +521,7 @@ public:
 
 private:
   const VarBlock slack_;
+  const Penalty l1_, l2_;
   Eigen::VectorXd half_l1_; // the linear part, l1 / 2
 };
 

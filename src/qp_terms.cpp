@@ -447,6 +447,36 @@ void SlewBounds::updateVector(const MPCData& d, FormulationImpl&, QP& qp)
   }
 }
 
+// ---- SoftConstraints --------------------------------------------------------
+
+void SoftConstraints::declare(QPLayout& layout,
+                              const int num_slacks,
+                              const int per_side)
+{
+  assert(num_slacks > 0 && per_side % num_slacks == 0);
+  slack_ = layout.addVariables(num_slacks);
+  upper_ = layout.addConstraints(per_side);
+  lower_ = layout.addConstraints(per_side);
+  nonneg_ = layout.addConstraints(num_slacks);
+  // the slack columns: -s in the upper block, +s in the lower block, s >= 0
+  for (int r{0}; r < per_side; ++r) {
+    const int col{slack_.offset + r % num_slacks};
+    slack_A_.declare(upper_.offset + r, col, -1.0);
+    slack_A_.declare(lower_.offset + r, col, 1.0);
+  }
+  for (int j{0}; j < num_slacks; ++j)
+    slack_A_.declare(nonneg_.offset + j, slack_.offset + j, 1.0);
+  layout.declareA(slack_A_.entries);
+  minus_inf_.setConstant(num_slacks, -MPCData::inf);
+  plus_inf_.setConstant(num_slacks, MPCData::inf);
+}
+
+void SoftConstraints::writeSlackBounds(QP& qp) const
+{
+  qp.l.segment(nonneg_.offset, nonneg_.size).setZero();
+  qp.u.segment(nonneg_.offset, nonneg_.size) = plus_inf_;
+}
+
 // ---- StateBounds ------------------------------------------------------------
 
 StateBounds::StateBounds(const std::vector<int>& states,
@@ -455,64 +485,46 @@ StateBounds::StateBounds(const std::vector<int>& states,
                          const bool soft) :
     states_{StateRowMap::selection(states, state_dim)},
     T_{horizon_steps},
-    soft_{soft},
-    minus_inf_{VectorXd::Constant(states_.rows(), -MPCData::inf)},
-    plus_inf_{VectorXd::Constant(states_.rows(), MPCData::inf)}
+    is_soft_{soft}
 {}
 
 void StateBounds::declare(QPLayout& layout, FormulationImpl& f)
 {
   const int num_bounded{states_.rows()};
-  if (!soft_) {
+  if (!is_soft_) {
     constraints_ = layout.addConstraints(num_bounded * T_);
     hard_constraints_ =
         f.declareStateConstraints(layout, constraints_, states_, 1, T_);
     return;
   }
-  slack_ = layout.addVariables(num_bounded);
-  upper_ = layout.addConstraints(num_bounded * T_);
-  lower_ = layout.addConstraints(num_bounded * T_);
-  nonneg_ = layout.addConstraints(num_bounded);
-  constraints_ = {upper_.offset, 2 * num_bounded * T_ + num_bounded};
+  soft_.declare(layout, num_bounded, num_bounded * T_);
+  constraints_ = soft_.constraints();
   upper_constraints_ =
-      f.declareStateConstraints(layout, upper_, states_, 1, T_);
+      f.declareStateConstraints(layout, soft_.upper(), states_, 1, T_);
   lower_constraints_ =
-      f.declareStateConstraints(layout, lower_, states_, 1, T_);
-  // the slack columns: -s in the upper rows, +s in the lower rows, s >= 0
-  for (int k{0}; k < T_; ++k) {
-    for (int j{0}; j < num_bounded; ++j) {
-      slack_A_.declare(upper_.offset + k * num_bounded + j, slack_.offset + j,
-                       -1.0);
-      slack_A_.declare(lower_.offset + k * num_bounded + j, slack_.offset + j,
-                       1.0);
-    }
-  }
-  for (int j{0}; j < num_bounded; ++j)
-    slack_A_.declare(nonneg_.offset + j, slack_.offset + j, 1.0);
-  layout.declareA(slack_A_.entries);
+      f.declareStateConstraints(layout, soft_.lower(), states_, 1, T_);
 }
 
 void StateBounds::updateMatrix(const MPCData&, FormulationImpl& f, QP&)
 {
-  if (!soft_) {
+  if (!is_soft_) {
     f.setStateConstraintMatrix(hard_constraints_, states_);
     return;
   }
   f.setStateConstraintMatrix(upper_constraints_, states_);
   f.setStateConstraintMatrix(lower_constraints_, states_);
-  slack_A_.write();
+  soft_.writeMatrix();
 }
 
 void StateBounds::updateVector(const MPCData& d, FormulationImpl& f, QP& qp)
 {
-  if (!soft_) {
+  if (!is_soft_) {
     f.setStateBounds(hard_constraints_, states_, d.x_min, d.x_max);
     return;
   }
-  f.setStateBounds(upper_constraints_, states_, minus_inf_, d.x_max);
-  f.setStateBounds(lower_constraints_, states_, d.x_min, plus_inf_);
-  qp.l.segment(nonneg_.offset, nonneg_.size).setZero();
-  qp.u.segment(nonneg_.offset, nonneg_.size) = plus_inf_;
+  f.setStateBounds(upper_constraints_, states_, soft_.minusInf(), d.x_max);
+  f.setStateBounds(lower_constraints_, states_, d.x_min, soft_.plusInf());
+  soft_.writeSlackBounds(qp);
 }
 
 // ---- GeneralConstraints -----------------------------------------------------
@@ -606,18 +618,18 @@ void TerminalConstraints::updateVector(const MPCData& d,
   f.setStateBounds(state_constraints_, Hf_, d.hf_min, d.hf_max);
 }
 
-// ---- SoftStatePenalty -------------------------------------------------------
+// ---- SlackPenalty -----------------------------------------------------------
 
-void SoftStatePenalty::updateMatrix(const MPCData& d, FormulationImpl& f, QP&)
+void SlackPenalty::updateMatrix(const MPCData& d, FormulationImpl& f, QP&)
 {
   // 1/2 of s^T diag(l2) s
-  f.addVariableQuadratic(slack_, d.x_soft_l2);
+  f.addVariableQuadratic(slack_, d.*l2_);
 }
 
-void SoftStatePenalty::updateVector(const MPCData& d, FormulationImpl& f, QP&)
+void SlackPenalty::updateVector(const MPCData& d, FormulationImpl& f, QP&)
 {
   // 1/2 of l1^T s
-  half_l1_.noalias() = 0.5 * d.x_soft_l1;
+  half_l1_.noalias() = 0.5 * (d.*l1_);
   f.addVariableLinear(slack_, half_l1_);
 }
 
