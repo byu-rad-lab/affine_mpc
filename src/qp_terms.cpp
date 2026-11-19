@@ -13,13 +13,14 @@ using namespace Eigen;
 
 namespace affine_mpc::detail {
 
-// ---- StateCost --------------------------------------------------------------
+// ---- StateTrackingCost ------------------------------------------------------
 
-StateCost::StateCost(const int state_dim, const int horizon_steps) :
+StateTrackingCost::StateTrackingCost(const int state_dim,
+                                     const int horizon_steps) :
     Q_bar_{state_dim * horizon_steps}, Qf_offdiag_{state_dim, state_dim}
 {}
 
-void StateCost::cacheWeights(const MPCData& d)
+void StateTrackingCost::cacheWeights(const MPCData& d)
 {
   // One copy per step: replicate() reads element i as Q_diag(i % n), which
   // does not vectorize and was several times slower from n = 12
@@ -32,40 +33,45 @@ void StateCost::cacheWeights(const MPCData& d)
   Qf_dense_ = !Qf_offdiag_.isZero(0.0);
 }
 
-void StateCost::updateMatrix(const MPCData&, FormulationImpl& f, QP&)
+void StateTrackingCost::updateMatrix(const MPCData&, FormulationImpl& f, QP&)
 {
   f.addStateQuadraticMatrix(Q_bar_);
   if (Qf_dense_)
     f.addTerminalStateQuadraticMatrix(Qf_offdiag_);
 }
 
-void StateCost::updateVector(const MPCData& d, FormulationImpl& f, QP&)
+void StateTrackingCost::updateVector(const MPCData& d, FormulationImpl& f, QP&)
 {
   f.addStateQuadraticVector(Q_bar_, d.x_ref);
   if (Qf_dense_)
     f.addTerminalStateQuadraticVector(Qf_offdiag_, d.x_ref.tail(d.Ad.rows()));
 }
 
-// ---- InputCost --------------------------------------------------------------
+// ---- ControlPointTrackingCost -----------------------------------------------
 
-InputCost::InputCost(const VectorParameterization& input_param) :
+ControlPointTrackingCost::ControlPointTrackingCost(
+    const VectorParameterization& input_param) :
     R_bar_{input_param.numCoefficients()}
 {}
 
-void InputCost::cacheWeights(const MPCData& d)
+void ControlPointTrackingCost::cacheWeights(const MPCData& d)
 {
-  // one copy per control point, as in StateCost::cacheWeights()
+  // one copy per control point, as in StateTrackingCost::cacheWeights()
   const Index m{d.R_diag.size()};
   for (Index i{0}; i < R_bar_.size(); i += m)
     R_bar_.segment(i, m) = d.R_diag;
 }
 
-void InputCost::updateMatrix(const MPCData&, FormulationImpl& f, QP&)
+void ControlPointTrackingCost::updateMatrix(const MPCData&,
+                                            FormulationImpl& f,
+                                            QP&)
 {
   f.addControlQuadraticMatrix(R_bar_);
 }
 
-void InputCost::updateVector(const MPCData& d, FormulationImpl& f, QP&)
+void ControlPointTrackingCost::updateVector(const MPCData& d,
+                                            FormulationImpl& f,
+                                            QP&)
 {
   f.addControlQuadraticVector(R_bar_, d.ctrls_ref);
 }
@@ -107,9 +113,9 @@ void ChannelMatrix::add(const VectorParameterization& input_param,
   f.addControlMatrix(P_c_, P_c_values_);
 }
 
-// ---- InputTrajectoryCost ----------------------------------------------------
+// ---- InputTrajectoryTrackingCost --------------------------------------------
 
-InputTrajectoryCost::InputTrajectoryCost(
+InputTrajectoryTrackingCost::InputTrajectoryTrackingCost(
     const VectorParameterization& input_param) :
     input_param_{input_param},
     G_{[&input_param] {
@@ -120,21 +126,21 @@ InputTrajectoryCost::InputTrajectoryCost(
     q_c_{VectorXd::Zero(input_param.numCoefficients())}
 {}
 
-void InputTrajectoryCost::declare(QPLayout& layout, FormulationImpl& f)
+void InputTrajectoryTrackingCost::declare(QPLayout& layout, FormulationImpl& f)
 {
   G_.declare(input_param_, layout, f);
 }
 
-void InputTrajectoryCost::updateMatrix(const MPCData& d,
-                                       FormulationImpl& f,
-                                       QP&)
+void InputTrajectoryTrackingCost::updateMatrix(const MPCData& d,
+                                               FormulationImpl& f,
+                                               QP&)
 {
   G_.add(input_param_, d.R_diag, f);
 }
 
-void InputTrajectoryCost::updateVector(const MPCData& d,
-                                       FormulationImpl& f,
-                                       QP&)
+void InputTrajectoryTrackingCost::updateVector(const MPCData& d,
+                                               FormulationImpl& f,
+                                               QP&)
 {
   // -Phi^T R u_ref, channel by channel, from the basis band of each sample
   const Parameterization& param{input_param_.parameterization()};

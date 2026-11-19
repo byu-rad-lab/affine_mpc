@@ -94,16 +94,17 @@ QPBuilder::QPBuilder(const Formulation kind,
   // The options select the terms; each term's rows follow the previous ones
   QPLayout layout{formulation_->numVariables()};
   rows_.dynamics = formulation_->declare(layout);
-  add<StateCost>(layout, state_dim,
-                 input_param.parameterization().horizon_steps);
-  // before InputCost, so the sparse formulation assigns its control point
-  // block once instead of zeroing it first for InputCost's diagonal
+  add<StateTrackingCost>(layout, state_dim,
+                         input_param.parameterization().horizon_steps);
+  // before ControlPointTrackingCost, so the sparse formulation assigns its
+  // control point block once instead of zeroing it first for
+  // ControlPointTrackingCost's diagonal
   if (opts.use_input_rate_cost)
     add<InputRateCost>(layout, input_param);
   if (opts.input_cost == InputCostMode::ControlPoints)
-    add<InputCost>(layout, input_param);
+    add<ControlPointTrackingCost>(layout, input_param);
   else if (opts.input_cost == InputCostMode::Trajectory)
-    add<InputTrajectoryCost>(layout, input_param);
+    add<InputTrajectoryTrackingCost>(layout, input_param);
   rows_.input_bounds = add<InputBounds>(layout, input_param, opts.input_bounds,
                                         opts.min_refined_intervals)
                            .rows();

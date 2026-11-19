@@ -81,10 +81,10 @@ struct ConstantEntries
 
 /// 1/2 sum_k (x_k - x_ref,k)^T Q_k (x_k - x_ref,k), with Q_{T-1} = Q_f (Q_k
 /// diagonal for k < T - 1; Q_f diagonal or dense).
-class StateCost final : public QPTerm
+class StateTrackingCost final : public QPTerm
 {
 public:
-  StateCost(int state_dim, int horizon_steps);
+  StateTrackingCost(int state_dim, int horizon_steps);
   bool isCost() const noexcept override { return true; }
   DataChangeSet matrixDependsOn(const FormulationImpl& f) const override
   {
@@ -110,10 +110,10 @@ private:
 
 /// 1/2 sum_i (c_i - c_ref,i)^T R (c_i - c_ref,i) on the control points
 /// (InputCostMode::ControlPoints).
-class InputCost final : public QPTerm
+class ControlPointTrackingCost final : public QPTerm
 {
 public:
-  explicit InputCost(const VectorParameterization& input_param);
+  explicit ControlPointTrackingCost(const VectorParameterization& input_param);
   bool isCost() const noexcept override { return true; }
   DataChangeSet matrixDependsOn(const FormulationImpl&) const override
   {
@@ -169,10 +169,11 @@ private:
 /// G = Phi^T Phi times the channel's weight (banded, bandwidth 2 degree + 1
 /// for B-splines; dense for custom bases), and the linear part is
 /// -Phi^T R u_ref, accumulated from the basis band of each sample.
-class InputTrajectoryCost final : public QPTerm
+class InputTrajectoryTrackingCost final : public QPTerm
 {
 public:
-  explicit InputTrajectoryCost(const VectorParameterization& input_param);
+  explicit InputTrajectoryTrackingCost(
+      const VectorParameterization& input_param);
   bool isCost() const noexcept override { return true; }
   DataChangeSet matrixDependsOn(const FormulationImpl&) const override
   {
