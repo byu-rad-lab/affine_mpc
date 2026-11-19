@@ -32,7 +32,10 @@ public:
   const VectorXd& l() const { return this->qp().l; }
   const VectorXd& u() const { return this->qp().u; }
   ampc::detail::DataChangeSet pending() const { return this->pendingChanges(); }
-  const ampc::detail::QPRows& rows() const { return this->qpBuilder().rows(); }
+  const ampc::detail::ConstraintBlocks& constraintBlocks() const
+  {
+    return this->qpBuilder().constraintBlocks();
+  }
 };
 
 const auto param{ampc::Parameterization::bspline(20, 2, 8)};
@@ -287,14 +290,15 @@ template <ampc::Formulation F> void checkInitialRowsFollowX0()
   EXPECT_EQ(mpc.prepare(), ampc::SolveStatus::Success);
   mpc.assemble(x0_b);
   EXPECT_TRUE(expectEigenNear(mpc.A(), A, 0.0));
-  const ampc::detail::RowBlock rows{mpc.rows().general_constraints};
-  ASSERT_EQ(rows.rows, T);
-  EXPECT_DOUBLE_EQ(mpc.l()(rows.offset), -2.0 - Hx.dot(x0_b));
-  EXPECT_DOUBLE_EQ(mpc.u()(rows.offset), 1.5 - Hx.dot(x0_b));
-  EXPECT_NE(mpc.u()(rows.offset), u(rows.offset));
+  const ampc::detail::ConstraintBlock block{
+      mpc.constraintBlocks().general_constraints};
+  ASSERT_EQ(block.size, T);
+  EXPECT_DOUBLE_EQ(mpc.l()(block.offset), -2.0 - Hx.dot(x0_b));
+  EXPECT_DOUBLE_EQ(mpc.u()(block.offset), 1.5 - Hx.dot(x0_b));
+  EXPECT_NE(mpc.u()(block.offset), u(block.offset));
   if (F == ampc::Formulation::Sparse) {
-    EXPECT_TRUE(expectEigenNear(mpc.l().tail(mpc.l().size() - rows.offset - 1),
-                                l.tail(l.size() - rows.offset - 1), 0.0));
+    EXPECT_TRUE(expectEigenNear(mpc.l().tail(mpc.l().size() - block.offset - 1),
+                                l.tail(l.size() - block.offset - 1), 0.0));
   }
 }
 
@@ -325,7 +329,7 @@ template <ampc::Formulation F> void checkStateOnlyRowsSkipX0()
 
   const Vector2d x0{0.0, 0.8}; // outside the velocity limit
   ASSERT_EQ(mpc.solve(x0), ampc::SolveStatus::Success);
-  const int row{mpc.rows().general_constraints.offset};
+  const int row{mpc.constraintBlocks().general_constraints.offset};
   EXPECT_EQ(mpc.l()(row), -inf);
   EXPECT_EQ(mpc.u()(row), inf);
   // the predicted velocities are within the limit
@@ -389,12 +393,12 @@ template <ampc::Formulation F> VectorXd checkSingleStepHorizon()
   mpc.setTerminalConstraints(RowVector2d{0.0, 1.0}, VectorXd::Constant(1, -inf),
                              VectorXd::Constant(1, inf));
   EXPECT_TRUE(mpc.initializeSolver(polishedSettings()));
-  EXPECT_EQ(mpc.rows().general_constraints.rows, 1);
-  EXPECT_EQ(mpc.rows().terminal_constraints.rows, 1);
+  EXPECT_EQ(mpc.constraintBlocks().general_constraints.size, 1);
+  EXPECT_EQ(mpc.constraintBlocks().terminal_constraints.size, 1);
 
   EXPECT_EQ(mpc.solve(x0), ampc::SolveStatus::Success);
   // the one general row is Hu on the control point, with Hx x_0 in its bounds
-  const int row{mpc.rows().general_constraints.offset};
+  const int row{mpc.constraintBlocks().general_constraints.offset};
   EXPECT_DOUBLE_EQ(mpc.A()(row, 0), 0.3);
   EXPECT_DOUBLE_EQ(mpc.u()(row), 0.5 - Hx.dot(x0));
   EXPECT_EQ(mpc.l()(row), -inf);
@@ -520,14 +524,14 @@ TEST(GeneralConstraintsTester, givenOptions_AddRowsAfterTheOtherBlocks)
                            .num_general_constraints = 3,
                            .num_terminal_constraints = 2};
   ConstraintInspector mpc{2, 1, param, opts, ampc::Formulation::Sparse};
-  const ampc::detail::QPRows& rows{mpc.rows()};
-  EXPECT_EQ(rows.general_constraints.offset,
-            rows.state_bounds.offset + rows.state_bounds.rows);
-  EXPECT_EQ(rows.general_constraints.rows, 3 * T);
-  EXPECT_EQ(rows.terminal_constraints.offset,
-            rows.general_constraints.offset + 3 * T);
-  EXPECT_EQ(rows.terminal_constraints.rows, 2);
-  EXPECT_EQ(mpc.A().rows(), rows.terminal_constraints.offset + 2);
+  const ampc::detail::ConstraintBlocks& blocks{mpc.constraintBlocks()};
+  EXPECT_EQ(blocks.general_constraints.offset,
+            blocks.state_bounds.offset + blocks.state_bounds.size);
+  EXPECT_EQ(blocks.general_constraints.size, 3 * T);
+  EXPECT_EQ(blocks.terminal_constraints.offset,
+            blocks.general_constraints.offset + 3 * T);
+  EXPECT_EQ(blocks.terminal_constraints.size, 2);
+  EXPECT_EQ(mpc.A().rows(), blocks.terminal_constraints.offset + 2);
 }
 
 TEST(GeneralConstraintsTester, givenInvalidArguments_Throws)

@@ -385,18 +385,18 @@ std::vector<QPBlock> MPC::getQPVariableBlocks() const
 
 std::vector<QPBlock> MPC::getQPConstraintBlocks() const
 {
-  const detail::QPRows& rows{qp_builder_->rows()};
+  const detail::ConstraintBlocks& c{qp_builder_->constraintBlocks()};
   std::vector<QPBlock> blocks;
   for (const auto& [name, block] :
-       {std::pair<const char*, detail::RowBlock>{"dynamics", rows.dynamics},
-        {"input_bounds", rows.input_bounds},
-        {"initial_slew", rows.initial_slew},
-        {"slew_bounds", rows.slew_bounds},
-        {"state_bounds", rows.state_bounds},
-        {"general_constraints", rows.general_constraints},
-        {"terminal_constraints", rows.terminal_constraints}})
-    if (block.rows > 0)
-      blocks.push_back({name, block.offset, block.rows});
+       {std::pair<const char*, detail::ConstraintBlock>{"dynamics", c.dynamics},
+        {"input_bounds", c.input_bounds},
+        {"initial_slew", c.initial_slew},
+        {"slew_bounds", c.slew_bounds},
+        {"state_bounds", c.state_bounds},
+        {"general_constraints", c.general_constraints},
+        {"terminal_constraints", c.terminal_constraints}})
+    if (block.size > 0)
+      blocks.push_back({name, block.offset, block.size});
   return blocks;
 }
 

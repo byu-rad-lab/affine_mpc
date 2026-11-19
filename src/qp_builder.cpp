@@ -93,7 +93,7 @@ QPBuilder::QPBuilder(const Formulation kind,
 {
   // The options select the terms; each term's rows follow the previous ones
   QPLayout layout{formulation_->numVariables()};
-  rows_.dynamics = formulation_->declare(layout);
+  constraint_blocks_.dynamics = formulation_->declare(layout);
   add<StateTrackingCost>(layout, state_dim,
                          input_param.parameterization().horizon_steps);
   // before ControlPointTrackingCost, so the sparse formulation assigns its
@@ -105,35 +105,37 @@ QPBuilder::QPBuilder(const Formulation kind,
     add<ControlPointTrackingCost>(layout, input_param);
   else if (opts.input_cost == InputCostMode::Trajectory)
     add<InputTrajectoryTrackingCost>(layout, input_param);
-  rows_.input_bounds = add<InputBounds>(layout, input_param, opts.input_bounds,
-                                        opts.min_refined_intervals)
-                           .rows();
+  constraint_blocks_.input_bounds =
+      add<InputBounds>(layout, input_param, opts.input_bounds,
+                       opts.min_refined_intervals)
+          .constraints();
   if (opts.slew_initial_input)
-    rows_.initial_slew = add<InitialSlew>(layout, input_param).rows();
+    constraint_blocks_.initial_slew =
+        add<InitialSlew>(layout, input_param).constraints();
   if (opts.slew_bounds != SlewBoundMode::Off)
-    rows_.slew_bounds =
-        add<SlewBounds>(layout, input_param, opts.slew_bounds).rows();
+    constraint_blocks_.slew_bounds =
+        add<SlewBounds>(layout, input_param, opts.slew_bounds).constraints();
   if (opts.state_bounds != StateBoundMode::Off) {
     const StateBounds& bounds{
         add<StateBounds>(layout, boundedStates(opts, state_dim), state_dim,
                          input_param.parameterization().horizon_steps,
                          opts.state_bounds == StateBoundMode::Soft)};
-    rows_.state_bounds = bounds.rows();
+    constraint_blocks_.state_bounds = bounds.constraints();
     if (opts.state_bounds == StateBoundMode::Soft)
       add<SoftStatePenalty>(layout, bounds.slack());
   }
   if (opts.num_general_constraints > 0)
-    rows_.general_constraints =
+    constraint_blocks_.general_constraints =
         add<GeneralConstraints>(layout, input_param,
                                 opts.num_general_constraints, state_dim)
-            .rows();
+            .constraints();
   if (opts.num_terminal_constraints > 0)
-    rows_.terminal_constraints =
+    constraint_blocks_.terminal_constraints =
         add<TerminalConstraints>(layout, opts.num_terminal_constraints,
                                  state_dim,
                                  input_param.parameterization().horizon_steps)
-            .rows();
-  num_constraints_ = layout.numRows();
+            .constraints();
+  num_constraints_ = layout.numConstraints();
   num_variables_ = layout.numVariables();
   // variables the terms declared (after the formulation's own)
   const int own_variables{formulation_->numVariables()};
@@ -182,14 +184,14 @@ QPBuilder::QPBuilder(const Formulation kind,
       continue;
     }
     if (matrix_deps.empty())
-      constant_row_matrices_.push_back(term.get());
+      constant_constraint_matrices_.push_back(term.get());
     else
-      row_matrices_.push_back({term.get(), matrix_deps});
+      constraint_matrices_.push_back({term.get(), matrix_deps});
     if (vector_deps.has(DataChange::X0)) {
-      row_vectors_x0_.push_back(term.get());
+      constraint_bounds_x0_.push_back(term.get());
       bounds_x0_ = true;
     } else {
-      row_vectors_.push_back({term.get(), vector_deps});
+      constraint_bounds_.push_back({term.get(), vector_deps});
     }
   }
   cost_vector_x0_ = cost_vector_deps_.has(DataChange::X0);
@@ -206,8 +208,8 @@ const MatrixXd& QPBuilder::denseCostMatrix() const
 
 void QPBuilder::writeConstantParts(const MPCData& d)
 {
-  formulation_->writeConstantRows();
-  for (QPTerm* term : constant_row_matrices_)
+  formulation_->writeConstantConstraints();
+  for (QPTerm* term : constant_constraint_matrices_)
     term->updateMatrix(d, *formulation_, qp_);
 }
 
@@ -230,7 +232,7 @@ FormulationImpl::Update QPBuilder::apply(const DataChangeSet changes,
     f.endCostMatrix();
     written.P |= changes & cost_matrix_deps_;
   }
-  for (const Entry& e : row_matrices_) {
+  for (const Entry& e : constraint_matrices_) {
     if (changes.has(e.deps)) {
       e.term->updateMatrix(d, f, qp_);
       written.A |= changes & e.deps;
@@ -244,7 +246,7 @@ FormulationImpl::Update QPBuilder::apply(const DataChangeSet changes,
     f.endCostVector();
     written.q |= changes & cost_vector_deps_;
   }
-  for (const Entry& e : row_vectors_) {
+  for (const Entry& e : constraint_bounds_) {
     if (changes.has(e.deps)) {
       e.term->updateVector(d, f, qp_);
       written.bounds |= changes & e.deps;
@@ -263,7 +265,7 @@ void QPBuilder::applyX0(const MPCData& d)
       term->updateVector(d, f, qp_);
     f.endCostVector();
   }
-  for (QPTerm* term : row_vectors_x0_)
+  for (QPTerm* term : constraint_bounds_x0_)
     term->updateVector(d, f, qp_);
 }
 

@@ -33,7 +33,10 @@ public:
   {
     return this->qpBuilder().declaredA();
   }
-  int dynamicsRows() const { return this->qpBuilder().rows().dynamics.rows; }
+  int dynamicsRows() const
+  {
+    return this->qpBuilder().constraintBlocks().dynamics.size;
+  }
 };
 
 // Two double integrators with a weak cross term: Ad and Bd have structural

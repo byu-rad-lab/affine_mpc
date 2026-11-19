@@ -16,10 +16,10 @@
 namespace affine_mpc::detail {
 
 /// A contiguous block of constraint rows.
-struct RowBlock
+struct ConstraintBlock
 {
   int offset{0};
-  int rows{0};
+  int size{0};
 };
 
 /**
@@ -91,10 +91,11 @@ private:
 /// Constraint rows H x_k for the predicted states x_k,
 /// k = first_step, ..., first_step + num_steps - 1 (1 <= k <= T), H.rows()
 /// rows per step in step order from block.offset. Returned by
-/// FormulationImpl::declareStateRows() and passed back to write the rows.
-struct StateRows
+/// FormulationImpl::declareStateConstraints() and passed back to write the
+/// rows.
+struct StateConstraints
 {
-  RowBlock block;
+  ConstraintBlock block;
   int first_step{1};
   int num_steps{0};
   QPEntries* entries{nullptr}; // the formulation's entries, if it declares any
@@ -116,10 +117,10 @@ public:
     num_variables_ += count;
     return block;
   }
-  RowBlock addRows(int rows)
+  ConstraintBlock addConstraints(int count)
   {
-    const RowBlock block{num_rows_, rows};
-    num_rows_ += rows;
+    const ConstraintBlock block{num_constraints_, count};
+    num_constraints_ += count;
     return block;
   }
   /// Register entries of P that a writer declared (it keeps them at a stable
@@ -128,7 +129,7 @@ public:
   /// Register entries of A (as declareP()).
   void declareA(QPEntries& entries) { A_entries_.push_back(&entries); }
   int numVariables() const noexcept { return num_variables_; }
-  int numRows() const noexcept { return num_rows_; }
+  int numConstraints() const noexcept { return num_constraints_; }
   const std::vector<QPEntries*>& entriesP() const noexcept
   {
     return P_entries_;
@@ -140,7 +141,7 @@ public:
 
 private:
   int num_variables_;
-  int num_rows_{0};
+  int num_constraints_{0};
   std::vector<QPEntries*> P_entries_, A_entries_;
 };
 
@@ -173,9 +174,9 @@ public:
   void declareExtraVariables(const VarBlock& extra, QPLayout& layout);
   /// Declare the formulation's own constraint rows (the first rows of A) and
   /// the entries of P and A it writes by position.
-  virtual RowBlock declare(QPLayout& layout) = 0;
+  virtual ConstraintBlock declare(QPLayout& layout) = 0;
   /// Write the parts of the own rows that never change (after allocation).
-  virtual void writeConstantRows() {}
+  virtual void writeConstantConstraints() {}
 
   /// Categories that change the map from z to the states' matrix part (terms
   /// on states add them to their matrix and vector dependencies).
@@ -284,24 +285,25 @@ public:
   addControlLinear(const Eigen::Ref<const Eigen::VectorXd>& q_c) = 0;
 
   // ---- constraint rows -----------------------------------------------------
-  /// Declare the rows H x_k of `block` for the given steps (see StateRows),
-  /// where H has the structure of `H`: a selection's fixed entries, or any
-  /// entry of a general matrix (whose nonzero entries can change). The term
-  /// keeps the result to write the rows.
-  virtual StateRows declareStateRows(QPLayout& layout,
-                                     const RowBlock& block,
-                                     const StateRowMap& H,
-                                     int first_step,
-                                     int num_steps) = 0;
+  /// Declare the rows H x_k of `block` for the given steps (see
+  /// StateConstraints), where H has the structure of `H`: a selection's fixed
+  /// entries, or any entry of a general matrix (whose nonzero entries can
+  /// change). The term keeps the result to write the rows.
+  virtual StateConstraints declareStateConstraints(QPLayout& layout,
+                                                   const ConstraintBlock& block,
+                                                   const StateRowMap& H,
+                                                   int first_step,
+                                                   int num_steps) = 0;
   /// Write H x_k in the rows (H with the declared structure). Only the
   /// formulation's own entries of the rows are assigned. Another writer of the
   /// same rows (e.g. a term's entries on the control points) zeroes its own
   /// entries first, then calls this, then adds its values: the formulation's
   /// entries may overlap the term's (condensed rows are dense on the control
   /// points) and are then assigned over the zeros.
-  virtual void setStateRows(const StateRows& rows, const StateRowMap& H) = 0;
+  virtual void setStateConstraintMatrix(const StateConstraints& constraints,
+                                        const StateRowMap& H) = 0;
   /// Bounds lo <= H x_k <= hi (lo and hi have size H.rows()) for the rows.
-  virtual void setStateBounds(const StateRows& rows,
+  virtual void setStateBounds(const StateConstraints& constraints,
                               const StateRowMap& H,
                               const Eigen::Ref<const Eigen::VectorXd>& lo,
                               const Eigen::Ref<const Eigen::VectorXd>& hi) = 0;
@@ -360,7 +362,7 @@ public:
                        QP& qp);
 
   int numVariables() const noexcept override { return nc_; }
-  RowBlock declare(QPLayout&) override { return {}; }
+  ConstraintBlock declare(QPLayout&) override { return {}; }
 
   DataChangeSet stateMatrixDependsOn() const noexcept override
   {
@@ -398,13 +400,14 @@ public:
                    const Eigen::Ref<const Eigen::VectorXd>& values) override;
   void addControlLinear(const Eigen::Ref<const Eigen::VectorXd>& q_c) override;
 
-  StateRows declareStateRows(QPLayout& layout,
-                             const RowBlock& block,
-                             const StateRowMap& H,
-                             int first_step,
-                             int num_steps) override;
-  void setStateRows(const StateRows& rows, const StateRowMap& H) override;
-  void setStateBounds(const StateRows& rows,
+  StateConstraints declareStateConstraints(QPLayout& layout,
+                                           const ConstraintBlock& block,
+                                           const StateRowMap& H,
+                                           int first_step,
+                                           int num_steps) override;
+  void setStateConstraintMatrix(const StateConstraints& constraints,
+                                const StateRowMap& H) override;
+  void setStateBounds(const StateConstraints& constraints,
                       const StateRowMap& H,
                       const Eigen::Ref<const Eigen::VectorXd>& lo,
                       const Eigen::Ref<const Eigen::VectorXd>& hi) override;
@@ -474,8 +477,8 @@ public:
                     QP& qp);
 
   int numVariables() const noexcept override { return nc_ + nx_; }
-  RowBlock declare(QPLayout& layout) override;
-  void writeConstantRows() override;
+  ConstraintBlock declare(QPLayout& layout) override;
+  void writeConstantConstraints() override;
 
   DataChangeSet stateMatrixDependsOn() const noexcept override { return {}; }
   DataChangeSet stateOffsetDependsOn() const noexcept override { return {}; }
@@ -508,13 +511,14 @@ public:
                    const Eigen::Ref<const Eigen::VectorXd>& values) override;
   void addControlLinear(const Eigen::Ref<const Eigen::VectorXd>& q_c) override;
 
-  StateRows declareStateRows(QPLayout& layout,
-                             const RowBlock& block,
-                             const StateRowMap& H,
-                             int first_step,
-                             int num_steps) override;
-  void setStateRows(const StateRows& rows, const StateRowMap& H) override;
-  void setStateBounds(const StateRows& rows,
+  StateConstraints declareStateConstraints(QPLayout& layout,
+                                           const ConstraintBlock& block,
+                                           const StateRowMap& H,
+                                           int first_step,
+                                           int num_steps) override;
+  void setStateConstraintMatrix(const StateConstraints& constraints,
+                                const StateRowMap& H) override;
+  void setStateBounds(const StateConstraints& constraints,
                       const StateRowMap& H,
                       const Eigen::Ref<const Eigen::VectorXd>& lo,
                       const Eigen::Ref<const Eigen::VectorXd>& hi) override;
@@ -571,8 +575,8 @@ private:
   QPEntries Bd_entries_, Ad_entries_, minus_I_entries_;
   // the tracked entries of Ad and Bd (full blocks, or the listed entries)
   const ModelEntries model_entries_;
-  // the entries of the state rows (one set per declareStateRows())
-  std::vector<std::unique_ptr<QPEntries>> state_rows_;
+  // the entries of the state rows (one set per declareStateConstraints())
+  std::vector<std::unique_ptr<QPEntries>> state_constraint_entries_;
 };
 
 } // namespace affine_mpc::detail

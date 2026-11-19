@@ -53,32 +53,33 @@ public:
   MatrixXd getASatU() const
   {
     return denseA(this->qp())
-        .middleRows(inputBounds().offset, inputBounds().rows);
+        .middleRows(inputBounds().offset, inputBounds().size);
   }
   auto getLSatU()
   {
     applyChanges();
-    return this->qp().l.segment(inputBounds().offset, inputBounds().rows);
+    return this->qp().l.segment(inputBounds().offset, inputBounds().size);
   }
   auto getUSatU()
   {
     applyChanges();
-    return this->qp().u.segment(inputBounds().offset, inputBounds().rows);
+    return this->qp().u.segment(inputBounds().offset, inputBounds().size);
   }
   DataChangeSet getPendingChanges() const { return pendingChanges(); }
   void applyChanges() { (void)qpUpdateX0(Eigen::VectorXd::Zero(state_dim_)); }
 
 protected:
-  ampc::detail::RowBlock inputBounds() const
+  ampc::detail::ConstraintBlock inputBounds() const
   {
-    return qpBuilder().rows().input_bounds;
+    return qpBuilder().constraintBlocks().input_bounds;
   }
   // the initial slew rows directly precede the control point slew rows
-  int slewOffset() const { return inputBounds().offset + inputBounds().rows; }
+  int slewOffset() const { return inputBounds().offset + inputBounds().size; }
   int slewRows() const
   {
-    const ampc::detail::QPRows& rows{qpBuilder().rows()};
-    return rows.initial_slew.rows + rows.slew_bounds.rows;
+    const ampc::detail::ConstraintBlocks& blocks{
+        qpBuilder().constraintBlocks()};
+    return blocks.initial_slew.size + blocks.slew_bounds.size;
   }
 };
 

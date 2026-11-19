@@ -54,11 +54,11 @@ public:
   virtual void updateMatrix(const MPCData& d, FormulationImpl& f, QP& qp) = 0;
   virtual void updateVector(const MPCData& d, FormulationImpl& f, QP& qp) = 0;
 
-  /// The rows declared by declare() (empty for costs).
-  const RowBlock& rows() const noexcept { return rows_; }
+  /// The constraints declared by declare() (empty for costs).
+  const ConstraintBlock& constraints() const noexcept { return constraints_; }
 
 protected:
-  RowBlock rows_{};
+  ConstraintBlock constraints_{};
 };
 
 /// Entries with values fixed at construction (constant rows of A).
@@ -382,8 +382,10 @@ private:
   const StateRowMap states_; // the bounded states (rows of the identity)
   const int T_;
   const bool soft_;
-  RowBlock upper_, lower_, nonneg_; // soft only: x - s <= max, x + s >= min
-  StateRows hard_rows_, upper_rows_, lower_rows_; // the formulation's rows
+  // soft only: x - s <= max, x + s >= min
+  ConstraintBlock upper_, lower_, nonneg_;
+  // the formulation's rows
+  StateConstraints hard_constraints_, upper_constraints_, lower_constraints_;
   VarBlock slack_;
   ConstantEntries slack_A_;              // soft only: the slack columns
   Eigen::VectorXd minus_inf_, plus_inf_; // the open sides of the soft rows
@@ -421,7 +423,8 @@ private:
   const VectorParameterization& input_param_;
   const int p_, T_;
   StateRowMap Hx_; // the nonzero entries of Hx (refreshed with the matrix)
-  StateRows state_rows_; // the formulation's rows Hx x_k for k >= 1
+  // the formulation's rows Hx x_k for k >= 1
+  StateConstraints state_constraints_;
   // Hu times the basis weights of u_k, a p x m block per step k and band
   // entry, on the control points
   QPEntries Hu_;
@@ -438,8 +441,9 @@ public:
   {}
   void declare(QPLayout& layout, FormulationImpl& f) override
   {
-    rows_ = layout.addRows(Hf_.rows());
-    state_rows_ = f.declareStateRows(layout, rows_, Hf_, T_, 1);
+    constraints_ = layout.addConstraints(Hf_.rows());
+    state_constraints_ =
+        f.declareStateConstraints(layout, constraints_, Hf_, T_, 1);
   }
   DataChangeSet matrixDependsOn(const FormulationImpl& f) const override
   {
@@ -457,7 +461,7 @@ public:
 private:
   const int T_;
   StateRowMap Hf_; // the nonzero entries of Hf (refreshed with the matrix)
-  StateRows state_rows_;
+  StateConstraints state_constraints_;
 };
 
 /// l1^T s + s^T diag(l2) s on the state bound slacks s (StateBoundMode::Soft),

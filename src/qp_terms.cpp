@@ -267,18 +267,18 @@ InputBounds::InputBounds(const VectorParameterization& input_param,
 
 void InputBounds::declare(QPLayout& layout, FormulationImpl& /*f*/)
 {
-  rows_ = layout.addRows(input_param_.inputDim() * num_bounded_);
+  constraints_ = layout.addConstraints(input_param_.inputDim() * num_bounded_);
   // The control points come first in every formulation, so these rows do not
   // depend on it
   if (M_.start.empty()) {
     // bound the control points directly (much fewer constraints)
-    for (int i{0}; i < rows_.rows; ++i)
-      A_.declare(rows_.offset + i, i, 1.0);
+    for (int i{0}; i < constraints_.size; ++i)
+      A_.declare(constraints_.offset + i, i, 1.0);
   } else {
     // bound weighted sums of control points (sampled inputs or refined
     // control points), with the same weights for every channel
     const int m{input_param_.inputDim()};
-    int row{rows_.offset};
+    int row{constraints_.offset};
     for (int r{0}; r < num_bounded_; ++r) {
       for (int i{0}; i < M_.weights.rows(); ++i) {
         const double w{M_.weights(i, r)};
@@ -302,22 +302,24 @@ void InputBounds::updateMatrix(const MPCData&, FormulationImpl&, QP&)
 
 void InputBounds::updateVector(const MPCData& d, FormulationImpl&, QP& qp)
 {
-  qp.l.segment(rows_.offset, rows_.rows) = d.u_min.replicate(num_bounded_, 1);
-  qp.u.segment(rows_.offset, rows_.rows) = d.u_max.replicate(num_bounded_, 1);
+  qp.l.segment(constraints_.offset, constraints_.size) =
+      d.u_min.replicate(num_bounded_, 1);
+  qp.u.segment(constraints_.offset, constraints_.size) =
+      d.u_max.replicate(num_bounded_, 1);
 }
 
 // ---- InitialSlew ------------------------------------------------------------
 
 void InitialSlew::declare(QPLayout& layout, FormulationImpl& /*f*/)
 {
-  rows_ = layout.addRows(input_param_.inputDim());
+  constraints_ = layout.addConstraints(input_param_.inputDim());
   // the first sampled input u_0
   const Parameterization& param{input_param_.parameterization()};
   const int m{input_param_.inputDim()};
   for (int i{0}; i < param.band_width; ++i) {
     const int col{input_param_.coefficientIndex(0, param.band_start(0) + i)};
     for (int ch{0}; ch < m; ++ch)
-      A_.declare(rows_.offset + ch, col + ch, param.band_weights(i, 0));
+      A_.declare(constraints_.offset + ch, col + ch, param.band_weights(i, 0));
   }
   layout.declareA(A_.entries);
 }
@@ -329,8 +331,8 @@ void InitialSlew::updateMatrix(const MPCData&, FormulationImpl&, QP&)
 
 void InitialSlew::updateVector(const MPCData& d, FormulationImpl&, QP& qp)
 {
-  qp.l.segment(rows_.offset, rows_.rows) = d.u_prev - d.u0_slew;
-  qp.u.segment(rows_.offset, rows_.rows) = d.u_prev + d.u0_slew;
+  qp.l.segment(constraints_.offset, constraints_.size) = d.u_prev - d.u0_slew;
+  qp.u.segment(constraints_.offset, constraints_.size) = d.u_prev + d.u0_slew;
 }
 
 // ---- SlewBounds -------------------------------------------------------------
@@ -415,12 +417,12 @@ SlewBounds::SlewBounds(const VectorParameterization& input_param,
 void SlewBounds::declare(QPLayout& layout, FormulationImpl& /*f*/)
 {
   const int m{input_param_.inputDim()};
-  rows_ = layout.addRows(m * static_cast<int>(factors_.size()));
+  constraints_ = layout.addConstraints(m * static_cast<int>(factors_.size()));
   // The control points come first in every formulation, so these rows do not
   // depend on it
   for (const Entry& e : D_)
     for (int ch{0}; ch < m; ++ch)
-      A_.declare(rows_.offset + e.row * m + ch,
+      A_.declare(constraints_.offset + e.row * m + ch,
                  input_param_.coefficientIndex(ch, e.cp), e.value);
   layout.declareA(A_.entries);
 }
@@ -433,7 +435,7 @@ void SlewBounds::updateMatrix(const MPCData&, FormulationImpl&, QP&)
 void SlewBounds::updateVector(const MPCData& d, FormulationImpl&, QP& qp)
 {
   const int m{input_param_.inputDim()};
-  int row{rows_.offset};
+  int row{constraints_.offset};
   for (const double factor : factors_) {
     for (int ch{0}; ch < m; ++ch, ++row) {
       // an infinite limit stays infinite on a factor-0 row (0 * inf is NaN)
@@ -462,17 +464,20 @@ void StateBounds::declare(QPLayout& layout, FormulationImpl& f)
 {
   const int num_bounded{states_.rows()};
   if (!soft_) {
-    rows_ = layout.addRows(num_bounded * T_);
-    hard_rows_ = f.declareStateRows(layout, rows_, states_, 1, T_);
+    constraints_ = layout.addConstraints(num_bounded * T_);
+    hard_constraints_ =
+        f.declareStateConstraints(layout, constraints_, states_, 1, T_);
     return;
   }
   slack_ = layout.addVariables(num_bounded);
-  upper_ = layout.addRows(num_bounded * T_);
-  lower_ = layout.addRows(num_bounded * T_);
-  nonneg_ = layout.addRows(num_bounded);
-  rows_ = {upper_.offset, 2 * num_bounded * T_ + num_bounded};
-  upper_rows_ = f.declareStateRows(layout, upper_, states_, 1, T_);
-  lower_rows_ = f.declareStateRows(layout, lower_, states_, 1, T_);
+  upper_ = layout.addConstraints(num_bounded * T_);
+  lower_ = layout.addConstraints(num_bounded * T_);
+  nonneg_ = layout.addConstraints(num_bounded);
+  constraints_ = {upper_.offset, 2 * num_bounded * T_ + num_bounded};
+  upper_constraints_ =
+      f.declareStateConstraints(layout, upper_, states_, 1, T_);
+  lower_constraints_ =
+      f.declareStateConstraints(layout, lower_, states_, 1, T_);
   // the slack columns: -s in the upper rows, +s in the lower rows, s >= 0
   for (int k{0}; k < T_; ++k) {
     for (int j{0}; j < num_bounded; ++j) {
@@ -490,24 +495,24 @@ void StateBounds::declare(QPLayout& layout, FormulationImpl& f)
 void StateBounds::updateMatrix(const MPCData&, FormulationImpl& f, QP&)
 {
   if (!soft_) {
-    f.setStateRows(hard_rows_, states_);
+    f.setStateConstraintMatrix(hard_constraints_, states_);
     return;
   }
-  f.setStateRows(upper_rows_, states_);
-  f.setStateRows(lower_rows_, states_);
+  f.setStateConstraintMatrix(upper_constraints_, states_);
+  f.setStateConstraintMatrix(lower_constraints_, states_);
   slack_A_.write();
 }
 
 void StateBounds::updateVector(const MPCData& d, FormulationImpl& f, QP& qp)
 {
   if (!soft_) {
-    f.setStateBounds(hard_rows_, states_, d.x_min, d.x_max);
+    f.setStateBounds(hard_constraints_, states_, d.x_min, d.x_max);
     return;
   }
-  f.setStateBounds(upper_rows_, states_, minus_inf_, d.x_max);
-  f.setStateBounds(lower_rows_, states_, d.x_min, plus_inf_);
-  qp.l.segment(nonneg_.offset, nonneg_.rows).setZero();
-  qp.u.segment(nonneg_.offset, nonneg_.rows) = plus_inf_;
+  f.setStateBounds(upper_constraints_, states_, minus_inf_, d.x_max);
+  f.setStateBounds(lower_constraints_, states_, d.x_min, plus_inf_);
+  qp.l.segment(nonneg_.offset, nonneg_.size).setZero();
+  qp.u.segment(nonneg_.offset, nonneg_.size) = plus_inf_;
 }
 
 // ---- GeneralConstraints -----------------------------------------------------
@@ -528,16 +533,16 @@ GeneralConstraints::GeneralConstraints(
 
 void GeneralConstraints::declare(QPLayout& layout, FormulationImpl& f)
 {
-  rows_ = layout.addRows(p_ * T_);
-  state_rows_ = f.declareStateRows(layout, {rows_.offset + p_, p_ * (T_ - 1)},
-                                   Hx_, 1, T_ - 1);
+  constraints_ = layout.addConstraints(p_ * T_);
+  state_constraints_ = f.declareStateConstraints(
+      layout, {constraints_.offset + p_, p_ * (T_ - 1)}, Hx_, 1, T_ - 1);
   const Parameterization& param{input_param_.parameterization()};
   const int m{input_param_.inputDim()};
   Hu_.reserve(static_cast<std::size_t>(T_ * param.band_width * p_ * m));
   for (int k{0}; k < T_; ++k) {
     for (int i{0}; i < param.band_width; ++i) {
       const int col{input_param_.coefficientIndex(0, param.band_start(k) + i)};
-      Hu_.declareBlock(rows_.offset + k * p_, col, p_, m);
+      Hu_.declareBlock(constraints_.offset + k * p_, col, p_, m);
     }
   }
   layout.declareA(Hu_);
@@ -550,7 +555,7 @@ void GeneralConstraints::updateMatrix(const MPCData& d, FormulationImpl& f, QP&)
   // Hx x_k by the formulation, which may assign over the zeroed Hu entries,
   // then Hu u_k added.
   Hu_.setZero();
-  f.setStateRows(state_rows_, Hx_);
+  f.setStateConstraintMatrix(state_constraints_, Hx_);
   const Parameterization& param{input_param_.parameterization()};
   const Index block{d.Hu.size()};
   Index first{0};
@@ -574,10 +579,12 @@ void GeneralConstraints::updateVector(const MPCData& d,
   Hx0_.noalias() = d.Hx * d.x0;
   for (int i{0}; i < p_; ++i) {
     const bool has_input{u0_has_basis_ && (d.Hu.row(i).array() != 0.0).any()};
-    qp.l(rows_.offset + i) = has_input ? d.h_min(i) - Hx0_(i) : -MPCData::inf;
-    qp.u(rows_.offset + i) = has_input ? d.h_max(i) - Hx0_(i) : MPCData::inf;
+    qp.l(constraints_.offset + i) =
+        has_input ? d.h_min(i) - Hx0_(i) : -MPCData::inf;
+    qp.u(constraints_.offset + i) =
+        has_input ? d.h_max(i) - Hx0_(i) : MPCData::inf;
   }
-  f.setStateBounds(state_rows_, Hx_, d.h_min, d.h_max);
+  f.setStateBounds(state_constraints_, Hx_, d.h_min, d.h_max);
 }
 
 // ---- TerminalConstraints ----------------------------------------------------
@@ -587,7 +594,7 @@ void TerminalConstraints::updateMatrix(const MPCData& d,
                                        QP&)
 {
   Hf_.assign(d.Hf);
-  f.setStateRows(state_rows_, Hf_);
+  f.setStateConstraintMatrix(state_constraints_, Hf_);
 }
 
 void TerminalConstraints::updateVector(const MPCData& d,
@@ -596,7 +603,7 @@ void TerminalConstraints::updateVector(const MPCData& d,
 {
   assert(Hf_.matches(
       d.Hf)); // refreshed by updateMatrix(), as for the general rows
-  f.setStateBounds(state_rows_, Hf_, d.hf_min, d.hf_max);
+  f.setStateBounds(state_constraints_, Hf_, d.hf_min, d.hf_max);
 }
 
 // ---- SoftStatePenalty -------------------------------------------------------

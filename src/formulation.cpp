@@ -354,21 +354,23 @@ void CondensedFormulation::addControlLinear(const Ref<const VectorXd>& q_c)
   ownQ() += q_c;
 }
 
-StateRows CondensedFormulation::declareStateRows(QPLayout& /*layout*/,
-                                                 const RowBlock& block,
-                                                 const StateRowMap& /*H*/,
-                                                 const int first_step,
-                                                 const int num_steps)
+StateConstraints
+CondensedFormulation::declareStateConstraints(QPLayout& /*layout*/,
+                                              const ConstraintBlock& block,
+                                              const StateRowMap& /*H*/,
+                                              const int first_step,
+                                              const int num_steps)
 {
   // the rows are written densely from S (not by position)
   return {block, first_step, num_steps, nullptr};
 }
 
-void CondensedFormulation::setStateRows(const StateRows& rows,
-                                        const StateRowMap& H)
+void CondensedFormulation::setStateConstraintMatrix(
+    const StateConstraints& constraints, const StateRowMap& H)
 {
-  const RowBlock& block{rows.block};
-  const int first_step{rows.first_step}, num_steps{rows.num_steps};
+  const ConstraintBlock& block{constraints.block};
+  const int first_step{constraints.first_step},
+      num_steps{constraints.num_steps};
   if (H.isIdentity()) {
     // the rows of S itself
     qp_.A.block(block.offset, 0, num_steps * n_, nc_) =
@@ -398,13 +400,14 @@ void CondensedFormulation::setStateRows(const StateRows& rows,
   }
 }
 
-void CondensedFormulation::setStateBounds(const StateRows& rows,
+void CondensedFormulation::setStateBounds(const StateConstraints& constraints,
                                           const StateRowMap& H,
                                           const Ref<const VectorXd>& lo,
                                           const Ref<const VectorXd>& hi)
 {
-  const RowBlock& block{rows.block};
-  const int first_step{rows.first_step}, num_steps{rows.num_steps};
+  const ConstraintBlock& block{constraints.block};
+  const int first_step{constraints.first_step},
+      num_steps{constraints.num_steps};
   // lo <= H (S_k c + v_k) <= hi becomes lo - H v_k <= H S_k c <= hi - H v_k
   if (H.isIdentity()) {
     const int rows{num_steps * n_};
@@ -550,7 +553,7 @@ void SparseFormulation::declareModelBlock(QPEntries& entries,
                     col + static_cast<int>(i / rows));
 }
 
-RowBlock SparseFormulation::declare(QPLayout& layout)
+ConstraintBlock SparseFormulation::declare(QPLayout& layout)
 {
   // the cost entries: the control point and state blocks of P's diagonal
   P_ctrl_entries_.diagonal.reserve(static_cast<std::size_t>(nc_));
@@ -569,7 +572,7 @@ RowBlock SparseFormulation::declare(QPLayout& layout)
   layout.declareP(P_terminal_entries_);
 
   // the dynamics rows (the first rows of A)
-  const RowBlock rows{layout.addRows(nx_)};
+  const ConstraintBlock dynamics{layout.addConstraints(nx_)};
   // Ad and Bd at every step: the tracked entries, or full blocks
   const Parameterization& param{input_param_.parameterization()};
   const ModelEntries& tracked{model_entries_};
@@ -582,25 +585,25 @@ RowBlock SparseFormulation::declare(QPLayout& layout)
   Bd_entries_.reserve(static_cast<std::size_t>(T_ * param.band_width)
                       * Bd_count);
   Ad_entries_.reserve(static_cast<std::size_t>(T_ - 1) * Ad_count);
-  for (int k{0}, row{rows.offset}; k < T_; ++k, row += n_) {
+  for (int k{0}, row{dynamics.offset}; k < T_; ++k, row += n_) {
     for (int i{0}; i < param.band_width; ++i) {
       const int col{input_param_.coefficientIndex(0, param.band_start(k) + i)};
       declareModelBlock(Bd_entries_, row, col, n_, m_, Bd_listed);
     }
   }
-  for (int k{1}, row{rows.offset + n_}, col{nc_}; k < T_;
+  for (int k{1}, row{dynamics.offset + n_}, col{nc_}; k < T_;
        ++k, row += n_, col += n_)
     declareModelBlock(Ad_entries_, row, col, n_, n_, Ad_listed);
   minus_I_entries_.reserve(static_cast<std::size_t>(nx_));
   for (int i{0}; i < nx_; ++i)
-    minus_I_entries_.declare(rows.offset + i, nc_ + i);
+    minus_I_entries_.declare(dynamics.offset + i, nc_ + i);
   layout.declareA(Bd_entries_);
   layout.declareA(Ad_entries_);
   layout.declareA(minus_I_entries_);
-  return rows;
+  return dynamics;
 }
 
-void SparseFormulation::writeConstantRows()
+void SparseFormulation::writeConstantConstraints()
 {
   // -x_{k+1} in the dynamics rows
   minus_I_entries_.setConstant(-1.0);
@@ -722,15 +725,17 @@ void SparseFormulation::addControlLinear(const Ref<const VectorXd>& q_c)
   assignOrAdd(q_ctrl_, qp_.q.head(nc_), q_c);
 }
 
-StateRows SparseFormulation::declareStateRows(QPLayout& layout,
-                                              const RowBlock& block,
-                                              const StateRowMap& H,
-                                              const int first_step,
-                                              const int num_steps)
+StateConstraints
+SparseFormulation::declareStateConstraints(QPLayout& layout,
+                                           const ConstraintBlock& block,
+                                           const StateRowMap& H,
+                                           const int first_step,
+                                           const int num_steps)
 {
   // H on the columns of x_k: a selection's entries, or the whole p x n block
   // for a general H (any of its entries can become nonzero)
-  QPEntries& entries{*state_rows_.emplace_back(std::make_unique<QPEntries>())};
+  QPEntries& entries{
+      *state_constraint_entries_.emplace_back(std::make_unique<QPEntries>())};
   const int p{H.rows()};
   const std::size_t per_step{H.isGeneral() ? static_cast<std::size_t>(p * n_)
                                            : H.entries().size()};
@@ -749,16 +754,16 @@ StateRows SparseFormulation::declareStateRows(QPLayout& layout,
   return {block, first_step, num_steps, &entries};
 }
 
-void SparseFormulation::setStateRows(const StateRows& rows,
-                                     const StateRowMap& H)
+void SparseFormulation::setStateConstraintMatrix(
+    const StateConstraints& constraints, const StateRowMap& H)
 {
-  QPEntries& entries{*rows.entries};
+  QPEntries& entries{*constraints.entries};
   if (!H.isGeneral()) {
     // a selection: the declared entries, step by step
     assert(entries.size()
-           == static_cast<Index>(H.entries().size()) * rows.num_steps);
+           == static_cast<Index>(H.entries().size()) * constraints.num_steps);
     Index i{0};
-    for (int s{0}; s < rows.num_steps; ++s)
+    for (int s{0}; s < constraints.num_steps; ++s)
       for (const StateRowMap::Entry& e : H.entries())
         entries.set(i++, e.value);
     return;
@@ -766,7 +771,7 @@ void SparseFormulation::setStateRows(const StateRows& rows,
   // a general H: every entry of each step's block, since an entry that became
   // zero must not keep its old value
   const Index p{H.rows()}, block{p * n_};
-  assert(entries.size() == block * rows.num_steps);
+  assert(entries.size() == block * constraints.num_steps);
   for (Index first{0}; first < entries.size(); first += block) {
     entries.setZero(first, block);
     for (const StateRowMap::Entry& e : H.entries())
@@ -774,15 +779,15 @@ void SparseFormulation::setStateRows(const StateRows& rows,
   }
 }
 
-void SparseFormulation::setStateBounds(const StateRows& rows,
+void SparseFormulation::setStateBounds(const StateConstraints& constraints,
                                        const StateRowMap& H,
                                        const Ref<const VectorXd>& lo,
                                        const Ref<const VectorXd>& hi)
 {
-  const int num_steps{rows.num_steps};
+  const int num_steps{constraints.num_steps};
   const int size{H.rows() * num_steps};
-  qp_.l.segment(rows.block.offset, size) = lo.replicate(num_steps, 1);
-  qp_.u.segment(rows.block.offset, size) = hi.replicate(num_steps, 1);
+  qp_.l.segment(constraints.block.offset, size) = lo.replicate(num_steps, 1);
+  qp_.u.segment(constraints.block.offset, size) = hi.replicate(num_steps, 1);
 }
 
 void SparseFormulation::setDynamicsMatrixBlocks(const MPCData& d)
