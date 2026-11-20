@@ -27,8 +27,6 @@ _ROW_BYTES = np.dtype("<f8").itemsize
 # the log_format_version this reader understands
 _FORMAT_VERSION = 2
 
-ArrayF = NDArray[np.float64]
-
 
 @dataclass(frozen=True, kw_only=True)
 class MPCLog:
@@ -44,29 +42,29 @@ class MPCLog:
     """
 
     # per-step data
-    time: ArrayF
+    time: NDArray[np.float64]
     """(N,) time of each logged solve"""
-    loop_time: ArrayF
+    loop_time: NDArray[np.float64]
     """(N,) user-measured time passed to logStep(), -1 where not provided"""
-    mpc_solve_time: ArrayF
+    mpc_solve_time: NDArray[np.float64]
     """(N,) duration of each solve() call"""
-    qp_solve_time: ArrayF
+    qp_solve_time: NDArray[np.float64]
     """(N,) time the QP solver spent solving"""
-    prepare_time: ArrayF
+    prepare_time: NDArray[np.float64]
     """(N,) time of the prepare() calls before each solve"""
     status: NDArray[np.int64]
     """(N,) SolveStatus of each solve, as its value (compare with
     SolveStatus.Success.value)"""
     iterations: NDArray[np.int64]
     """(N,) solver iterations of each solve"""
-    states: ArrayF
+    states: NDArray[np.float64]
     """(N, K, n), or (N, n) with prediction_stride 0; starts at x0"""
-    ref_states: ArrayF
+    ref_states: NDArray[np.float64]
     """same shape as states"""
-    inputs: ArrayF
+    inputs: NDArray[np.float64]
     """(N, nc, m) with log_control_points, else (N, K, m) or (N, m); u_pred
     gives the sampled inputs in either case"""
-    ref_inputs: ArrayF | None = None
+    ref_inputs: NDArray[np.float64] | None = None
     """logged with an input cost (see the logging docs for its shape); u_ref_pred
     gives the sampled reference in every case"""
 
@@ -88,20 +86,20 @@ class MPCLog:
     parameterization_type: Parameterization.Type
     spline_degree: int | None = None
     """B-spline parameterizations only"""
-    knots: ArrayF | None = None
+    knots: NDArray[np.float64] | None = None
     """B-spline parameterizations only"""
-    basis: ArrayF
+    basis: NDArray[np.float64]
     """(horizon_steps, num_control_points) sampled basis: the input at step k is
     basis[k] @ control_points"""
-    u_min: ArrayF
-    u_max: ArrayF
-    u0_slew: ArrayF | None = None
+    u_min: NDArray[np.float64]
+    u_max: NDArray[np.float64]
+    u0_slew: NDArray[np.float64] | None = None
     """with options.slew_initial_input"""
-    slew_rate: ArrayF | None = None
+    slew_rate: NDArray[np.float64] | None = None
     """per sample step, with options.slew_bounds other than Off"""
-    x_min: ArrayF | None = None
+    x_min: NDArray[np.float64] | None = None
     """with state bounds, one entry per state in options.bounded_states"""
-    x_max: ArrayF | None = None
+    x_max: NDArray[np.float64] | None = None
     """with state bounds, one entry per state in options.bounded_states"""
 
     # user metadata and source
@@ -132,43 +130,43 @@ class MPCLog:
         return steps
 
     @property
-    def t_pred(self) -> ArrayF:
+    def t_pred(self) -> NDArray[np.float64]:
         """(N, K) time of each logged prediction sample, aligned with x_pred and u_pred."""
         return self.time[:, None] + self._pred_steps() * self.ts
 
     @property
-    def x(self) -> ArrayF:
+    def x(self) -> NDArray[np.float64]:
         """(N, n) state passed to logStep() at each step (a view of states)."""
         return self.x_pred[:, 0]
 
     @property
-    def x_ref(self) -> ArrayF:
+    def x_ref(self) -> NDArray[np.float64]:
         """(N, n) reference state at each step (a view of ref_states)."""
         return self.x_ref_pred[:, 0]
 
     @property
-    def x_pred(self) -> ArrayF:
+    def x_pred(self) -> NDArray[np.float64]:
         """(N, K, n) logged states, starting at x0 (a view of states)."""
         return _with_k_axis(self.states)
 
     @property
-    def x_ref_pred(self) -> ArrayF:
+    def x_ref_pred(self) -> NDArray[np.float64]:
         """(N, K, n) reference states at the logged prediction steps (a view of ref_states)."""
         return _with_k_axis(self.ref_states)
 
     @property
-    def u(self) -> ArrayF:
+    def u(self) -> NDArray[np.float64]:
         """(N, m) input applied at each step: the first sample of u_pred."""
         return self.u_pred[:, 0]
 
     @property
-    def u_ref(self) -> ArrayF | None:
+    def u_ref(self) -> NDArray[np.float64] | None:
         """(N, m) reference input at each step, or None without an input cost."""
         u_ref_pred = self.u_ref_pred
         return None if u_ref_pred is None else u_ref_pred[:, 0]
 
     @property
-    def u_pred(self) -> ArrayF:
+    def u_pred(self) -> NDArray[np.float64]:
         """(N, K, m) sampled inputs at the logged prediction steps, evaluated from
         the control points with log_control_points (the terminal step repeats the
         last input, since the horizon has one input fewer than states)."""
@@ -177,7 +175,7 @@ class MPCLog:
         return _with_k_axis(self.inputs)
 
     @property
-    def u_ref_pred(self) -> ArrayF | None:
+    def u_ref_pred(self) -> NDArray[np.float64] | None:
         """(N, K, m) reference inputs at the logged prediction steps, or None
         without an input cost."""
         if self.ref_inputs is None:
@@ -189,12 +187,12 @@ class MPCLog:
             return self._evaluate(self.ref_inputs)
         return _with_k_axis(self.ref_inputs)
 
-    def _evaluate(self, control_points: ArrayF) -> ArrayF:
+    def _evaluate(self, control_points: NDArray[np.float64]) -> NDArray[np.float64]:
         rows = self.basis[np.minimum(self._pred_steps(), self.horizon_steps - 1)]
         return np.einsum("kc,ncm->nkm", rows, control_points)
 
 
-def _with_k_axis(values: ArrayF) -> ArrayF:
+def _with_k_axis(values: NDArray[np.float64]) -> NDArray[np.float64]:
     return values if values.ndim == 3 else values[:, None]
 
 
@@ -270,7 +268,7 @@ def _pascal(name: str) -> str:
     return "".join(word.capitalize() for word in name.split("_"))
 
 
-def _vector(value: np.ndarray) -> ArrayF:
+def _vector(value: np.ndarray) -> NDArray[np.float64]:
     return np.asarray(value, dtype=np.float64)
 
 
