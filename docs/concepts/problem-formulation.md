@@ -13,6 +13,9 @@ $$
 where $\bm{w}$ is the model offset.
 It holds everything that does not depend on the state or input, such as gravity, the operating point of an affine approximation, or a disturbance estimate (see [Modeling Patterns](modeling-patterns.md)).
 
+This is the default (`ModelVariation::TimeInvariant`).
+With `Options::model`, each horizon step can instead have its own offset $\bm{w}_k$ (`TimeVaryingOffset`) or its own model (`TimeVarying`), $\bm{x}_{k+1} = A_k \bm{x}_k + B_k \bm{u}_k + \bm{w}_k$ for $k = 0, \dots, T-1$; the rest of this page is unchanged with $A_k$, $B_k$, $\bm{w}_k$ in place of $A$, $B$, $\bm{w}$ (see [QP Formulation](qp-formulation.md)).
+
 ## Base Problem
 
 $$
@@ -402,6 +405,7 @@ $R$ must be positive definite, so without an input cost use a small $R$ that ref
 
 The model is an affine approximation that changes with the operating point, but $P_\infty$ need not follow it:
 compute it at a representative operating point, prefer the larger cost-to-go when the operating envelope is wide (stability arguments need the terminal cost to be at least the cost-to-go near the reference), and recompute it when the operating region or the weights change, not at every step.
+With a time-varying model, the cost after the horizon follows the model near its end, so compute $P_\infty$ from the last step's $A_{T-1}$ and $B_{T-1}$ (or a representative model there); the library does not update $Q_{\mathrm{f}}$ when the model changes.
 `solveDARE()` and the validation of a dense $Q_{\mathrm{f}}$ allocate.
 
 A dense $Q_{\mathrm{f}}$ costs little: in the condensed formulation, one more product with the $n$ rows of $S$ for $\bm{x}_T$ whenever the weights or the model change, and in the sparse formulation nothing extra, since its pattern always holds the terminal state block of $P$.

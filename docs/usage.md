@@ -96,7 +96,7 @@ See [Input Parameterization](concepts/input-parameterization.md#provided-factory
     opts.state_bounds = affine_mpc::StateBoundMode::Off;
     ```
 
-The options are grouped into costs (`input_cost`, `use_input_rate_cost`), input constraints (`input_bounds`, `min_refined_intervals`, `slew_initial_input`, `slew_bounds`), state constraints (`state_bounds`, `bounded_states`), and general constraints (`num_general_constraints_hard`, `num_general_constraints_soft`, `num_terminal_constraints_hard`, `num_terminal_constraints_soft`), in this order.
+The options are grouped into costs (`input_cost`, `use_input_rate_cost`), input constraints (`input_bounds`, `min_refined_intervals`, `slew_initial_input`, `slew_bounds`), state constraints (`state_bounds`, `bounded_states`), and general constraints (`num_general_constraints_hard`, `num_general_constraints_soft`, `num_terminal_constraints_hard`, `num_terminal_constraints_soft`), and the model (`model`), in this order.
 In Python they are keyword arguments; in C++20, designated initializers must follow this order.
 `input_bounds` chooses how the input limits are enforced: on the control points (`ControlPoints`, the default), on the sampled inputs (`Trajectory`), or on the control points after knot insertion (`Refined`, with at least `min_refined_intervals` refined knot intervals across the horizon); see [Input Bounds](concepts/input-parameterization.md#input-bounds).
 See [Concepts](concepts/index.md) for more details on options.
@@ -184,7 +184,63 @@ An optional fifth argument, `tol` (default `1e-10`), sets the truncation toleran
 The default gives results close to machine precision.
 If you update the affine approximation and rediscretize the model every time step, a looser value such as `1e-6` saves a few matrix products while keeping errors far below typical model error.
 If only the model offset changes between solves (with $A$ and $B$ fixed), set it with `setModelOffsetDiscrete(wd)` or `setModelOffsetContinuous2Discrete(wc)` instead, which avoids rebuilding and refactoring the QP (see [Runtime Updates](concepts/runtime-updates.md#what-can-change-between-solves)).
-In Python, model matrices written in place into Fortran-order arrays avoid a copy on every call (see [Interface Notes](#interface-notes)).
+In Python, model arrays from `mpc.emptyModel()`, written in place, avoid a copy on every call (see [Interface Notes](#interface-notes)).
+
+**Time-varying models:**
+
+By default the model is time-invariant: the same $A$, $B$, $\bm{w}$ at every horizon step.
+To give each step $k = 0, \dots, T-1$ its own model, $\bm{x}_{k+1} = A_k \bm{x}_k + B_k \bm{u}_k + \bm{w}_k$, choose `Options.model` at construction:
+
+- `ModelVariation.TimeInvariant` (the default): one model, as above.
+- `ModelVariation.TimeVaryingOffset`: fixed $A$ and $B$, one offset $\bm{w}_k$ per step; offset changes stay vector-only updates.
+- `ModelVariation.TimeVarying`: one model $A_k$, $B_k$, $\bm{w}_k$ per step.
+
+The varying modes allocate the per-step storage at construction; the time-invariant default keeps a single model.
+The setters without a step index set the same model at every step in every mode.
+The per-step setters take a step index `k`, and the whole-trajectory setters take every step at once.
+In Python, the trajectories are arrays with step $k$ at index `k`: `A_traj[k]` is $A_k$, so they have shapes `(T, n, n)`, `(T, n, m)`, and `(T, n)` (the offsets may also be flat, as in C++).
+Allocate them once with `mpc.emptyModel()`, which returns zero-filled arrays (unlike `numpy.empty`) shaped for `Options.model` in the layout the setters use without a copy, and copy each step's model into them at each update (`A_traj[k] = A_k`; `A_traj = ...` would replace the array), which replaces the copy of the whole trajectory the setter would otherwise make.
+Any other array or a list of arrays also works, but is copied (or converted) on every call.
+In C++, they are matrices with the steps side by side: $A_0, \dots, A_{T-1}$ (`n x nT`), $B_0, \dots, B_{T-1}$ (`n x mT`), and $\bm{w}_0, \dots, \bm{w}_{T-1}$ as columns (`n x T`) or stacked (`nT`).
+
+=== "Python"
+
+    ```python
+    opts = affine_mpc.Options(model=affine_mpc.ModelVariation.TimeVarying)
+    mpc = affine_mpc.MPC(state_dim, input_dim, param, opts)
+    A_traj, B_traj, w_traj = mpc.emptyModel()  # allocate once: (T, n, n), (T, n, m), (T, n)
+    # each update: fill A_traj[k], B_traj[k], w_traj[k] for k in range(T), then
+    mpc.setModelTrajectoryDiscrete(A_traj, B_traj, w_traj)
+    mpc.setModelDiscrete(k, Ad_k, Bd_k, wd_k)  # one step
+    mpc.setModelTrajectoryContinuous2Discrete(Ac_traj, Bc_traj, wc_traj, dt)
+    Ad_k, Bd_k, wd_k = mpc.getModelDiscrete(k)
+    ```
+
+=== "C++"
+
+    ```cpp
+    affine_mpc::Options opts;
+    opts.model = affine_mpc::ModelVariation::TimeVarying;
+    affine_mpc::MPC mpc{state_dim, input_dim, param, opts};
+    mpc.setModelTrajectoryDiscrete(Ad_traj, Bd_traj, wd_traj); // n x nT, n x mT, n x T
+    mpc.setModelDiscrete(k, Ad_k, Bd_k, wd_k); // one step
+    mpc.setModelTrajectoryContinuous2Discrete(Ac_traj, Bc_traj, wc_traj, dt);
+    mpc.getModelDiscrete(k, Ad_k, Bd_k, wd_k); // writes into the arguments
+    ```
+
+| Setter | `TimeInvariant` | `TimeVaryingOffset` | `TimeVarying` |
+| --- | --- | --- | --- |
+| `setModelDiscrete(Ad, Bd, wd)`, `setModelContinuous2Discrete(Ac, Bc, wc, dt)`, `setModelOffsetDiscrete(wd)` | yes | yes (every step) | yes (every step) |
+| `setModelOffsetContinuous2Discrete(wc)` | yes | yes (every step) | no |
+| `setModelDiscrete(k, ...)`, `setModelContinuous2Discrete(k, ...)`, `setModelTrajectoryDiscrete(...)`, `setModelTrajectoryContinuous2Discrete(...)` | no | no | yes |
+| `setModelOffsetDiscrete(k, wd)`, `setModelOffsetTrajectoryDiscrete(wd_traj)` | no | yes | yes |
+| `setModelOffsetContinuous2Discrete(k, wc)`, `setModelOffsetTrajectoryContinuous2Discrete(wc_traj)` | no | yes | no |
+
+A setter used in a mode that does not allow it raises `std::logic_error` (`RuntimeError` in Python).
+The continuous offset setters reuse the discretization of the last `setModelContinuous2Discrete()` call, which only exists once when every step shares $A$ and $B$.
+`setModelTrajectoryContinuous2Discrete()` computes one matrix exponential per step with a shared `dt`.
+As with a time-invariant model, entries of $A_k$ and $B_k$ that may become nonzero later must be nonzero when `initializeSolver()` is called: the tracked entries are the union of the nonzeros over every step, applied to every step, so set a representative model trajectory before initializing (or use `ModelSparsity::Full` with the sparse formulation; see [Model Entries](concepts/runtime-updates.md#model-entries-initial-nonzeros-or-full)).
+[Model Update Strategies](concepts/model-updates.md#time-varying-models) shows where a time-varying model fits in the control loop.
 
 The same discretization is available on its own as `Discretizer`, e.g. to simulate the plant or to discretize a model before passing it to several MPC objects:
 
@@ -730,18 +786,18 @@ See [Accessing the QP](concepts/qp-formulation.md#accessing-the-qp).
 
     Vectors and per-step trajectories of vectors (e.g. `x_traj` of shape `(T, n)`) in NumPy's default C order are passed without a copy.
     Matrix arguments are different: Eigen stores matrices column-major, and NumPy arrays are row-major (C order) by default, so a matrix such as `Ad`, `Bd`, `Ac`, `Bc`, `Hx`, `Hu`, `Hf`, or a basis is copied into a temporary on each call.
-    If your code writes a model into existing arrays at every control update, allocate them once in Fortran order, so they are used without that copy:
+    If your code writes a model into existing arrays at every control update, allocate them once with `mpc.emptyModel()` (zero-filled, shaped for `Options.model`, in the layout the MPC stores), so they are used without that copy:
 
     ```python
-    Ad = np.zeros((n, n), order="F")  # allocate once, outside the loop
-    Bd = np.zeros((n, m), order="F")
-    wd = np.zeros(n)
+    Ad, Bd, wd = mpc.emptyModel()  # allocate once, outside the loop
     while running:
         affine_model(x, u, Ad, Bd, wd)  # your code writes the entries in place, e.g. Ad[1, 0] = -k / mass
         mpc.setModelDiscrete(Ad, Bd, wd)
     ```
 
-    If your code returns new arrays (e.g. from JAX or CasADi), pass them to the setter directly: copying them into Fortran-order arrays costs about as much as the copy it avoids.
+    If your code returns a new single model (e.g. from JAX or CasADi), pass it to the setter directly: copying it into these arrays costs about as much as the copy it avoids.
+    A time-varying model is different: its `(T, n, n)` arrays keep each step contiguous and column-major, which a Fortran-order array does not, so filling their steps (`A_traj[k] = A_k`) replaces the copy of the whole trajectory the setter would otherwise make.
+    For any other matrix, such as one passed to `Discretizer.discretize()`, allocating it once with `np.zeros((n, n), order="F")` and writing into it has the same effect.
     The copy is small next to a solve (about a microsecond for a 12-state model), so this only matters when you time a Python loop.
 
 === "C++"
@@ -763,13 +819,17 @@ You can propagate the internal model one step with:
 
     ```python
     x_next = mpc.propagateModel(xk, uk, x_next)
+    x_next = mpc.propagateModel(k, xk, uk)  # the model of horizon step k
     ```
 
 === "C++"
 
     ```cpp
     mpc.propagateModel(xk, uk, x_next);
+    mpc.propagateModel(k, xk, uk, x_next); // the model of horizon step k
     ```
+
+Without a step index it uses the model of step 0.
 
 ## Practical Guidance
 

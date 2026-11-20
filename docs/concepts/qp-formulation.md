@@ -240,6 +240,18 @@ $$
     \underbrace{-\bm{s}_w}_{\bm{\upsilon}_{\mathrm{model}}}
 $$
 
+#### Time-Varying Models
+
+With a time-varying model, $\bm{x}_{k+1} = A_k \bm{x}_k + B_k \bm{u}_k + \bm{w}_k$ (`ModelVariation::TimeVarying`), each block row $k = 0, \dots, T-1$ uses its own step's model:
+
+$$
+-\bm{w}_k - [k = 0] A_0 \bm{x}_0 = -\bm{x}_{k+1} + [k \ge 1] A_k \bm{x}_k + B_k \bm{u}_k,
+$$
+
+so $S_x$ has $A_1, \dots, A_{T-1}$ on its subdiagonal blocks, $S_u = \mathrm{blkdiag}(B_0, \dots, B_{T-1})$, and $\bm{s}_w = (\bm{w}_0, \dots, \bm{w}_{T-1}) + \bm{e}_1 \otimes A_0 \bm{x}_0$.
+The pattern of the rows is the same as for a time-invariant model: every block declares the same tracked entries (see [Model Entries](runtime-updates.md#model-entries-initial-nonzeros-or-full)).
+With only a time-varying offset (`ModelVariation::TimeVaryingOffset`), $A_k = A$ and $B_k = B$ and only the bounds change.
+
 ### Cost Terms
 
 Starting with the cost function we derived above:
@@ -584,6 +596,22 @@ The condensed formulation does not have an explicit model constraint, so
 $A_{\mathrm{model}}$,
 $\bm{\ell}_{\mathrm{model}}$,
 and $\bm{\upsilon}_{\mathrm{model}}$ are all empty.
+
+#### Time-Varying Models
+
+With a time-varying model, $\bm{x}_{k+1} = A_k \bm{x}_k + B_k \bm{u}_k + \bm{w}_k$, the powers of $A$ become products of the steps' matrices.
+Writing $S_k$ and $\bm{v}_k$ for the block rows of $S$ and $\bm{v}$ that give $\bm{x}_{k+1}$, and $\Psi_k$ for the rows of $(I_T \otimes I_m)\Psi^p(\boldsymbol{\tau})$ that give $\bm{u}_k$ (so $\bm{u}_k = \Psi_k \bm{z}_{\mathrm{c}}$), the library builds them step by step:
+
+$$
+\begin{align}
+    S_0 &= B_0 \Psi_0, & S_k &= A_k S_{k-1} + B_k \Psi_k, \\
+    \bm{v}_0 &= A_0 \bm{x}_0 + \bm{w}_0, & \bm{v}_k &= A_k \bm{v}_{k-1} + \bm{w}_k,
+\end{align}
+$$
+
+for $k = 1, \dots, T-1$, which is the same recursion as for a time-invariant model with each step's $A_k$, $B_k$, $\bm{w}_k$.
+In closed form, the block of $S$ that maps $\bm{u}_i$ to $\bm{x}_{k+1}$ is $A_k A_{k-1} \cdots A_{i+1} B_i$ for $i \le k$.
+With only a time-varying offset, $S$ is that of the time-invariant model and only $\bm{v}$ uses the per-step offsets.
 
 ### Cost Terms
 

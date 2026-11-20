@@ -5,13 +5,13 @@ It is shared between the C++ and Python interfaces.
 
 ## Supported Optimization Problem
 
-`affine_mpc` assumes a discrete-time affine, time-invariant model
+`affine_mpc` assumes a discrete-time affine model, time-invariant by default
 
 $$
 \bm{x}_{k+1} = A \bm{x}_k + B \bm{u}_k + \bm{w},
 $$
 
-and solves a finite-horizon tracking MPC problem in which the dense input trajectory is parameterized by control points through some mapping
+(or one model $A_k$, $B_k$, $\bm{w}_k$ per horizon step, chosen with `Options::model`), and solves a finite-horizon tracking MPC problem in which the dense input trajectory is parameterized by control points through some mapping
 $\bm{u}_k = g_k(\bm{c}_0, \dots, \bm{c}_{\eta-1})$.
 The same mathematical problem supports both library formulations, chosen with the `Formulation` argument of `MPC`:
 the condensed formulation (the default) optimizes only the control points,
@@ -144,6 +144,8 @@ A breve marks the matrices and bounds of the soft constraints ($\breve{H}_x$ is 
     | `num_general_constraints_soft`  | `int`            | `0` (default)<br>`> 0` → $\textcolor{red}{\text{soft general constraints}}$                                                                                 |
     | `num_terminal_constraints_hard` | `int`            | `0` (default)<br>`> 0` → $\textcolor{red}{\text{hard terminal constraints}}$                                                                                |
     | `num_terminal_constraints_soft` | `int`            | `0` (default)<br>`> 0` → $\textcolor{red}{\text{soft terminal constraints}}$                                                                                |
+
+    The last field, `model` (`ModelVariation`), labels no term: it chooses one model at every step (`TimeInvariant`, the default), one offset $\bm{w}_k$ per step (`TimeVaryingOffset`), or one model $A_k$, $B_k$, $\bm{w}_k$ per step (`TimeVarying`); see [Usage](../usage.md#set-the-model).
 
 --8<-- "concepts/nomenclature.md:mpc-terms"
 

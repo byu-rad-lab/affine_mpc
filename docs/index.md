@@ -5,7 +5,7 @@ with C++ and Python interfaces.
 
 ## What It Supports
 
-- Discrete-time affine time-invariant models
+- Discrete-time affine models, time-invariant or with one model (or offset) per horizon step
 - Finite-horizon tracking MPC
 - Condensed and sparse formulations
 - Input parameterization with move-blocking, linear interpolation, B-splines, or a custom basis (e.g. Laguerre functions)

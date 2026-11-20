@@ -127,4 +127,4 @@ Caveats:
 - If $\bm{u}_{\mathrm{ss}}$ changes between solves (e.g. with the reference), redo steps 1 to 3 with the new value.
   For step 3, `solve()` stored the previous input relative to the old value, so call `setPreviousInput(u_applied - u_ss_new)`.
 - The logger records $\tilde{\bm{u}}$, not $\bm{u}$.
-- A reference that changes along the horizon would need a time-varying $\bm{u}_{\mathrm{ss},k}$ and so a time-varying model, which the library does not support yet.
+- A reference that changes along the horizon would need a time-varying $\bm{u}_{\mathrm{ss},k}$, and so per-step offsets $\bm{w}_k$ (`ModelVariation::TimeVaryingOffset`, see [Usage](../usage.md#set-the-model)), and a time-varying shift of the inputs and their limits, which this pattern does not cover.

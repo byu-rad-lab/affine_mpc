@@ -6,7 +6,8 @@
  * @brief Top-level include for the affine_mpc library.
  *
  * Includes all public headers required for Model Predictive Control
- * using affine time-invariant models and OSQP solver integration.
+ * using affine models (time-invariant or varying along the horizon) and OSQP
+ * solver integration.
  *
  * This header provides access to:
  *  - Options configuration

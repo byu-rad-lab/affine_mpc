@@ -137,6 +137,11 @@ the discretization $e^{A_c \Delta t}$ fills in the pattern of $A_c$
 
 `ModelSparsity::Full` avoids the representative model at the cost of slower solves when the model has structural zeros.
 
+With a time-varying model (`ModelVariation::TimeVarying`), there is one set of tracked entries for each matrix, applied to every horizon step: with `InitialNonzeros`, the union of the nonzero entries of $A_k$ (and of $B_k$) over every step $k$ when `initializeSolver()` is called.
+An entry that is nonzero at any one step at initialization may later be nonzero at any step.
+Set a representative model trajectory before `initializeSolver()` (e.g. the same representative model at every step with `setModelDiscrete(Ad_union, Bd_union, wd)`), or use `Full` with the sparse formulation.
+`isWithinSparsityPattern()` and the debug assertions check every step.
+
 The rest of the pattern does not depend on this choice.
 The sparse formulation tracks every weight position of $P$ (its diagonal, the upper triangle of the terminal state block for a dense $Q_{\mathrm{f}}$, the banded blocks of the input rate and sampled-input costs, and the output cost's blocks for the tracked entries of $C$ and $D$)
 and every entry of $H_x$, $H_u$, and $H_{\mathrm{f}}$, whatever their values when `initializeSolver()` is called,
@@ -175,6 +180,8 @@ Entries related to optional constraints assume the corresponding constraint fami
 | $\bm{x}_0$                                       | `solve()`                                                 |
 | $A$, $B$, $\bm{w}$                               | `setModelDiscrete()`, `setModelContinuous2Discrete()`     |
 | $\bm{w}$ only                                    | `setModelOffsetDiscrete()`, `setModelOffsetContinuous2Discrete()` |
+| $A_k$, $B_k$, $\bm{w}_k$ per step (`ModelVariation::TimeVarying`) | `setModelDiscrete(k, ...)`, `setModelContinuous2Discrete(k, ...)`, `setModelTrajectoryDiscrete()`, `setModelTrajectoryContinuous2Discrete()` |
+| $\bm{w}_k$ only, per step (both varying modes)   | `setModelOffsetDiscrete(k, ...)`, `setModelOffsetTrajectoryDiscrete()`; with `TimeVaryingOffset` also `setModelOffsetContinuous2Discrete(k, ...)`, `setModelOffsetTrajectoryContinuous2Discrete()` |
 | $\bm{x}_{\mathrm{ref}}$                          | `setReferenceState()`, `setReferenceStateTrajectory()`    |
 | $\bm{c}_{\mathrm{ref}}$ or $\bm{u}_{\mathrm{ref}}$   | `setReferenceInput()`, `setReferenceInputControlPoints()`, `setReferenceInputTrajectory()` |
 | $Q$, $Q_{\mathrm{f}}$                                | `setStateWeights()`, `setStateWeightsTerminal()` |
@@ -193,6 +200,10 @@ Entries related to optional constraints assume the corresponding constraint fami
 | $H_x$, $H_u$, $\bm{h}_\mathrm{min}$, $\bm{h}_\mathrm{max}$ | `setGeneralConstraintsHard()`, `setGeneralConstraintsSoft()` |
 | $H_\mathrm{f}$, $\bm{h}_{\mathrm{f},\mathrm{min}}$, $\bm{h}_{\mathrm{f},\mathrm{max}}$ | `setTerminalConstraintsHard()`, `setTerminalConstraintsSoft()` |
 | $\bm{u}_{-1}$                                     | `setPreviousInput()` (also set by each successful solve)  |
+
+With a time-varying model, a change of any step's $A_k$ or $B_k$ costs the same as a change of a time-invariant model: the QP matrices are rebuilt from every step (the condensed $S$ and $P$, or the sparse dynamics rows) and the solver refactors, whichever steps changed.
+Changes of only the offsets $\bm{w}_k$ update QP vectors only, as for a time-invariant offset.
+The time-invariant default (`ModelVariation::TimeInvariant`) stores one model and keeps the cost of every update unchanged.
 
 ## When Updates Reach the QP
 
@@ -256,7 +267,7 @@ so the matrix rebuild and refactorization no longer add to the delay between mea
 Calling `prepare()` is never required, since `solve()` applies anything still pending, and both orders give the same solution.
 It returns `UpdateFailed` like `solve()` if the solver rejects an update.
 The next `solve()` reports the total time of the `prepare()` calls since the previous solve as `SolveInfo.prepare_time`, so `mpc_solve_time` stays the latency after the measurement.
-For an LTI problem with fixed weights it has nothing to do.
+For a time-invariant model with fixed weights it has nothing to do.
 [Model Update Strategies](model-updates.md) applies this split to a nonlinear model and measures what it saves.
 
 ## MPC to QP Relationship
