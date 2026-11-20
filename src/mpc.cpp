@@ -882,6 +882,7 @@ void MPC::setWeights(const Ref<const VectorXd>& Q_diag,
 
 void MPC::setStateWeights(const Ref<const VectorXd>& Q_diag)
 {
+  requireStateCost("setStateWeights");
   validateSize(Q_diag.size(), state_dim_, "setStateWeights", "Q_diag");
   if (Q_diag.minCoeff() < 0.0)
     throw std::invalid_argument(
@@ -894,6 +895,7 @@ void MPC::setStateWeights(const Ref<const VectorXd>& Q_diag)
 void MPC::setStateWeights(const Ref<const VectorXd>& Q_diag,
                           const Ref<const MatrixXd>& Qf)
 {
+  requireStateCost("setStateWeights");
   validateSize(Q_diag.size(), state_dim_, "setStateWeights", "Q_diag");
   if (Q_diag.minCoeff() < 0.0)
     throw std::invalid_argument(
@@ -996,6 +998,14 @@ void MPC::setReferenceInputTrajectory(const Ref<const MatrixXd>& u_traj)
                      "setReferenceInputTrajectory", "u_traj"),
             data_.u_ref);
   pending_ |= DataChange::References;
+}
+
+void MPC::requireStateCost(const char* func) const
+{
+  if (opts_.state_cost == StateCostMode::Off)
+    throw std::logic_error(std::string{"[MPC::"} + func
+                           + "] The state cost is not enabled (state_cost "
+                             "is Off).");
 }
 
 void MPC::setInputLimits(const Ref<const VectorXd>& u_min,
@@ -1171,7 +1181,11 @@ void MPC::setPreviousInput(const Ref<const VectorXd>& u_prev)
   pending_ |= DataChange::PreviousInput;
 }
 
-VectorXd MPC::getStateWeights() const { return data_.Q_diag; }
+VectorXd MPC::getStateWeights() const
+{
+  requireStateCost("getStateWeights");
+  return data_.Q_diag;
+}
 
 MatrixXd MPC::getStateWeightsTerminal() const { return data_.Qf; }
 
@@ -1435,7 +1449,9 @@ std::ostream& print(std::ostream& os, const MPC& mpc, bool capitalize_bools)
       StreamPrecision, DontAlignCols, ", ", ", ", "[", "]", "[", "]"};
   // a dense terminal weight as a matrix, a diagonal one as its diagonal
   const MatrixXd Qf{mpc.getStateWeightsTerminal()};
-  os << "\n  Q = " << mpc.getStateWeights().format(fmt) << "\n  Qf = ";
+  if (mpc.getOptions().state_cost == StateCostMode::States)
+    os << "\n  Q = " << mpc.getStateWeights().format(fmt);
+  os << "\n  Qf = ";
   if (Qf.isDiagonal(0.0))
     os << Qf.diagonal().format(fmt);
   else
@@ -1517,7 +1533,9 @@ printInline(std::ostream& os, const MPC& mpc, bool capitalize_bools)
       StreamPrecision, DontAlignCols, ", ", ", ", "[", "]", "[", "]"};
   // a dense terminal weight as a matrix, a diagonal one as its diagonal
   const MatrixXd Qf{mpc.getStateWeightsTerminal()};
-  os << ", Q=" << mpc.getStateWeights().format(fmt) << ", Qf=";
+  if (mpc.getOptions().state_cost == StateCostMode::States)
+    os << ", Q=" << mpc.getStateWeights().format(fmt);
+  os << ", Qf=";
   if (Qf.isDiagonal(0.0))
     os << Qf.diagonal().format(fmt);
   else

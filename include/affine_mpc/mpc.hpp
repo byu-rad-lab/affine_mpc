@@ -447,8 +447,11 @@ public:
    *
    *   The terminal state weight is also set to Q_diag, replacing one set
    *   before, so call setStateWeightsTerminal() after this one for a different
-   *   terminal weight.
+   *   terminal weight. This method can only be called if `state_cost` is
+   *   States (with StateCostMode::Off, set only the terminal weight, with
+   *   setStateWeightsTerminal()).
    * @param Q_diag Vector for diagonal of state weight matrix (non-negative).
+   * @throws std::logic_error if `state_cost` is Off.
    */
   void setStateWeights(const Eigen::Ref<const Eigen::VectorXd>& Q_diag);
 
@@ -477,7 +480,8 @@ public:
    *   nothing extra in the sparse formulation. In the condensed formulation,
    *   its off-diagonal entries follow the initial-nonzeros rule of the QP's P
    *   (see initializeSolver()), so set a representative dense Q_f before
-   *   initializeSolver() if one will be set later. Checking a dense Q_f takes
+   *   initializeSolver() if one will be set later. With StateCostMode::Off,
+   *   Q_f defaults to zero instead of the identity. Checking a dense Q_f takes
    *   an eigenvalue decomposition (allocates), so set it when the operating
    *   region changes, not at every solve. A diagonal Q_f, as a vector or a
    *   matrix, is checked without allocating and gives the same QP as its
@@ -884,6 +888,7 @@ public:
   /**
    * @brief Get the diagonal of the state weight matrix Q.
    * @return Vector of size state_dim.
+   * @throws std::logic_error if `state_cost` is Off.
    */
   Eigen::VectorXd getStateWeights() const;
 
@@ -1336,6 +1341,8 @@ protected:
   bool qpUpdateX0(const Eigen::Ref<const Eigen::VectorXd>& x0);
 
 private:
+  // Throw std::logic_error from `func` if the state cost is not enabled
+  void requireStateCost(const char* func) const;
   // Throw std::logic_error, naming the caller and the action, if a setter
   // that the solver or the options require has not been called
   void checkSetup(const char* caller, const char* action) const;

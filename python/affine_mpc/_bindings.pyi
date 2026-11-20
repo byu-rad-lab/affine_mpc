@@ -28,9 +28,18 @@ __all__: list[str] = [
     "SolveInfo",
     "SolveStatus",
     "StateBoundMode",
+    "StateCostMode",
     "hasDAQP",
     "solveDARE",
 ]
+
+class StateCostMode(enum.Enum):
+    """
+    Whether the MPC has the state tracking cost with weight Q on the predicted states x_1, ..., x_{T-1}, chosen with Options.state_cost. The terminal cost with weight Q_f on x_T is kept in every mode.
+    """
+
+    Off: typing.ClassVar[StateCostMode]
+    States: typing.ClassVar[StateCostMode]
 
 class InputCostMode(enum.Enum):
     """
@@ -91,11 +100,13 @@ class Options:
     """
     The optional costs and constraints of the MPC problem, chosen at construction.
 
-    Every optional cost and constraint is off by default. The options fix the layout
-    of the QP, so they can not be changed after constructing an MPC instance. The
-    fields are grouped as follows.
+    Every optional cost and constraint is off by default (the state cost is on).
+    The options fix the layout of the QP, so they can not be changed after
+    constructing an MPC instance. The fields are grouped as follows.
 
     Costs:
+        state_cost: StateCostMode.States (the default), the state cost on
+            x_1, ..., x_{T-1}, or none (Off). The terminal cost on x_T is kept.
         input_cost: InputCostMode.Off (the default), the input cost on the
             control points (ControlPoints), or on the sampled inputs (Trajectory).
         use_input_rate_cost: Enables a cost on the change of the sampled inputs
@@ -143,10 +154,12 @@ class Options:
     slew_bounds: SlewBoundMode
     slew_initial_input: bool
     state_bounds: StateBoundMode
+    state_cost: StateCostMode
     use_input_rate_cost: bool
     def __init__(
         self,
         *,
+        state_cost: StateCostMode = StateCostMode.States,
         input_cost: InputCostMode = InputCostMode.Off,
         use_input_rate_cost: bool = False,
         input_bounds: InputBoundMode = InputBoundMode.ControlPoints,
@@ -165,6 +178,8 @@ class Options:
         arguments are keyword-only.
 
         Args:
+            state_cost: StateCostMode.States (the default), the state cost on
+                x_1, ..., x_{T-1}, or none (Off). The terminal cost on x_T is kept.
             input_cost: InputCostMode.Off (the default), the input cost on the
                 control points (ControlPoints), or on the sampled inputs (Trajectory).
             use_input_rate_cost: Enables a cost on the change of the sampled inputs
@@ -2593,9 +2608,15 @@ class MPC:
 
         The terminal state weight is also set to Q_diag, replacing one set before, so
         call setStateWeightsTerminal() after this one for a different terminal weight.
+        This method can only be called if `state_cost` is StateCostMode.States (with
+        StateCostMode.Off, set only the terminal weight, with
+        setStateWeightsTerminal()).
 
         Args:
             Q_diag: Vector for diagonal of state weight matrix (non-negative).
+
+        Raises:
+            RuntimeError: If `state_cost` is Off.
         """
 
     @typing.overload

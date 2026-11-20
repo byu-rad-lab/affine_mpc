@@ -32,7 +32,7 @@ struct ModelEntries
   bool Ad_full{true}, Bd_full{true};
   std::vector<Eigen::Index> Ad, Bd; ///< sorted, used when not full
 
-  /// Every entry of both matrices.
+  /// Every entry of every matrix.
   static ModelEntries all() { return {}; }
   /// The nonzero entries of d.Ad and d.Bd (full when a matrix has no zero).
   static ModelEntries nonzerosOf(const MPCData& d);
@@ -247,13 +247,16 @@ public:
   }
 
   /// Matrix part of 1/2 sum_k (x_k - r_k)^T Q_k (x_k - r_k), Q diagonal and
-  /// stacked over the horizon.
+  /// stacked over the horizon. Q is zero before entry `first` (a hint that
+  /// lets the condensed formulation skip those rows).
   virtual void
-  addStateQuadraticMatrix(const Eigen::Ref<const Eigen::VectorXd>& Q) = 0;
+  addStateQuadraticMatrix(const Eigen::Ref<const Eigen::VectorXd>& Q,
+                          Eigen::Index first = 0) = 0;
   /// Vector part of the same cost, with the stacked references r.
   virtual void
   addStateQuadraticVector(const Eigen::Ref<const Eigen::VectorXd>& Q,
-                          const Eigen::Ref<const Eigen::VectorXd>& r) = 0;
+                          const Eigen::Ref<const Eigen::VectorXd>& r,
+                          Eigen::Index first = 0) = 0;
   /// Matrix part of 1/2 (x_T - r_T)^T Q_o (x_T - r_T) on the terminal state,
   /// Q_o symmetric with a zero diagonal (the off-diagonal part of a dense
   /// terminal weight, whose diagonal is in addStateQuadraticMatrix()).
@@ -379,11 +382,11 @@ public:
   predictStates(const Eigen::Ref<const Eigen::VectorXd>& z,
                 Eigen::Ref<Eigen::VectorXd> x_traj) const noexcept override;
 
-  void
-  addStateQuadraticMatrix(const Eigen::Ref<const Eigen::VectorXd>& Q) override;
-  void
-  addStateQuadraticVector(const Eigen::Ref<const Eigen::VectorXd>& Q,
-                          const Eigen::Ref<const Eigen::VectorXd>& r) override;
+  void addStateQuadraticMatrix(const Eigen::Ref<const Eigen::VectorXd>& Q,
+                               Eigen::Index first) override;
+  void addStateQuadraticVector(const Eigen::Ref<const Eigen::VectorXd>& Q,
+                               const Eigen::Ref<const Eigen::VectorXd>& r,
+                               Eigen::Index first) override;
   void addTerminalStateQuadraticMatrix(
       const Eigen::Ref<const Eigen::MatrixXd>& Q_o) override;
   void addTerminalStateQuadraticVector(
@@ -490,11 +493,11 @@ public:
                 Eigen::Ref<Eigen::VectorXd> x_traj) const noexcept override;
   bool modelWithinTrackedEntries(const MPCData& d) const override;
 
-  void
-  addStateQuadraticMatrix(const Eigen::Ref<const Eigen::VectorXd>& Q) override;
-  void
-  addStateQuadraticVector(const Eigen::Ref<const Eigen::VectorXd>& Q,
-                          const Eigen::Ref<const Eigen::VectorXd>& r) override;
+  void addStateQuadraticMatrix(const Eigen::Ref<const Eigen::VectorXd>& Q,
+                               Eigen::Index first) override;
+  void addStateQuadraticVector(const Eigen::Ref<const Eigen::VectorXd>& Q,
+                               const Eigen::Ref<const Eigen::VectorXd>& r,
+                               Eigen::Index first) override;
   void addTerminalStateQuadraticMatrix(
       const Eigen::Ref<const Eigen::MatrixXd>& Q_o) override;
   void addTerminalStateQuadraticVector(

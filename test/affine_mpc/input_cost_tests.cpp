@@ -411,7 +411,9 @@ TEST(InputCostTester, givenTrajectory_StreamsMode)
   const ampc::Options opts{.input_cost = Trajectory};
   std::ostringstream ss;
   ss << opts;
-  EXPECT_EQ(ss.str().rfind("Options(input_cost=Trajectory, ", 0), 0u)
+  EXPECT_EQ(
+      ss.str().rfind("Options(state_cost=States, input_cost=Trajectory, ", 0),
+      0u)
       << ss.str();
   std::ostringstream modes;
   modes << ampc::InputCostMode::Off << ' ' << ControlPoints << ' '

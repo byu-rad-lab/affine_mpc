@@ -76,6 +76,8 @@ pybind11_stubgen.main(
         "--enum-class-locations",
         "SlewBoundMode$:affine_mpc._bindings",
         "--enum-class-locations",
+        "StateCostMode$:affine_mpc._bindings",
+        "--enum-class-locations",
         "InputCostMode$:affine_mpc._bindings",
         "--enum-class-locations",
         "Formulation$:affine_mpc._bindings",

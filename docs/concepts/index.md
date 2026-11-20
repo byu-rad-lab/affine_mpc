@@ -25,7 +25,9 @@ $$
 \min
     &\quad J =
         \left\lVert \bm{x}_{\mathrm{ref},T} - \bm{x}_T \right\rVert^2_{Q_{\mathrm{f}}} % terminal cost
-        + \sum_{k=1}^{T-1} \left\lVert \bm{x}_{\mathrm{ref},k} - \bm{x}_k \right\rVert^2_Q \\ % state stracking cost
+        + \underbrace{
+            \sum_{k=1}^{T-1} \left\lVert \bm{x}_{\mathrm{ref},k} - \bm{x}_k \right\rVert^2_Q
+        }_{ \textcolor{red}{\text{state cost}} } \\
     &\qquad\quad + \:
         \underbrace{
             \sum_{i=0}^{\eta-1} \lVert \bm{c}_{\mathrm{ref},i} - \bm{c}_i \rVert^2_R
@@ -120,6 +122,7 @@ A breve marks the matrices and bounds of the soft constraints ($\breve{H}_x$ is 
 
     | `Options` field                 | Type             | Choices                                                                                                                                                     |
     | ------------------------------- | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+    | `state_cost`                    | `StateCostMode`  | `States` (default) → $\textcolor{red}{\text{state cost}}$<br>`Off`                                                                                      |
     | `input_cost`                    | `InputCostMode`  | `Off` (default)<br>`ControlPoints` → $\textcolor{red}{\text{control point cost}}$<br>`Trajectory` → $\textcolor{red}{\text{input trajectory cost}}$         |
     | `use_input_rate_cost`           | `bool`           | `false` (default)<br>`true` → $\textcolor{red}{\text{input rate cost}}$                                                                                     |
     | `input_bounds`                  | `InputBoundMode` | `ControlPoints` (default)<br>`Refined` → $\textcolor{red}{\text{refined input bounds}}$<br>`Trajectory` → $\textcolor{red}{\text{trajectory input bounds}}$ |

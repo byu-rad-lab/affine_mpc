@@ -232,27 +232,33 @@ void CondensedFormulation::predictStates(const Ref<const VectorXd>& z,
   x_traj += v_;
 }
 
-void CondensedFormulation::addStateQuadraticMatrix(const Ref<const VectorXd>& Q)
+void CondensedFormulation::addStateQuadraticMatrix(const Ref<const VectorXd>& Q,
+                                                   const Index first)
 {
   auto P{ownP()};
   if (product_ == StateCostProduct::Dense) {
-    // P = S^T diag(Q) S as one product. Eigen's matrix product still
-    // heap-allocates its blocking buffers when they exceed
-    // EIGEN_STACK_ALLOCATION_LIMIT (128 KB), i.e. for large problems.
-    // Products with a DiagonalMatrix copy it (a heap allocation) in Eigen
-    // 3.4, so the weights are applied through asDiagonal() of a vector.
-    weighted_S_.noalias() = Q.asDiagonal() * S_;
+    // P = S^T diag(Q) S as one product over the rows from `first` (Q is zero
+    // before). Eigen's matrix product still heap-allocates its blocking
+    // buffers when they exceed EIGEN_STACK_ALLOCATION_LIMIT (128 KB), i.e. for
+    // large problems. Products with a DiagonalMatrix copy it (a heap
+    // allocation) in Eigen 3.4, so the weights are applied through
+    // asDiagonal() of a vector.
+    const Index rows{nx_ - first};
+    const auto S_rows{S_.bottomRows(rows)};
+    auto weighted{weighted_S_.bottomRows(rows)};
+    weighted.noalias() = Q.tail(rows).asDiagonal() * S_rows;
     if (P_.stale)
-      P.noalias() = S_.transpose() * weighted_S_;
+      P.noalias() = S_rows.transpose() * weighted;
     else
-      P.noalias() += S_.transpose() * weighted_S_;
+      P.noalias() += S_rows.transpose() * weighted;
   } else {
     // The upper triangle on the band: entry (i, j), i <= j, sums over the
-    // rows from column j's first nonzero row (S is zero above it in column j),
-    // so only that part of column j of diag(Q) S is needed. The lower
-    // triangle is mirrored from the upper one.
+    // rows from column j's first nonzero row (S is zero above it in column j)
+    // or `first`, so only that part of column j of diag(Q) S is needed. The
+    // lower triangle is mirrored from the upper one.
     for (Index j{0}; j < nc_; ++j) {
-      const Index row{band_rows_[static_cast<std::size_t>(j)]};
+      const Index row{
+          std::max<Index>(band_rows_[static_cast<std::size_t>(j)], first)};
       const Index rows{nx_ - row};
       auto weighted{weighted_S_.col(j).tail(rows)};
       weighted = Q.tail(rows).cwiseProduct(S_.col(j).tail(rows));
@@ -280,14 +286,17 @@ void CondensedFormulation::addStateQuadraticMatrix(const Ref<const VectorXd>& Q)
 }
 
 void CondensedFormulation::addStateQuadraticVector(const Ref<const VectorXd>& Q,
-                                                   const Ref<const VectorXd>& r)
+                                                   const Ref<const VectorXd>& r,
+                                                   const Index first)
 {
-  // q = S^T diag(Q) (v - r)
-  weighted_state_err_.noalias() = Q.cwiseProduct(v_ - r);
+  // q = S^T diag(Q) (v - r) over the rows from `first`
+  const Index rows{nx_ - first};
+  auto weighted{weighted_state_err_.tail(rows)};
+  weighted.noalias() = Q.tail(rows).cwiseProduct(v_.tail(rows) - r.tail(rows));
   if (q_.stale)
-    ownQ().noalias() = S_.transpose() * weighted_state_err_;
+    ownQ().noalias() = S_.bottomRows(rows).transpose() * weighted;
   else
-    ownQ().noalias() += S_.transpose() * weighted_state_err_;
+    ownQ().noalias() += S_.bottomRows(rows).transpose() * weighted;
   q_.stale = false;
   q_.written = true;
 }
@@ -652,13 +661,15 @@ void SparseFormulation::endOwnCostVector()
   finish(q_state_, qp_.q.segment(nc_, nx_));
 }
 
-void SparseFormulation::addStateQuadraticMatrix(const Ref<const VectorXd>& Q)
+void SparseFormulation::addStateQuadraticMatrix(const Ref<const VectorXd>& Q,
+                                                Index /*first*/)
 {
   assignOrAddEntries(P_state_, P_state_entries_, Q);
 }
 
 void SparseFormulation::addStateQuadraticVector(const Ref<const VectorXd>& Q,
-                                                const Ref<const VectorXd>& r)
+                                                const Ref<const VectorXd>& r,
+                                                Index /*first*/)
 {
   // Products with a DiagonalMatrix copy it (a heap allocation) in Eigen 3.4
   assignOrAdd(q_state_, qp_.q.segment(nc_, nx_), -Q.cwiseProduct(r));

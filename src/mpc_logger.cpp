@@ -33,7 +33,7 @@ constexpr int kLogFormatVersion{2};
 // Every key the logger writes itself, whether or not the options log it.
 // addMetadata() rejects them, so load_log() can tell built-in values from user
 // metadata.
-constexpr std::array<std::string_view, 33> kBuiltinKeys{
+constexpr std::array<std::string_view, 34> kBuiltinKeys{
     "log_format_version",
     "t_pred_offsets",
     "ts",
@@ -49,6 +49,7 @@ constexpr std::array<std::string_view, 33> kBuiltinKeys{
     "num_control_points",
     "knots",
     "basis",
+    "opt_state_cost",
     "opt_slew_initial_input",
     "opt_slew_bounds",
     "opt_use_input_rate_cost",
@@ -303,6 +304,7 @@ void MPCLogger::captureMPCSnapshot()
   setBuiltinMetadata("opt_slew_initial_input",
                      static_cast<int>(opts.slew_initial_input));
   setBuiltinMetadata("opt_slew_bounds", enumName(opts.slew_bounds));
+  setBuiltinMetadata("opt_state_cost", enumName(opts.state_cost));
   setBuiltinMetadata("opt_use_input_rate_cost",
                      static_cast<int>(opts.use_input_rate_cost));
   setBuiltinMetadata("opt_input_cost", enumName(opts.input_cost));

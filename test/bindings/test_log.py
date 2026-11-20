@@ -495,3 +495,12 @@ def test_raw_recoverable_finalize_replaces_staging_info(tmp_path):
     raw_dir = tmp_path / "log_raw"
     assert (raw_dir / "data_info.yaml").exists()
     assert not (raw_dir / "staging_info.yaml").exists()
+
+
+def test_load_log_without_state_cost(tmp_path):
+    options = ampc.Options(state_cost=ampc.StateCostMode.Off)
+    mpc = ampc.MPC(2, 1, ampc.Parameterization.bspline(10, 2, 4), options)
+    ampc.MPCLogger(mpc, tmp_path, 0.1).finalize()
+    log = ampc.load_log(tmp_path)
+    assert log.meta == {}
+    assert log.options.state_cost == ampc.StateCostMode.Off

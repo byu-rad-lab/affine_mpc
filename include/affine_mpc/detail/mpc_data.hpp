@@ -202,7 +202,9 @@ struct MPCData
       Bd{Eigen::MatrixXd::Zero(state_dim, input_dim)},
       wd{Eigen::VectorXd::Zero(state_dim)},
       Q_diag{Eigen::VectorXd::Ones(state_dim)},
-      Qf{Eigen::MatrixXd::Identity(state_dim, state_dim)},
+      // without the state cost, no default pull of x_T toward x_ref,T
+      Qf{(opts.state_cost == StateCostMode::States ? 1.0 : 0.0)
+         * Eigen::MatrixXd::Identity(state_dim, state_dim)},
       x_ref{Eigen::VectorXd::Zero(state_dim * horizon_steps)},
       u_min{Eigen::VectorXd::Constant(input_dim, -inf)},
       u_max{Eigen::VectorXd::Constant(input_dim, inf)},

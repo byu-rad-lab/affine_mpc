@@ -113,7 +113,8 @@ void checkNoAllocationsAfterInitialize(const ampc::Parameterization& param,
   const Vector2d Bc{0, 0.2};
   mpc.setModelContinuous2Discrete(Ac, Bc, Vector2d::Zero(), 0.1);
   mpc.setInputLimits(VectorXd::Constant(m, -3.0), VectorXd::Constant(m, 3.0));
-  mpc.setStateWeights(Vector2d{1.0, 0.1});
+  if (opts.state_cost == ampc::StateCostMode::States)
+    mpc.setStateWeights(Vector2d{1.0, 0.1});
   mpc.setReferenceState(Vector2d{1.0, 0.0});
   if (opts.input_cost != ampc::InputCostMode::Off) {
     mpc.setInputWeights(VectorXd::Constant(m, 1e-3));
@@ -185,20 +186,29 @@ void checkNoAllocationsAfterInitialize(const ampc::Parameterization& param,
 
   // each change category rebuilds a different part of the QP in prepare() or
   // solve()
+  const bool state_cost{opts.state_cost == ampc::StateCostMode::States};
   if (use_prepare) {
-    mpc.setStateWeights(Vector2d{1.5, 0.15});
+    if (state_cost)
+      mpc.setStateWeights(Vector2d{1.5, 0.15});
+    else
+      mpc.setStateWeightsTerminal(Vector2d{1.5, 0.15});
     mpc.setModelOffsetDiscrete(Vector2d{0.0, 0.01});
     EXPECT_EQ(countAllocations([&] { (void)mpc.prepare(); }), 0u) << "prepare";
   }
-  mpc.setStateWeights(Vector2d{2.0, 0.2});
+  if (state_cost)
+    mpc.setStateWeights(Vector2d{2.0, 0.2});
+  else
+    mpc.setStateWeightsTerminal(Vector2d{2.0, 0.2});
   EXPECT_EQ(countAllocations([&] { status = solve(); }), 0u) << "weights";
   // a diagonal terminal weight, as a vector or a matrix, is set without
   // allocating
-  EXPECT_EQ(countAllocations([&] {
-              mpc.setStateWeights(Vector2d{2.0, 0.2}, Vector2d{3, 1});
-            }),
-            0u)
-      << "setStateWeights(Q, Qf)";
+  if (state_cost) {
+    EXPECT_EQ(countAllocations([&] {
+                mpc.setStateWeights(Vector2d{2.0, 0.2}, Vector2d{3, 1});
+              }),
+              0u)
+        << "setStateWeights(Q, Qf)";
+  }
   Matrix2d Qf;
   Qf << 3.0, 0.0, 0.0, 1.0;
   EXPECT_EQ(countAllocations([&] { mpc.setStateWeightsTerminal(Qf); }), 0u)

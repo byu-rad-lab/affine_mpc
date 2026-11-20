@@ -13,6 +13,23 @@
 namespace affine_mpc {
 
 /**
+ * @enum StateCostMode
+ * @brief Whether the MPC has the state tracking cost with weight Q on the
+ *   predicted states x_1, ..., x_{T-1}, chosen with Options::state_cost.
+ *
+ * The terminal cost with weight Q_f on x_T is kept in every mode.
+ */
+enum class StateCostMode
+{
+  /// No state cost on x_1, ..., x_{T-1}.
+  Off,
+  /// The cost sum_k (x_ref,k - x_k)^T Q (x_ref,k - x_k) for
+  /// k = 1, ..., T-1 (the default; weights set with MPC::setStateWeights(),
+  /// references with MPC::setReferenceState()).
+  States,
+};
+
+/**
  * @enum InputCostMode
  * @brief Whether and where the MPC evaluates the input cost with weight R,
  *   chosen with Options::input_cost.
@@ -135,11 +152,15 @@ enum class SlewBoundMode
  * @brief The optional costs and constraints of the MPC problem, chosen at
  *   construction.
  *
- * Every optional cost and constraint is off by default. The options fix the
- * layout of the QP, so they can not be changed after constructing an MPC
- * instance. The fields are grouped as follows.
+ * Every optional cost and constraint is off by default (the state cost is on).
+ * The options fix the layout of the QP, so they can not be changed after
+ * constructing an MPC instance. The fields are grouped as follows; their
+ * order is not part of the API, so set them by name (designated initializers
+ * or member assignment), not by position.
  *
  * Costs:
+ * - state_cost: The state cost on x_1, ..., x_{T-1} (States, the default) or
+ *     none (Off) (see StateCostMode). The terminal cost on x_T is kept.
  * - input_cost: Off (the default), the input cost on the control points
  *     (ControlPoints), or on the sampled inputs (Trajectory) (see
  *     InputCostMode).
@@ -183,6 +204,9 @@ struct Options
 {
   /// @name Costs
   /// @{
+
+  /// Whether the state cost on x_1, ..., x_{T-1} is used (see StateCostMode)
+  StateCostMode state_cost{StateCostMode::States};
 
   /// Whether and where the input cost is evaluated (see InputCostMode)
   InputCostMode input_cost{InputCostMode::Off};
@@ -300,6 +324,9 @@ print(std::ostream& os, const Options& opts, bool capitalize_bools);
  * @return Reference to the output stream.
  */
 std::ostream& operator<<(std::ostream& os, const Options& opts);
+
+/// @brief Stream the name of a state cost mode (e.g. `Off`).
+std::ostream& operator<<(std::ostream& os, StateCostMode mode);
 
 /// @brief Stream the name of an input cost mode (e.g. `Trajectory`).
 std::ostream& operator<<(std::ostream& os, InputCostMode mode);

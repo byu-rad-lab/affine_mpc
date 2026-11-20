@@ -120,11 +120,12 @@ private:
 };
 
 /// 1/2 sum_k (x_k - x_ref,k)^T Q_k (x_k - x_ref,k), with Q_{T-1} = Q_f (Q_k
-/// diagonal for k < T - 1; Q_f diagonal or dense).
+/// diagonal for k < T - 1; Q_f diagonal or dense). Without the stage cost
+/// (StateCostMode::Off), only the terminal cost on x_T.
 class StateTrackingCost final : public QPTerm
 {
 public:
-  StateTrackingCost(int state_dim, int horizon_steps);
+  StateTrackingCost(int state_dim, int horizon_steps, bool stage_cost);
   bool isCost() const noexcept override { return true; }
   DataChangeSet matrixDependsOn(const FormulationImpl& f) const override
   {
@@ -140,9 +141,11 @@ public:
   void updateVector(const MPCData& d, FormulationImpl& f, QP& qp) override;
 
 private:
-  // From cacheWeights(): the diagonal weights stacked over the horizon, the
-  // last block Q_f's diagonal, and Q_f's off-diagonal part, added when it is
-  // nonzero
+  // From cacheWeights(): the diagonal weights stacked over the horizon (zero
+  // before x_T without the stage cost), the last block Q_f's diagonal, and
+  // Q_f's off-diagonal part, added when it is nonzero
+  const bool stage_cost_;
+  const Eigen::Index first_; // the first nonzero entry of Q_bar_
   Eigen::VectorXd Q_bar_;
   Eigen::MatrixXd Qf_offdiag_;
   bool Qf_dense_{false};

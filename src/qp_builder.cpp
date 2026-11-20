@@ -95,7 +95,8 @@ QPBuilder::QPBuilder(const Formulation kind,
   QPLayout layout{formulation_->numVariables()};
   constraint_blocks_.dynamics = formulation_->declare(layout);
   add<StateTrackingCost>(layout, state_dim,
-                         input_param.parameterization().horizon_steps);
+                         input_param.parameterization().horizon_steps,
+                         opts.state_cost == StateCostMode::States);
   // before ControlPointTrackingCost, so the sparse formulation assigns its
   // control point block once instead of zeroing it first for
   // ControlPointTrackingCost's diagonal

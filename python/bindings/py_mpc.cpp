@@ -715,9 +715,15 @@ Set only the state weights for the cost function.
 
 The terminal state weight is also set to Q_diag, replacing one set before, so
 call setStateWeightsTerminal() after this one for a different terminal weight.
+This method can only be called if `state_cost` is StateCostMode.States (with
+StateCostMode.Off, set only the terminal weight, with
+setStateWeightsTerminal()).
 
 Args:
     Q_diag: Vector for diagonal of state weight matrix (non-negative).
+
+Raises:
+    RuntimeError: If `state_cost` is Off.
       )doc",
            py::arg("Q_diag"));
   base.def("setStateWeights",

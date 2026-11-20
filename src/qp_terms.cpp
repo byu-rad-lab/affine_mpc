@@ -16,8 +16,13 @@ namespace affine_mpc::detail {
 // ---- StateTrackingCost ------------------------------------------------------
 
 StateTrackingCost::StateTrackingCost(const int state_dim,
-                                     const int horizon_steps) :
-    Q_bar_{state_dim * horizon_steps}, Qf_offdiag_{state_dim, state_dim}
+                                     const int horizon_steps,
+                                     const bool stage_cost) :
+    stage_cost_{stage_cost},
+    first_{stage_cost ? 0
+                      : static_cast<Index>(state_dim) * (horizon_steps - 1)},
+    Q_bar_{VectorXd::Zero(state_dim * horizon_steps)},
+    Qf_offdiag_{state_dim, state_dim}
 {}
 
 void StateTrackingCost::cacheWeights(const MPCData& d)
@@ -25,8 +30,9 @@ void StateTrackingCost::cacheWeights(const MPCData& d)
   // One copy per step: replicate() reads element i as Q_diag(i % n), which
   // does not vectorize and was several times slower from n = 12
   const Index n{d.Q_diag.size()};
-  for (Index i{0}; i < Q_bar_.size() - n; i += n)
-    Q_bar_.segment(i, n) = d.Q_diag;
+  if (stage_cost_)
+    for (Index i{0}; i < Q_bar_.size() - n; i += n)
+      Q_bar_.segment(i, n) = d.Q_diag;
   Q_bar_.tail(n) = d.Qf.diagonal();
   Qf_offdiag_ = d.Qf;
   Qf_offdiag_.diagonal().setZero();
@@ -35,14 +41,14 @@ void StateTrackingCost::cacheWeights(const MPCData& d)
 
 void StateTrackingCost::updateMatrix(const MPCData&, FormulationImpl& f, QP&)
 {
-  f.addStateQuadraticMatrix(Q_bar_);
+  f.addStateQuadraticMatrix(Q_bar_, first_);
   if (Qf_dense_)
     f.addTerminalStateQuadraticMatrix(Qf_offdiag_);
 }
 
 void StateTrackingCost::updateVector(const MPCData& d, FormulationImpl& f, QP&)
 {
-  f.addStateQuadraticVector(Q_bar_, d.x_ref);
+  f.addStateQuadraticVector(Q_bar_, d.x_ref, first_);
   if (Qf_dense_)
     f.addTerminalStateQuadraticVector(Qf_offdiag_, d.x_ref.tail(d.Ad.rows()));
 }

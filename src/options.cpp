@@ -19,7 +19,8 @@ print(std::ostream& os, const Options& opts, bool capitalize_bools)
       return value ? "True" : "False";
     return value ? "true" : "false";
   };
-  os << "Options(input_cost=" << opts.input_cost
+  os << "Options(state_cost=" << opts.state_cost
+     << ", input_cost=" << opts.input_cost
      << ", use_input_rate_cost=" << boolStr(opts.use_input_rate_cost)
      << ", input_bounds=" << opts.input_bounds
      << ", min_refined_intervals=" << opts.min_refined_intervals
@@ -43,6 +44,17 @@ std::ostream& operator<<(std::ostream& os, const Options& opts)
 {
   const bool capitalize_bools{false};
   return print(os, opts, capitalize_bools);
+}
+
+std::ostream& operator<<(std::ostream& os, const StateCostMode mode)
+{
+  switch (mode) {
+  case StateCostMode::Off:
+    return os << "Off";
+  case StateCostMode::States:
+    return os << "States";
+  }
+  return os << "StateCostMode(" << static_cast<int>(mode) << ')';
 }
 
 std::ostream& operator<<(std::ostream& os, const InputCostMode mode)

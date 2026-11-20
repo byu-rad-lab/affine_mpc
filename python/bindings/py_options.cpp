@@ -13,6 +13,19 @@ namespace py = pybind11;
 
 void moduleAddOptions(py::module& m)
 {
+  py::native_enum<ampc::StateCostMode>(
+      m, "StateCostMode", "enum.Enum",
+      "Whether the MPC has the state tracking cost with weight Q on the "
+      "predicted states x_1, ..., x_{T-1}, chosen with Options.state_cost. The "
+      "terminal cost with weight Q_f on x_T is kept in every mode.")
+      .value("Off", ampc::StateCostMode::Off,
+             "No state cost on x_1, ..., x_{T-1}.")
+      .value("States", ampc::StateCostMode::States,
+             "The cost sum_k (x_ref,k - x_k)^T Q (x_ref,k - x_k) for "
+             "k = 1, ..., T-1 (the default; weights set with "
+             "MPC.setStateWeights(), references with MPC.setReferenceState()).")
+      .finalize();
+
   py::native_enum<ampc::InputCostMode>(m, "InputCostMode", "enum.Enum",
                                        R"doc(
 Whether and where the MPC evaluates the input cost with weight R, chosen with
@@ -134,11 +147,13 @@ The change from the previous input, u_0 - u_prev, has its own limit
   py::class_<ampc::Options> opt(m, "Options", R"doc(
 The optional costs and constraints of the MPC problem, chosen at construction.
 
-Every optional cost and constraint is off by default. The options fix the layout
-of the QP, so they can not be changed after constructing an MPC instance. The
-fields are grouped as follows.
+Every optional cost and constraint is off by default (the state cost is on).
+The options fix the layout of the QP, so they can not be changed after
+constructing an MPC instance. The fields are grouped as follows.
 
 Costs:
+    state_cost: StateCostMode.States (the default), the state cost on
+        x_1, ..., x_{T-1}, or none (Off). The terminal cost on x_T is kept.
     input_cost: InputCostMode.Off (the default), the input cost on the
         control points (ControlPoints), or on the sampled inputs (Trajectory).
     use_input_rate_cost: Enables a cost on the change of the sampled inputs
@@ -180,7 +195,8 @@ General constraints:
         default) disables them.
                           )doc");
 
-  opt.def(py::init([](const ampc::InputCostMode input_cost,
+  opt.def(py::init([](const ampc::StateCostMode state_cost,
+                      const ampc::InputCostMode input_cost,
                       const bool use_input_rate_cost,
                       const ampc::InputBoundMode input_bounds,
                       const int min_refined_intervals,
@@ -193,6 +209,7 @@ General constraints:
                       const int num_terminal_constraints_hard,
                       const int num_terminal_constraints_soft) {
             ampc::Options opts;
+            opts.state_cost = state_cost;
             opts.input_cost = input_cost;
             opts.use_input_rate_cost = use_input_rate_cost;
             opts.input_bounds = input_bounds;
@@ -212,6 +229,8 @@ Construct an Options struct defining optional MPC configuration features. All
 arguments are keyword-only.
 
 Args:
+    state_cost: StateCostMode.States (the default), the state cost on
+        x_1, ..., x_{T-1}, or none (Off). The terminal cost on x_T is kept.
     input_cost: InputCostMode.Off (the default), the input cost on the
         control points (ControlPoints), or on the sampled inputs (Trajectory).
     use_input_rate_cost: Enables a cost on the change of the sampled inputs
@@ -246,7 +265,8 @@ Args:
         with one slack, set with setTerminalConstraintsSoft(). Zero (the
         default) disables them.
       )doc",
-          py::kw_only(), py::arg("input_cost") = ampc::InputCostMode::Off,
+          py::kw_only(), py::arg("state_cost") = ampc::StateCostMode::States,
+          py::arg("input_cost") = ampc::InputCostMode::Off,
           py::arg("use_input_rate_cost") = false,
           py::arg("input_bounds") = ampc::InputBoundMode::ControlPoints,
           py::arg("min_refined_intervals") =
@@ -260,6 +280,7 @@ Args:
           py::arg("num_terminal_constraints_hard") = 0,
           py::arg("num_terminal_constraints_soft") = 0);
 
+  opt.def_readwrite("state_cost", &ampc::Options::state_cost);
   opt.def_readwrite("input_cost", &ampc::Options::input_cost);
   opt.def_readwrite("use_input_rate_cost", &ampc::Options::use_input_rate_cost);
   opt.def_readwrite("input_bounds", &ampc::Options::input_bounds);
@@ -297,8 +318,13 @@ Args:
         prev = true;
       }
     };
+    if (opts.state_cost != ampc::StateCostMode::States) {
+      oss << "state_cost=StateCostMode." << opts.state_cost;
+      prev = true;
+    }
     if (opts.input_cost != ampc::InputCostMode::Off) {
-      oss << "input_cost=InputCostMode." << opts.input_cost;
+      oss << (prev ? ", " : "") << "input_cost=InputCostMode."
+          << opts.input_cost;
       prev = true;
     }
     addField(opts.use_input_rate_cost, "use_input_rate_cost");

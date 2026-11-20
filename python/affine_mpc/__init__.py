@@ -13,6 +13,7 @@ except ModuleNotFoundError:
 
 from ._bindings import (
     Options,
+    StateCostMode,
     InputCostMode,
     StateBoundMode,
     InputBoundMode,
@@ -36,6 +37,7 @@ from .log import MPCLog, load_log
 
 __all__ = [
     "Options",
+    "StateCostMode",
     "InputCostMode",
     "StateBoundMode",
     "InputBoundMode",

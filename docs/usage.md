@@ -286,6 +286,8 @@ To limit only some states, list them in the options, e.g. `bounded_states=[3, 4]
 For linear constraints on combinations of states and inputs, set the numbers of hard and soft constraints in the options, e.g. `num_general_constraints_hard=2` in Python or `opts.num_general_constraints_hard = 2;` in C++, and pass $H_x$ ($2 \times n$) and $H_u$ ($2 \times m$) to `setGeneralConstraintsHard()` (see [General Linear Constraints](concepts/problem-formulation.md#general-linear-constraints)).
 Soft constraints, e.g. `num_general_constraints_soft=1`, have their own matrices and bounds ($1 \times n$ and $1 \times m$ here), set with `setGeneralConstraintsSoft()`, and each one gets a slack priced by `setGeneralConstraintPenalties()`; the terminal constraints work the same way with `setTerminalConstraintsHard()`, `setTerminalConstraintsSoft()`, and `setTerminalConstraintPenalties()`.
 
+To drop the state cost on $\bm{x}_1, \dots, \bm{x}_{T-1}$ and keep only the terminal cost, use `state_cost=StateCostMode.Off` (`StateCostMode::Off` in C++; see [State Cost](concepts/problem-formulation.md#state-cost)).
+
 #### Set weights
 
 Without input cost:

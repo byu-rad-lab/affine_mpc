@@ -97,6 +97,16 @@ The previous input is stored after every solve that returns `Success` or `Solved
 - You want smooth inputs, e.g. to limit actuator wear or excite fewer high-frequency modes, without the hard limit of a slew rate constraint
 - You compare parameterizations: like $R$ with `InputCostMode::Trajectory`, $R_\Delta$ acts on the sampled inputs, so it penalizes the same input change equally for every basis, including a [custom basis](input-parameterization.md#custom-bases)
 
+### State Cost
+
+The stage term of $J_x$, $\sum_{k=1}^{T-1} \lVert \bm{x}_{\mathrm{ref},k} - \bm{x}_k \rVert^2_Q$, is chosen with `Options::state_cost` (`StateCostMode`): `States` (the default) or `Off`.
+With `Off`, the problem has no cost on $\bm{x}_1, \dots, \bm{x}_{T-1}$, and `setStateWeights()` throws; the terminal cost stays, set with `setStateWeightsTerminal()`, and its weight $Q_{\mathrm{f}}$ defaults to zero instead of $Q$.
+`Off` skips the term's work rather than computing it with zero weights.
+
+**When you may want to use it:**
+
+- Your objective is an input cost or a terminal cost (e.g. reach a target set by $Q_{\mathrm{f}}$ with little input), with constraints
+
 ### Input Trajectory Saturation Constraint
 
 $$

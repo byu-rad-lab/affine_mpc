@@ -64,9 +64,12 @@ private:
     for (const ampc::detail::QPEntries* entries : sets)
       for (Index i{0}; i < entries->size(); ++i)
         declared(entries->row(i), entries->col(i)) = true;
+    // P is symmetric and stored by its upper triangle, so an entry declares
+    // its mirror too
+    const bool symmetric{std::string{name} == "P"};
     for (Index j{0}; j < M.cols(); ++j)
       for (Index i{0}; i < M.rows(); ++i)
-        if (M(i, j) != 0.0 && !declared(i, j))
+        if (M(i, j) != 0.0 && !declared(i, j) && !(symmetric && declared(j, i)))
           found.push_back(std::string{name} + "(" + std::to_string(i) + ", "
                           + std::to_string(j) + ")");
   }

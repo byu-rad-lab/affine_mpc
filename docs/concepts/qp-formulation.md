@@ -925,6 +925,11 @@ $\Phi^\T \Phi$ depends only on the basis, so it is computed once and declared in
 For a B-spline of degree $p$ it is banded with bandwidth $2p + 1$ (diagonal for degree 0, where its entries are the block lengths of move-blocking), and it is dense for a custom basis.
 A reference change only updates $\bm{q}$, accumulated sample by sample from the band of $\Phi$, so it needs no matrix update or refactorization.
 
+### Without the State Cost
+
+With `StateCostMode::Off`, $\bar{Q}$ is zero except its last block, $Q_{\mathrm{f}}$.
+The sparse formulation writes the same diagonal with zeros, and the condensed formulation computes $S^\T \bar{Q} S$ and $S^\T \bar{Q} (\bm{v} - \bm{x}_{\mathrm{ref}})$ only over the rows of $S$ for $\bm{x}_T$, instead of multiplying zeros.
+
 ### General and Terminal Constraints
 
 The general constraints pair $\bm{x}_k$ with $\bm{u}_k$, while the stacked state $\bm{x}$ starts at $\bm{x}_1$, so the $k = 0$ rows only hold the input part, with the measured state moved into the bounds:
