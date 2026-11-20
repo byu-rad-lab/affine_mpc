@@ -194,6 +194,7 @@ if(AFFINE_MPC_BUILD_TESTS)
     test/affine_mpc/general_constraints_tests.cpp
     test/affine_mpc/qp_pattern_tests.cpp
     test/affine_mpc/model_sparsity_tests.cpp
+    test/affine_mpc/time_varying_model_tests.cpp
     test/affine_mpc/utils_tests.cpp
     test/affine_mpc/public_headers_tests.cpp
   )
@@ -263,7 +264,7 @@ if(AFFINE_MPC_BUILD_TESTS)
       ${PROJECT_NAME}::${PROJECT_NAME}
     )
     # tests of internal headers (src/)
-    if(TEST_NAME MATCHES "^(npz_writer|mpc|condensed_mpc|general_constraints|qp_pattern|model_sparsity|osqp_solver)_tests$")
+    if(TEST_NAME MATCHES "^(npz_writer|mpc|condensed_mpc|general_constraints|qp_pattern|model_sparsity|osqp_solver|time_varying_model)_tests$")
       target_include_directories(${TEST_NAME}
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
       )

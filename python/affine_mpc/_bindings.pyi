@@ -19,6 +19,7 @@ __all__: list[str] = [
     "MPC",
     "MPCLogger",
     "ModelSparsity",
+    "ModelVariation",
     "OSQPSettings",
     "Options",
     "OutputCostMode",
@@ -113,6 +114,21 @@ class SlewBoundMode(enum.Enum):
     Off: typing.ClassVar[SlewBoundMode]
     Trajectory: typing.ClassVar[SlewBoundMode]
 
+class ModelVariation(enum.Enum):
+    """
+    Whether the affine model x_{k+1} = A_k x_k + B_k u_k + w_k may change along the
+    horizon (k = 0, ..., T-1), chosen with Options.model.
+
+    The varying modes allocate one offset (TimeVaryingOffset) or one model
+    (TimeVarying) per horizon step at construction; the time-invariant default
+    stores a single model. The model setters without a step index set the same
+    model at every step in every mode.
+    """
+
+    TimeInvariant: typing.ClassVar[ModelVariation]
+    TimeVarying: typing.ClassVar[ModelVariation]
+    TimeVaryingOffset: typing.ClassVar[ModelVariation]
+
 class Options:
     """
     The optional costs and constraints of the MPC problem, chosen at construction.
@@ -172,10 +188,16 @@ class Options:
             with one slack, set with setTerminalConstraintsSoft(). Zero (the
             default) disables them.
 
+    Model:
+        model: One model at every step (ModelVariation.TimeInvariant, the
+            default), one offset per step (TimeVaryingOffset), or one model per
+            step (TimeVarying).
+
     """
 
     input_bounds: InputBoundMode
     input_cost: InputCostMode
+    model: ModelVariation
     output_cost: OutputCostMode
     slew_bounds: SlewBoundMode
     slew_initial_input: bool
@@ -202,6 +224,7 @@ class Options:
         num_general_constraints_soft: int = 0,
         num_terminal_constraints_hard: int = 0,
         num_terminal_constraints_soft: int = 0,
+        model: ModelVariation = ModelVariation.TimeInvariant,
     ) -> None:
         """
         Construct an Options struct defining optional MPC configuration features. All
@@ -251,6 +274,9 @@ class Options:
             num_terminal_constraints_soft: Number of soft terminal constraints, each
                 with one slack, set with setTerminalConstraintsSoft(). Zero (the
                 default) disables them.
+            model: One model at every step (ModelVariation.TimeInvariant, the
+                default), one offset per step (TimeVaryingOffset), or one model per
+                step (TimeVarying).
         """
 
     def __repr__(self) -> str: ...
@@ -1306,6 +1332,42 @@ class MPC:
             RuntimeError: If the setup required by initializeSolver() is missing.
         """
 
+    def emptyModel(
+        self,
+    ) -> tuple[
+        numpy.typing.NDArray[numpy.float64],
+        numpy.typing.NDArray[numpy.float64],
+        numpy.typing.NDArray[numpy.float64],
+    ]:
+        """
+        Allocate zero-filled model arrays (unlike numpy.empty) shaped for this MPC's
+        Options.model, in the memory layouts the model setters use without a copy.
+        Allocate them once and write each new model into them in place (e.g. the
+        entries of A, or A[k] = A_k for step k of a trajectory), not by rebinding
+        A = A_new, which replaces the array; entries you never write stay zero, e.g.
+        the structural zeros of a Jacobian. Any other array still works, but matrices
+        are then copied on every call. Copying a new single model into these arrays
+        costs about as much as that copy, so pass new single-model arrays directly; a
+        trajectory gains either way, since filling its steps here replaces the copy of
+        the whole trajectory the setter would otherwise make.
+
+        The shapes follow the model the MPC stores:
+
+        - ModelVariation.TimeInvariant: A (n, n), B (n, m), w (n,), for
+          setModelDiscrete(A, B, w) or setModelContinuous2Discrete(A, B, w, dt).
+        - ModelVariation.TimeVaryingOffset: A (n, n), B (n, m), w (T, n), for
+          setModelDiscrete(A, B, w[0]) and setModelOffsetTrajectoryDiscrete(w).
+        - ModelVariation.TimeVarying: A (T, n, n), B (T, n, m), w (T, n), for
+          setModelTrajectoryDiscrete(A, B, w) or the per-step
+          setModelDiscrete(k, A[k], B[k], w[k]) (and their continuous versions).
+
+        Each matrix (A, B, or a step A[k], B[k]) is Fortran-ordered; the (T, n, n)
+        arrays keep each step contiguous, as the MPC stores them.
+
+        Returns:
+            (A, B, w): The zero-filled arrays.
+        """
+
     def getBoundedStates(self) -> list[int]:
         """
         Get the indices of the bounded states (Options.bounded_states, or every state
@@ -1599,6 +1661,26 @@ class MPC:
 
         Raises:
             RuntimeError: If `use_linear_cost` is False.
+        """
+
+    def getModelDiscrete(self, k: int) -> tuple[
+        typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, n]"],
+        typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, n]"],
+        typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"],
+    ]:
+        """
+        Get the discrete model of horizon step k, x_{k+1} = A_k x_k + B_k u_k + w_k, as
+        last set (the shared model with a time-invariant model or offset; zero before
+        any model setter).
+
+        Args:
+            k: Horizon step (0 <= k < horizon_steps).
+
+        Returns:
+            (Ad, Bd, wd): A_k, B_k, and w_k.
+
+        Raises:
+            ValueError: If k is out of range.
         """
 
     def getModelSparsity(self) -> ModelSparsity:
@@ -2115,7 +2197,7 @@ class MPC:
         Calling it is never required: solve() applies anything still pending. It saves
         little when only the model offset, references, limits, or the previous input
         changed (they only update QP vectors), and has nothing to do when nothing
-        changed (e.g. an LTI problem with fixed weights).
+        changed (e.g. a time-invariant model with fixed weights).
 
         Its duration is added to the `prepare_time` that the next solve() reports in
         getSolveInfo(). The GIL is released during the call.
@@ -2169,6 +2251,33 @@ class MPC:
 
         Returns:
             x_next : Resulting next state vector.
+        """
+
+    @typing.overload
+    def propagateModel(
+        self,
+        k: int,
+        x: typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"],
+        u: typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"],
+    ) -> typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"]:
+        """
+        Propagate the model of horizon step k for one step,
+        x_next = A_k x + B_k u + w_k (the shared model with a time-invariant model or
+        offset).
+
+        Model must be set prior to calling this method.
+
+        Args:
+            k: Horizon step (0 <= k < horizon_steps).
+            x: State at step k.
+            u: Input at step k.
+
+        Returns:
+            x_next : State at step k + 1.
+
+        Raises:
+            ValueError: If k is out of range or a size is wrong.
+            RuntimeError: If the model has not been set.
         """
 
     def resetWarmStart(self) -> None:
@@ -2436,6 +2545,7 @@ class MPC:
             failures.
         """
 
+    @typing.overload
     def setModelContinuous2Discrete(
         self,
         Ac: typing.Annotated[
@@ -2459,7 +2569,8 @@ class MPC:
         The discretization runs inside this setter, so its cost is not part of solve()
         or prepare() (time it as part of your control loop). The QP matrices are rebuilt
         in the next prepare() or solve(). When only the offset changes,
-        setModelOffsetContinuous2Discrete() is much cheaper.
+        setModelOffsetContinuous2Discrete() is much cheaper. With a time-varying model
+        or offset (Options.model), this sets the same model at every horizon step.
 
         The matrix exponential is computed with scaling and squaring: the step is halved
         `s` times until `||A*h||_1 <= 0.5` (with `h = dt / 2^s`), a Taylor series is
@@ -2484,6 +2595,38 @@ class MPC:
             failures.
         """
 
+    @typing.overload
+    def setModelContinuous2Discrete(
+        self,
+        k: int,
+        Ac: typing.Annotated[
+            numpy.typing.NDArray[numpy.float64], "[m, n]", "flags.f_contiguous"
+        ],
+        Bc: typing.Annotated[
+            numpy.typing.NDArray[numpy.float64], "[m, n]", "flags.f_contiguous"
+        ],
+        wc: typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"],
+        dt: float,
+        tol: float = 1e-10,
+    ) -> None:
+        """
+        Set the model of horizon step k from a continuous-time model, discretized as in
+        setModelContinuous2Discrete(Ac, Bc, wc, dt) (ModelVariation.TimeVarying).
+
+        Args:
+            k: Horizon step (0 <= k < horizon_steps).
+            Ac: Continuous-time state matrix (state_dim x state_dim).
+            Bc: Continuous-time input matrix (state_dim x input_dim).
+            wc: Continuous-time model offset (state_dim).
+            dt (seconds): Discretization time step (positive).
+            tol: Truncation tolerance for the Taylor series (positive).
+
+        Raises:
+            ValueError: If k is out of range or an argument is invalid.
+            RuntimeError: Unless Options.model is ModelVariation.TimeVarying.
+        """
+
+    @typing.overload
     def setModelDiscrete(
         self,
         Ad: typing.Annotated[
@@ -2498,6 +2641,9 @@ class MPC:
         Set the internal discrete-time model directly from a discrete model. The model
         being `x_next = Ax + Bu + w`.
 
+        With a time-varying model or offset (Options.model), this sets the same model at
+        every horizon step.
+
         Args:
             Ad: Discrete-time state matrix A.
             Bd: Discrete-time input matrix B.
@@ -2508,6 +2654,37 @@ class MPC:
             failures.
         """
 
+    @typing.overload
+    def setModelDiscrete(
+        self,
+        k: int,
+        Ad: typing.Annotated[
+            numpy.typing.NDArray[numpy.float64], "[m, n]", "flags.f_contiguous"
+        ],
+        Bd: typing.Annotated[
+            numpy.typing.NDArray[numpy.float64], "[m, n]", "flags.f_contiguous"
+        ],
+        wd: typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"],
+    ) -> None:
+        """
+        Set the discrete model of horizon step k, x_{k+1} = A_k x_k + B_k u_k + w_k
+        (ModelVariation.TimeVarying).
+
+        Changing the model of any step rebuilds the QP matrices (and refactors) in the
+        next prepare() or solve(), as for a time-invariant model.
+
+        Args:
+            k: Horizon step (0 <= k < horizon_steps).
+            Ad: Discrete-time state matrix A_k (state_dim x state_dim).
+            Bd: Discrete-time input matrix B_k (state_dim x input_dim).
+            wd: Discrete-time model offset w_k (state_dim).
+
+        Raises:
+            ValueError: If k is out of range or a size is wrong.
+            RuntimeError: Unless Options.model is ModelVariation.TimeVarying.
+        """
+
+    @typing.overload
     def setModelOffsetContinuous2Discrete(
         self, wc: typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"]
     ) -> None:
@@ -2522,12 +2699,39 @@ class MPC:
         Args:
             wc: Continuous-time model offset.
 
+        With ModelVariation.TimeVaryingOffset, this sets the same offset at every
+        horizon step.
+
         Raises:
             ValueError: If wc does not have size state_dim.
             RuntimeError: If the model was not last set with
-                setModelContinuous2Discrete().
+                setModelContinuous2Discrete(), or with ModelVariation.TimeVarying (each
+                step has its own discretization).
         """
 
+    @typing.overload
+    def setModelOffsetContinuous2Discrete(
+        self,
+        k: int,
+        wc: typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"],
+    ) -> None:
+        """
+        Set the model offset w_k of horizon step k from a continuous-time offset,
+        discretized with the state matrix and time step of the last
+        setModelContinuous2Discrete() call (ModelVariation.TimeVaryingOffset, whose A
+        and B are shared by every step).
+
+        Args:
+            k: Horizon step (0 <= k < horizon_steps).
+            wc: Continuous-time model offset (state_dim).
+
+        Raises:
+            ValueError: If k is out of range or wc has the wrong size.
+            RuntimeError: Unless Options.model is ModelVariation.TimeVaryingOffset, or
+                if the model was not last set with setModelContinuous2Discrete().
+        """
+
+    @typing.overload
     def setModelOffsetDiscrete(
         self, wd: typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"]
     ) -> None:
@@ -2538,7 +2742,9 @@ class MPC:
         Much cheaper than setModelDiscrete(): the offset only enters vectors of the QP,
         so the next solve() does not rebuild the QP matrices and the solver does not
         refactor. Use it when only the offset changes between solves, e.g. a disturbance
-        estimate for offset-free tracking or a measured exogenous input.
+        estimate for offset-free tracking or a measured exogenous input. With a
+        time-varying model or offset (Options.model), this sets the same offset at every
+        horizon step.
 
         Args:
             wd: Discrete-time model offset.
@@ -2546,6 +2752,116 @@ class MPC:
         Raises:
             ValueError: If wd does not have size state_dim.
             RuntimeError: If the model has not been set.
+        """
+
+    @typing.overload
+    def setModelOffsetDiscrete(
+        self,
+        k: int,
+        wd: typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"],
+    ) -> None:
+        """
+        Set the discrete model offset w_k of horizon step k, keeping the model matrices
+        (ModelVariation.TimeVaryingOffset or TimeVarying). Only updates QP vectors, as
+        setModelOffsetDiscrete(wd).
+
+        Args:
+            k: Horizon step (0 <= k < horizon_steps).
+            wd: Discrete-time model offset w_k (state_dim).
+
+        Raises:
+            ValueError: If k is out of range or wd has the wrong size.
+            RuntimeError: With ModelVariation.TimeInvariant, or if the model has not
+                been set.
+        """
+
+    def setModelOffsetTrajectoryContinuous2Discrete(
+        self, wc_traj: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]
+    ) -> None:
+        """
+        Set the model offset of every horizon step from continuous-time offsets,
+        discretized with the state matrix and time step of the last
+        setModelContinuous2Discrete() call (ModelVariation.TimeVaryingOffset).
+
+        Args:
+            wc_traj: Continuous-time offsets (T x state_dim), wc_traj[k] is step k's,
+                or flat (T * state_dim).
+
+        Raises:
+            ValueError: If the shape is wrong.
+            RuntimeError: Unless Options.model is ModelVariation.TimeVaryingOffset, or
+                if the model was not last set with setModelContinuous2Discrete().
+        """
+
+    def setModelOffsetTrajectoryDiscrete(
+        self, wd_traj: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]
+    ) -> None:
+        """
+        Set the discrete model offset of every horizon step, keeping the model matrices
+        (ModelVariation.TimeVaryingOffset or TimeVarying). Only updates QP vectors, as
+        setModelOffsetDiscrete().
+
+        Args:
+            wd_traj: w_0, ..., w_{T-1} (T x state_dim), wd_traj[k] is w_k, or flat
+                (T * state_dim) as in C++.
+
+        Raises:
+            ValueError: If the shape is wrong.
+            RuntimeError: With ModelVariation.TimeInvariant, or if the model has not
+                been set.
+        """
+
+    def setModelTrajectoryContinuous2Discrete(
+        self,
+        Ac_traj: typing.Annotated[numpy.typing.ArrayLike, numpy.float64],
+        Bc_traj: typing.Annotated[numpy.typing.ArrayLike, numpy.float64],
+        wc_traj: typing.Annotated[numpy.typing.ArrayLike, numpy.float64],
+        dt: float,
+        tol: float = 1e-10,
+    ) -> None:
+        """
+        Set the model of every horizon step from continuous-time models, each
+        discretized as in setModelContinuous2Discrete() with the same time step
+        (ModelVariation.TimeVarying), with step k at index k: Ac_traj[k] is step k's
+        state matrix. Computes one matrix exponential per step.
+
+        Args:
+            Ac_traj: Continuous-time state matrices (T x state_dim x state_dim).
+            Bc_traj: Continuous-time input matrices (T x state_dim x input_dim).
+            wc_traj: Continuous-time offsets (T x state_dim), or flat
+                (T * state_dim).
+            dt (seconds): Discretization time step (positive).
+            tol: Truncation tolerance for the Taylor series (positive).
+
+        Raises:
+            ValueError: If a shape or argument is invalid (the steps before the
+                invalid one may already be set).
+            RuntimeError: Unless Options.model is ModelVariation.TimeVarying.
+        """
+
+    def setModelTrajectoryDiscrete(
+        self,
+        Ad_traj: typing.Annotated[numpy.typing.ArrayLike, numpy.float64],
+        Bd_traj: typing.Annotated[numpy.typing.ArrayLike, numpy.float64],
+        wd_traj: typing.Annotated[numpy.typing.ArrayLike, numpy.float64],
+    ) -> None:
+        """
+        Set the discrete model of every horizon step (ModelVariation.TimeVarying), with
+        step k at index k: Ad_traj[k] is A_k.
+
+        Allocate the arrays once (e.g. Ad_traj = np.empty((T, n, n))) and fill them in
+        place each update (Ad_traj[k] = ...); a list of arrays also works but is
+        converted on every call.
+
+        Args:
+            Ad_traj: A_0, ..., A_{T-1} (T x state_dim x state_dim).
+            Bd_traj: B_0, ..., B_{T-1} (T x state_dim x input_dim).
+            wd_traj: w_0, ..., w_{T-1} (T x state_dim), or flat (T * state_dim) as
+                in C++.
+
+        Raises:
+            ValueError: If a shape is wrong.
+            RuntimeError: Unless Options.model is ModelVariation.TimeVarying.
         """
 
     @typing.overload

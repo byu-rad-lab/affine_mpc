@@ -171,6 +171,31 @@ enum class SlewBoundMode
 };
 
 /**
+ * @enum ModelVariation
+ * @brief Whether the affine model x_{k+1} = A_k x_k + B_k u_k + w_k may change
+ *   along the horizon (k = 0, ..., T-1), chosen with Options::model.
+ *
+ * The varying modes allocate one offset (TimeVaryingOffset) or one model
+ * (TimeVarying) per horizon step at construction; the time-invariant default
+ * stores a single model. The model setters without a step index set the same
+ * model at every step in every mode.
+ */
+enum class ModelVariation
+{
+  /// One model A, B, w at every step (the default).
+  TimeInvariant,
+  /// Fixed A and B, and one offset w_k per step (set with
+  /// MPC::setModelOffsetDiscrete(int, ...) or
+  /// MPC::setModelOffsetTrajectoryDiscrete()). Offset changes only update QP
+  /// vectors, as with a time-invariant model.
+  TimeVaryingOffset,
+  /// One model A_k, B_k, w_k per step (set with MPC::setModelDiscrete(int,
+  /// ...) or MPC::setModelTrajectoryDiscrete()), e.g. affine approximations
+  /// along a predicted trajectory.
+  TimeVarying,
+};
+
+/**
  * @struct Options
  * @brief The optional costs and constraints of the MPC problem, chosen at
  *   construction.
@@ -232,6 +257,11 @@ enum class SlewBoundMode
  *     hard and soft terminal constraints hf_min <= Hf x_T <= hf_max, set with
  *     MPC::setTerminalConstraintsHard() and MPC::setTerminalConstraintsSoft().
  *     Zero (the default) disables each.
+ *
+ * Model:
+ * - model: One model at every step (TimeInvariant, the default), one offset
+ *     per step (TimeVaryingOffset), or one model per step (TimeVarying) (see
+ *     ModelVariation).
  */
 struct Options
 {
@@ -333,6 +363,13 @@ struct Options
   int num_terminal_constraints_soft = 0;
 
   /// @}
+  /// @name Model
+  /// @{
+
+  /// Whether the model may change along the horizon (see ModelVariation)
+  ModelVariation model{ModelVariation::TimeInvariant};
+
+  /// @}
 };
 
 /**
@@ -395,6 +432,9 @@ std::ostream& operator<<(std::ostream& os, InputBoundMode mode);
 
 /// @brief Stream the name of a slew bound mode (e.g. `ControlPoints`).
 std::ostream& operator<<(std::ostream& os, SlewBoundMode mode);
+
+/// @brief Stream the name of a model variation (e.g. `TimeVarying`).
+std::ostream& operator<<(std::ostream& os, ModelVariation variation);
 
 } // namespace affine_mpc
 

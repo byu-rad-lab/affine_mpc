@@ -198,6 +198,7 @@ def test_load_log_with_every_option(tmp_path):
         num_general_constraints_soft=2,
         num_terminal_constraints_hard=1,
         num_terminal_constraints_soft=1,
+        model=ampc.ModelVariation.TimeVarying,
     )
     mpc = ampc.MPC(
         2,
@@ -245,6 +246,17 @@ def test_load_log_with_an_output_cost(tmp_path):
     assert log.meta == {}
     assert log.options.output_cost == ampc.OutputCostMode.States
     assert log.options.num_outputs == 1
+
+
+@pytest.mark.parametrize("model", list(ampc.ModelVariation))
+def test_load_log_with_each_model_variation(tmp_path, model):
+    options = ampc.Options(model=model)
+    mpc = ampc.MPC(2, 1, ampc.Parameterization.bspline(10, 2, 4), options)
+    ampc.MPCLogger(mpc, tmp_path, 0.1).finalize()
+
+    log = ampc.load_log(tmp_path)
+    assert log.meta == {}
+    assert log.options.model == model
 
 
 @pytest.mark.parametrize("mode", list(ampc.SlewBoundMode))

@@ -356,6 +356,30 @@ TEST(MPCLoggerOptionsTest, givenInputBoundMode_RecordsMode)
   fs::remove_all(test_dir);
 }
 
+TEST(MPCLoggerOptionsTest, givenModelVariation_RecordsIt)
+{
+  const fs::path test_dir{uniqueTempDir("mpc_logger_model")};
+  const auto param{ampc::Parameterization::linearInterp(5, 2)};
+  for (const auto& [model, name] :
+       {std::pair{ampc::ModelVariation::TimeInvariant, "TimeInvariant"},
+        std::pair{ampc::ModelVariation::TimeVaryingOffset, "TimeVaryingOffset"},
+        std::pair{ampc::ModelVariation::TimeVarying, "TimeVarying"}}) {
+    SCOPED_TRACE(name);
+    fs::remove_all(test_dir);
+    ampc::MPC mpc{2, 1, param, ampc::Options{.model = model}};
+    {
+      ampc::MPCLogger logger{&mpc, test_dir, 0.1};
+      logger.finalize();
+    }
+    std::ifstream file{test_dir / "log_params.yaml"};
+    const std::string params{std::istreambuf_iterator<char>{file}, {}};
+    EXPECT_NE(params.find(std::string{"opt_model: "} + name + "\n"),
+              std::string::npos)
+        << params;
+  }
+  fs::remove_all(test_dir);
+}
+
 TEST(MPCLoggerOptionsTest, givenInputCostMode_RecordsMode)
 {
   const fs::path test_dir{uniqueTempDir("mpc_logger_input_cost")};

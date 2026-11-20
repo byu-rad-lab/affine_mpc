@@ -165,6 +165,30 @@ The change from the previous input, u_0 - u_prev, has its own limit
              "largest. The only mode for a custom basis.")
       .finalize();
 
+  py::native_enum<ampc::ModelVariation>(m, "ModelVariation", "enum.Enum",
+                                        R"doc(
+Whether the affine model x_{k+1} = A_k x_k + B_k u_k + w_k may change along the
+horizon (k = 0, ..., T-1), chosen with Options.model.
+
+The varying modes allocate one offset (TimeVaryingOffset) or one model
+(TimeVarying) per horizon step at construction; the time-invariant default
+stores a single model. The model setters without a step index set the same
+model at every step in every mode.
+)doc")
+      .value("TimeInvariant", ampc::ModelVariation::TimeInvariant,
+             "One model A, B, w at every step (the default).")
+      .value("TimeVaryingOffset", ampc::ModelVariation::TimeVaryingOffset,
+             "Fixed A and B, and one offset w_k per step (set with "
+             "MPC.setModelOffsetDiscrete(k, wd) or "
+             "MPC.setModelOffsetTrajectoryDiscrete()). Offset changes only "
+             "update QP vectors, as with a time-invariant model.")
+      .value("TimeVarying", ampc::ModelVariation::TimeVarying,
+             "One model A_k, B_k, w_k per step (set with "
+             "MPC.setModelDiscrete(k, Ad, Bd, wd) or "
+             "MPC.setModelTrajectoryDiscrete()), e.g. affine approximations "
+             "along a predicted trajectory.")
+      .finalize();
+
   py::class_<ampc::Options> opt(m, "Options", R"doc(
 The optional costs and constraints of the MPC problem, chosen at construction.
 
@@ -222,6 +246,11 @@ General constraints:
     num_terminal_constraints_soft: Number of soft terminal constraints, each
         with one slack, set with setTerminalConstraintsSoft(). Zero (the
         default) disables them.
+
+Model:
+    model: One model at every step (ModelVariation.TimeInvariant, the
+        default), one offset per step (TimeVaryingOffset), or one model per
+        step (TimeVarying).
                           )doc");
 
   opt.def(
@@ -238,7 +267,8 @@ General constraints:
                   const int num_general_constraints_hard,
                   const int num_general_constraints_soft,
                   const int num_terminal_constraints_hard,
-                  const int num_terminal_constraints_soft) {
+                  const int num_terminal_constraints_soft,
+                  const ampc::ModelVariation model) {
         ampc::Options opts;
         opts.state_cost = state_cost;
         opts.input_cost = input_cost;
@@ -256,6 +286,7 @@ General constraints:
         opts.num_general_constraints_soft = num_general_constraints_soft;
         opts.num_terminal_constraints_hard = num_terminal_constraints_hard;
         opts.num_terminal_constraints_soft = num_terminal_constraints_soft;
+        opts.model = model;
         return opts;
       }),
       R"doc(
@@ -306,6 +337,9 @@ Args:
     num_terminal_constraints_soft: Number of soft terminal constraints, each
         with one slack, set with setTerminalConstraintsSoft(). Zero (the
         default) disables them.
+    model: One model at every step (ModelVariation.TimeInvariant, the
+        default), one offset per step (TimeVaryingOffset), or one model per
+        step (TimeVarying).
       )doc",
       py::kw_only(), py::arg("state_cost") = ampc::StateCostMode::States,
       py::arg("input_cost") = ampc::InputCostMode::Off,
@@ -322,7 +356,8 @@ Args:
       py::arg("num_general_constraints_hard") = 0,
       py::arg("num_general_constraints_soft") = 0,
       py::arg("num_terminal_constraints_hard") = 0,
-      py::arg("num_terminal_constraints_soft") = 0);
+      py::arg("num_terminal_constraints_soft") = 0,
+      py::arg("model") = ampc::ModelVariation::TimeInvariant);
 
   opt.def_readwrite("state_cost", &ampc::Options::state_cost);
   opt.def_readwrite("input_cost", &ampc::Options::input_cost);
@@ -346,6 +381,7 @@ Args:
                     &ampc::Options::num_terminal_constraints_hard);
   opt.def_readwrite("num_terminal_constraints_soft",
                     &ampc::Options::num_terminal_constraints_soft);
+  opt.def_readwrite("model", &ampc::Options::model);
 
   opt.def("__str__", [](const affine_mpc::Options& opts) {
     std::ostringstream oss;
@@ -425,6 +461,10 @@ Args:
              "num_terminal_constraints_hard");
     addCount(opts.num_terminal_constraints_soft,
              "num_terminal_constraints_soft");
+    if (opts.model != ampc::ModelVariation::TimeInvariant) {
+      oss << (prev ? ", " : "") << "model=ModelVariation." << opts.model;
+      prev = true;
+    }
     oss << ")";
     return oss.str();
   });

@@ -83,6 +83,8 @@ pybind11_stubgen.main(
         "OutputCostMode$:affine_mpc._bindings",
         "--enum-class-locations",
         "Formulation$:affine_mpc._bindings",
+        "--enum-class-locations",
+        "ModelVariation$:affine_mpc._bindings",
     ]
 )
 

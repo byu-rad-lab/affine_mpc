@@ -1,3 +1,4 @@
+#include "affine_mpc/discretizer.hpp"
 #include "affine_mpc/mpc.hpp"
 #include "affine_mpc/options.hpp"
 #include "affine_mpc/parameterization.hpp"
@@ -437,6 +438,186 @@ TEST(AllocationTester, givenLargeCondensedMPCAfterPrepare_SolveDoesNotAllocate)
   EXPECT_EQ(countAllocations([&] { status = mpc.solve(x0); }), 0u);
   EXPECT_EQ(status, ampc::SolveStatus::Success);
 }
+
+// A time-varying model or offset: no setter allocates after construction,
+// and neither do prepare() and solve() after initializeSolver()
+template <ampc::Formulation F>
+void checkTimeVaryingModelDoesNotAllocate(const ampc::ModelVariation model,
+                                          const ampc::Options& base_opts,
+                                          bool use_daqp = false)
+{
+#ifndef AMPC_COUNT_ALLOCATIONS
+  GTEST_SKIP() << "allocation counting needs glibc and no sanitizer";
+#endif
+  const int n{2}, m{1}, T{10};
+  ampc::Options opts{base_opts};
+  opts.model = model;
+  const auto param{ampc::Parameterization::bspline(T, 2, 5)};
+  ampc::MPC mpc{n, m, param, opts, F};
+  const bool varying{model == ampc::ModelVariation::TimeVarying};
+
+  // the per-step models: a mass-spring-damper whose stiffness changes
+  MatrixXd Ac_traj{n, n * T}, Bc_traj{n, m * T}, wc_traj{n, T};
+  for (int k{0}; k < T; ++k) {
+    Ac_traj.middleCols(k * n, n) << 0.0, 1.0, -0.6 - 0.02 * k, -0.1;
+    Bc_traj.middleCols(k * m, m) << 0.0, 0.2;
+    wc_traj.col(k) << 0.0, 0.01 * k;
+  }
+  MatrixXd Ad_traj{n, n * T}, Bd_traj{n, m * T}, wd_traj{n, T};
+  ampc::Discretizer discretizer{n, m};
+  for (int k{0}; k < T; ++k)
+    discretizer.discretize(Ac_traj.middleCols(k * n, n),
+                           Bc_traj.middleCols(k * m, m), wc_traj.col(k), 0.1,
+                           Ad_traj.middleCols(k * n, n),
+                           Bd_traj.middleCols(k * m, m), wd_traj.col(k));
+  const MatrixXd A0{Ad_traj.leftCols(n)}, B0{Bd_traj.leftCols(m)};
+  const MatrixXd Ac0{Ac_traj.leftCols(n)}, Bc0{Bc_traj.leftCols(m)};
+  const VectorXd w0{wd_traj.col(0)}, wc0{wc_traj.col(0)};
+  // arguments that are expressions would be copied (allocated) to bind
+  const VectorXd w0_twice{2.0 * w0}, wc0_twice{2.0 * wc0};
+
+  mpc.setModelContinuous2Discrete(Ac0, Bc0, wc0, 0.1);
+  mpc.setInputLimits(VectorXd::Constant(m, -3.0), VectorXd::Constant(m, 3.0));
+  mpc.setStateWeights(Vector2d{1.0, 0.1});
+  mpc.setReferenceState(Vector2d{1.0, 0.0});
+  if (opts.input_cost != ampc::InputCostMode::Off)
+    mpc.setInputWeights(VectorXd::Constant(m, 1e-3));
+  if (opts.state_bounds != ampc::StateBoundMode::Off)
+    mpc.setStateLimits(VectorXd::Constant(n, -10), VectorXd::Constant(n, 10));
+  if (opts.state_bounds == ampc::StateBoundMode::Soft)
+    mpc.setStateBoundPenalties(VectorXd::Constant(n, 10.0),
+                               VectorXd::Constant(n, 100.0));
+  if (opts.num_general_constraints_hard > 0)
+    mpc.setGeneralConstraintsHard(
+        RowVector2d{1.0, 0.1}, VectorXd::Constant(1, 0.5),
+        VectorXd::Constant(1, -5.0), VectorXd::Constant(1, 5.0));
+  if (opts.num_general_constraints_soft > 0) {
+    mpc.setGeneralConstraintsSoft(
+        RowVector2d{0.5, 1.0}, VectorXd::Constant(1, 0.2),
+        VectorXd::Constant(1, -1.0), VectorXd::Constant(1, 1.0));
+    mpc.setGeneralConstraintPenalties(VectorXd::Constant(1, 10.0),
+                                      VectorXd::Constant(1, 100.0));
+  }
+  if (opts.num_terminal_constraints_soft > 0) {
+    mpc.setTerminalConstraintsSoft(RowVector2d{1.0, 0.0},
+                                   VectorXd::Constant(1, 0.5),
+                                   VectorXd::Constant(1, 1.5));
+    mpc.setTerminalConstraintPenalties(VectorXd::Constant(1, 10.0),
+                                       VectorXd::Constant(1, 100.0));
+    // a dense terminal weight, whose condensed product follows the model
+    mpc.setStateWeightsTerminal(Matrix2d{{2.0, 0.5}, {0.5, 1.0}});
+  }
+  if (use_daqp) {
+#ifdef AFFINE_MPC_WITH_DAQP
+    ASSERT_TRUE(mpc.initializeSolver(std::make_unique<ampc::DAQPSolver>()));
+#endif
+  } else {
+    ASSERT_TRUE(mpc.initializeSolver());
+  }
+
+  const Vector2d x0{0.5, -0.2};
+  MatrixXd A{n, n}, B{n, m};
+  VectorXd w{n};
+  ampc::SolveStatus status{};
+  const auto expectNoAllocations{[&](const char* what, auto&& setter) {
+    EXPECT_EQ(countAllocations(setter), 0u) << what << " (setter)";
+    EXPECT_EQ(countAllocations([&] { (void)mpc.prepare(); }), 0u)
+        << what << " (prepare)";
+    EXPECT_EQ(countAllocations([&] { status = mpc.solve(x0); }), 0u)
+        << what << " (solve)";
+    EXPECT_EQ(status, ampc::SolveStatus::Success) << what;
+  }};
+
+  expectNoAllocations("first solve", [] {});
+  expectNoAllocations("shared model",
+                      [&] { mpc.setModelDiscrete(A0, B0, w0); });
+  expectNoAllocations("shared continuous model", [&] {
+    mpc.setModelContinuous2Discrete(Ac0, Bc0, wc0, 0.1);
+  });
+  expectNoAllocations("shared offset", [&] { mpc.setModelOffsetDiscrete(w0); });
+  expectNoAllocations("offset of one step",
+                      [&] { mpc.setModelOffsetDiscrete(3, w0_twice); });
+  expectNoAllocations("offset trajectory",
+                      [&] { mpc.setModelOffsetTrajectoryDiscrete(wd_traj); });
+  if (varying) {
+    expectNoAllocations("model of one step", [&] {
+      mpc.setModelDiscrete(4, Ad_traj.middleCols(4 * n, n),
+                           Bd_traj.middleCols(4 * m, m), wd_traj.col(4));
+    });
+    expectNoAllocations("continuous model of one step", [&] {
+      mpc.setModelContinuous2Discrete(5, Ac_traj.middleCols(5 * n, n),
+                                      Bc_traj.middleCols(5 * m, m),
+                                      wc_traj.col(5), 0.1);
+    });
+    expectNoAllocations("model trajectory", [&] {
+      mpc.setModelTrajectoryDiscrete(Ad_traj, Bd_traj, wd_traj);
+    });
+    expectNoAllocations("continuous model trajectory", [&] {
+      mpc.setModelTrajectoryContinuous2Discrete(Ac_traj, Bc_traj, wc_traj, 0.1);
+    });
+  } else {
+    mpc.setModelContinuous2Discrete(Ac0, Bc0, wc0, 0.1);
+    expectNoAllocations("shared continuous offset",
+                        [&] { mpc.setModelOffsetContinuous2Discrete(wc0); });
+    expectNoAllocations("continuous offset of one step", [&] {
+      mpc.setModelOffsetContinuous2Discrete(2, wc0_twice);
+    });
+    expectNoAllocations("continuous offset trajectory", [&] {
+      mpc.setModelOffsetTrajectoryContinuous2Discrete(wc_traj);
+    });
+  }
+  EXPECT_EQ(countAllocations([&] { mpc.getModelDiscrete(6, A, B, w); }), 0u)
+      << "getModelDiscrete";
+}
+
+const ampc::Options varying_model_options[]{
+    {},
+    {.input_cost = ampc::InputCostMode::ControlPoints,
+     .state_bounds = ampc::StateBoundMode::Hard,
+     .num_general_constraints_hard = 1},
+    {.input_cost = ampc::InputCostMode::ControlPoints,
+     .state_bounds = ampc::StateBoundMode::Soft,
+     .num_general_constraints_hard = 1,
+     .num_general_constraints_soft = 1,
+     .num_terminal_constraints_soft = 1}};
+
+TEST(AllocationTester, givenTimeVaryingModel_CondensedDoesNotAllocate)
+{
+  for (const ampc::ModelVariation model :
+       {ampc::ModelVariation::TimeVaryingOffset,
+        ampc::ModelVariation::TimeVarying})
+    for (const ampc::Options& opts : varying_model_options) {
+      SCOPED_TRACE(::testing::Message() << model << " " << opts);
+      checkTimeVaryingModelDoesNotAllocate<ampc::Formulation::Condensed>(model,
+                                                                         opts);
+    }
+}
+
+TEST(AllocationTester, givenTimeVaryingModel_SparseDoesNotAllocate)
+{
+  for (const ampc::ModelVariation model :
+       {ampc::ModelVariation::TimeVaryingOffset,
+        ampc::ModelVariation::TimeVarying})
+    for (const ampc::Options& opts : varying_model_options) {
+      SCOPED_TRACE(::testing::Message() << model << " " << opts);
+      checkTimeVaryingModelDoesNotAllocate<ampc::Formulation::Sparse>(model,
+                                                                      opts);
+    }
+}
+
+#ifdef AFFINE_MPC_WITH_DAQP
+TEST(AllocationTester, givenTimeVaryingModelWithDAQP_DoesNotAllocate)
+{
+  for (const ampc::ModelVariation model :
+       {ampc::ModelVariation::TimeVaryingOffset,
+        ampc::ModelVariation::TimeVarying})
+    for (const ampc::Options& opts : varying_model_options) {
+      SCOPED_TRACE(::testing::Message() << model << " " << opts);
+      checkTimeVaryingModelDoesNotAllocate<ampc::Formulation::Condensed>(
+          model, opts, true);
+    }
+}
+#endif
 
 INSTANTIATE_TEST_SUITE_P(
     Cases,

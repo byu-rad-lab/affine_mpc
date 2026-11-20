@@ -26,7 +26,8 @@ struct ConstraintBlock
  * The entries of the model matrices Ad, Bd and of the output matrices C, D
  * (the output cost) that the sparse formulation tracks, as column-major
  * indices into each matrix, or every entry (`full`). Values outside the
- * tracked entries must be zero.
+ * tracked entries must be zero. A time-varying model has one entry set per
+ * matrix, applied to every step (the indices are into one step's matrix).
  */
 struct ModelEntries
 {
@@ -36,7 +37,8 @@ struct ModelEntries
   /// Every entry of every matrix.
   static ModelEntries all() { return {}; }
   /// The nonzero entries of d.Ad, d.Bd, d.C, and d.D (full when a matrix has
-  /// no zero).
+  /// no zero); for a time-varying model, the union of every step's nonzero
+  /// entries.
   static ModelEntries nonzerosOf(const MPCData& d);
   /// Whether every matrix is full.
   bool allFull() const noexcept
@@ -388,7 +390,7 @@ private:
  * x = S c + v (stacked over the horizon), where S depends on the model
  * matrices and v on the model, its offset, and x0.
  */
-class CondensedFormulation final : public FormulationImpl
+class CondensedFormulation : public FormulationImpl
 {
 public:
   CondensedFormulation(int state_dim,
@@ -471,7 +473,7 @@ public:
   };
   StateCostProduct stateCostProduct() const noexcept { return product_; }
 
-private:
+protected:
   // the formulation's own block of P (q): all of it without extra variables
   auto ownP() { return qp_.P.topLeftCorner(nc_, nc_); }
   auto ownQ() { return qp_.q.head(nc_); }
@@ -514,13 +516,31 @@ private:
 };
 
 /**
+ * Condensed with a model (ModelVariation::TimeVarying) or an offset
+ * (TimeVaryingOffset) per step: S_k = A_k S_{k-1} + B_k W_k and
+ * v_k = A_k v_{k-1} + w_k. A class of its own, so the time-invariant
+ * formulation's update passes stay as they are.
+ */
+class TimeVaryingCondensedFormulation final : public CondensedFormulation
+{
+public:
+  using CondensedFormulation::CondensedFormulation;
+  Update update(DataChangeSet changes, const MPCData& d) override;
+  void updateX0(const MPCData& d) override;
+
+private:
+  void updateSVarying(const MPCData& d);
+  void updateVVarying(const MPCData& d);
+};
+
+/**
  * Sparse: z = (c, x), and the model is kept as equality rows
  * x_{k+1} = Ad x_k + Bd u_k + wd, the formulation's own rows.
  *
  * The dynamics rows declare the tracked entries of Ad and Bd (ModelEntries)
  * at every step: full blocks, or only the listed entries.
  */
-class SparseFormulation final : public FormulationImpl
+class SparseFormulation : public FormulationImpl
 {
 public:
   SparseFormulation(int state_dim,
@@ -588,7 +608,7 @@ public:
                       const Eigen::Ref<const Eigen::VectorXd>& lo,
                       const Eigen::Ref<const Eigen::VectorXd>& hi) override;
 
-private:
+protected:
   void beginOwnCostMatrix() override
   {
     P_ctrl_.stale = P_state_.stale = P_terminal_.stale = P_cross_.stale = true;
@@ -661,6 +681,25 @@ private:
   const ModelEntries model_entries_;
   // the entries of the state rows (one set per declareStateConstraints())
   std::vector<std::unique_ptr<QPEntries>> state_constraint_entries_;
+};
+
+/**
+ * Sparse with a model (ModelVariation::TimeVarying) or an offset
+ * (TimeVaryingOffset) per step: the dynamics rows of step k hold A_k, B_k,
+ * and w_k, with the same tracked entries at every step. A class of its own,
+ * so the time-invariant formulation's update passes stay as they are.
+ */
+class TimeVaryingSparseFormulation final : public SparseFormulation
+{
+public:
+  using SparseFormulation::SparseFormulation;
+  Update update(DataChangeSet changes, const MPCData& d) override;
+  void updateX0(const MPCData& d) override;
+  bool modelWithinTrackedEntries(const MPCData& d) const override;
+
+private:
+  void setVaryingDynamicsMatrixBlocks(const MPCData& d);
+  void setVaryingDynamicsOffsetBounds(const MPCData& d);
 };
 
 } // namespace affine_mpc::detail

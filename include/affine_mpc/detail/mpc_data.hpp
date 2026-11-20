@@ -198,9 +198,12 @@ struct MPCData
           int horizon_steps,
           int num_ctrl_pts,
           const Options& opts) :
-      Ad{Eigen::MatrixXd::Zero(state_dim, state_dim)},
-      Bd{Eigen::MatrixXd::Zero(state_dim, input_dim)},
-      wd{Eigen::VectorXd::Zero(state_dim)},
+      model{opts.model},
+      A_stride{model == ModelVariation::TimeVarying ? state_dim : 0},
+      B_stride{model == ModelVariation::TimeVarying ? input_dim : 0},
+      w_stride{model == ModelVariation::TimeInvariant ? 0 : state_dim},
+      B_cols{input_dim},
+      wd_size{state_dim},
       Q_diag{Eigen::VectorXd::Ones(state_dim)},
       // without the state cost, no default pull of x_T toward x_ref,T
       Qf{(opts.state_cost == StateCostMode::States ? 1.0 : 0.0)
@@ -210,6 +213,13 @@ struct MPCData
       u_max{Eigen::VectorXd::Constant(input_dim, inf)},
       x0{Eigen::VectorXd::Zero(state_dim)}
   {
+    int steps{
+        modelSteps(opts.model, ModelVariation::TimeVarying, horizon_steps)};
+    Ad.setZero(state_dim, state_dim * steps);
+    Bd.setZero(state_dim, input_dim * steps);
+    steps = modelSteps(opts.model, ModelVariation::TimeVaryingOffset,
+                       horizon_steps);
+    wd.setZero(state_dim * steps);
     if (opts.input_cost != InputCostMode::Off)
       R_diag.setOnes(input_dim);
     if (opts.use_linear_cost) {
@@ -257,9 +267,50 @@ struct MPCData
 
   static constexpr double inf{std::numeric_limits<double>::infinity()};
 
-  Eigen::MatrixXd Ad; ///< discrete state matrix
-  Eigen::MatrixXd Bd; ///< discrete input matrix
-  Eigen::VectorXd wd; ///< discrete model offset
+  /// The number of stored models (or offsets): T when the model variation is
+  /// at least `varying`, else one.
+  static int
+  modelSteps(ModelVariation model, ModelVariation varying, int horizon_steps)
+  {
+    return static_cast<int>(model) >= static_cast<int>(varying) ? horizon_steps
+                                                                : 1;
+  }
+
+  /// Discrete state matrix: A (n x n), or A_0, ..., A_{T-1} side by side
+  /// (n x nT) with ModelVariation::TimeVarying.
+  Eigen::MatrixXd Ad;
+  /// Discrete input matrix: B (n x m), or B_0, ..., B_{T-1} side by side
+  /// (n x mT) with ModelVariation::TimeVarying.
+  Eigen::MatrixXd Bd;
+  /// Discrete model offset: w (n), or w_0, ..., w_{T-1} stacked (nT, the
+  /// memory of an n x T matrix) with a time-varying model or offset.
+  Eigen::VectorXd wd;
+
+  /// Whether the model may change along the horizon (Options::model)
+  const ModelVariation model;
+  /// The offset between consecutive steps' models in Ad's and Bd's columns
+  /// and wd's entries: zero where every step shares one model or offset
+  const Eigen::Index A_stride, B_stride, w_stride;
+  /// The columns of B (input_dim) and the size of w (state_dim)
+  const Eigen::Index B_cols, wd_size;
+
+  /// Whether the model matrices differ per step (ModelVariation::TimeVarying).
+  bool varyingMatrices() const noexcept { return A_stride != 0; }
+  /// Whether the model offset differs per step (both varying modes).
+  bool varyingOffset() const noexcept { return w_stride != 0; }
+  /// The state matrix A_k of step k (A itself when it is shared).
+  auto A(Eigen::Index k) const
+  {
+    return Ad.middleCols(k * A_stride, Ad.rows());
+  }
+  /// The input matrix B_k of step k (B itself when it is shared).
+  auto B(Eigen::Index k) const { return Bd.middleCols(k * B_stride, B_cols); }
+  /// The offset w_k of step k (w itself when it is shared).
+  auto w(Eigen::Index k) const { return wd.segment(k * w_stride, wd_size); }
+  /// Writable views of step k's model (the shared one when it is shared).
+  auto A(Eigen::Index k) { return Ad.middleCols(k * A_stride, Ad.rows()); }
+  auto B(Eigen::Index k) { return Bd.middleCols(k * B_stride, B_cols); }
+  auto w(Eigen::Index k) { return wd.segment(k * w_stride, wd_size); }
 
   /// diagonal state weights, one per state, for every step but the last
   Eigen::VectorXd Q_diag;

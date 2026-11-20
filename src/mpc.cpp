@@ -803,8 +803,76 @@ void MPC::propagateModel(const Ref<const VectorXd>& x0,
   validateSize(x0.size(), state_dim_, "propagateModel", "x");
   validateSize(u.size(), input_dim_, "propagateModel", "u");
   validateSize(x_next.size(), state_dim_, "propagateModel", "x_next");
+  if (data_.varyingOffset()) {
+    // step 0's model
+    x_next = data_.A(0) * x0 + data_.B(0) * u + data_.w(0);
+    return;
+  }
   // do not use noalias here since x_next could be an alias of x0
   x_next = data_.Ad * x0 + data_.Bd * u + data_.wd;
+}
+
+void MPC::propagateModel(const int k,
+                         const Ref<const VectorXd>& x,
+                         const Ref<const VectorXd>& u,
+                         Ref<VectorXd> x_next) const
+{
+  validateStep(k, "propagateModel");
+  if (!model_set_)
+    throw std::logic_error(
+        "[MPC::propagateModel] Model must be set before propagation");
+  validateSize(x.size(), state_dim_, "propagateModel", "x");
+  validateSize(u.size(), input_dim_, "propagateModel", "u");
+  validateSize(x_next.size(), state_dim_, "propagateModel", "x_next");
+  // do not use noalias here since x_next could be an alias of x
+  x_next = data_.A(k) * x + data_.B(k) * u + data_.w(k);
+}
+
+void MPC::getModelDiscrete(const int k,
+                           Ref<MatrixXd> Ad,
+                           Ref<MatrixXd> Bd,
+                           Ref<VectorXd> wd) const
+{
+  validateStep(k, "getModelDiscrete");
+  validateShape(Ad, state_dim_, state_dim_, "getModelDiscrete", "Ad");
+  validateShape(Bd, state_dim_, input_dim_, "getModelDiscrete", "Bd");
+  validateSize(wd.size(), state_dim_, "getModelDiscrete", "wd");
+  Ad = data_.A(k);
+  Bd = data_.B(k);
+  wd = data_.w(k);
+}
+
+void MPC::requireModelVariation(const char* caller,
+                                const bool allowed,
+                                const char* allowed_names) const
+{
+  if (!allowed)
+    throw std::logic_error(std::string{"[MPC::"} + caller
+                           + "] Requires Options::model to be " + allowed_names
+                           + ".");
+}
+
+void MPC::validateStep(const int k, const char* caller) const
+{
+  if (k < 0 || k >= horizon_steps_)
+    throw std::invalid_argument(std::string{"[MPC::"} + caller
+                                + "] k must be in [0, horizon_steps), got "
+                                + std::to_string(k) + ".");
+}
+
+void MPC::setSharedModel(const Ref<const MatrixXd>& Ad,
+                         const Ref<const MatrixXd>& Bd,
+                         const Ref<const VectorXd>& wd,
+                         const int first_step)
+{
+  // the shared matrices are written once (A(k) is A for every k then)
+  const int matrix_steps{data_.varyingMatrices() ? horizon_steps_ : 1};
+  for (int k{first_step}; k < matrix_steps; ++k) {
+    data_.A(k) = Ad;
+    data_.B(k) = Bd;
+  }
+  for (int k{first_step}; k < horizon_steps_; ++k)
+    data_.w(k) = wd;
 }
 
 void MPC::setModelDiscrete(const Ref<const MatrixXd>& Ad,
@@ -815,9 +883,13 @@ void MPC::setModelDiscrete(const Ref<const MatrixXd>& Ad,
   validateShape(Bd, state_dim_, input_dim_, "setModelDiscrete", "Bd");
   validateSize(wd.size(), state_dim_, "setModelDiscrete", "wd");
 
-  data_.Ad = Ad;
-  data_.Bd = Bd;
-  data_.wd = wd;
+  if (opts_.model == ModelVariation::TimeInvariant) {
+    data_.Ad = Ad;
+    data_.Bd = Bd;
+    data_.wd = wd;
+  } else {
+    setSharedModel(Ad, Bd, wd);
+  }
   // not checked in Release, where it would cost every model update
   assert(modelWithinTrackedEntries()
          && "[MPC::setModelDiscrete] Ad or Bd has a nonzero entry the "
@@ -840,7 +912,14 @@ void MPC::setModelContinuous2Discrete(const Ref<const MatrixXd>& Ac,
   validateSize(wc.size(), state_dim_, "setModelContinuous2Discrete", "wc");
   // Discretization stays in the setter: it is needed once per call anyway, and
   // the user controls when the setter runs. Only the QP work is deferred.
-  discretizer_.discretize(Ac, Bc, wc, dt, data_.Ad, data_.Bd, data_.wd, tol);
+  if (opts_.model == ModelVariation::TimeInvariant) {
+    discretizer_.discretize(Ac, Bc, wc, dt, data_.Ad, data_.Bd, data_.wd, tol);
+  } else {
+    // discretize once into step 0, then copy it to every other step
+    discretizer_.discretize(Ac, Bc, wc, dt, data_.A(0), data_.B(0), data_.w(0),
+                            tol);
+    setSharedModel(data_.A(0), data_.B(0), data_.w(0), 1);
+  }
   // not checked in Release, where it would cost every model update
   assert(modelWithinTrackedEntries()
          && "[MPC::setModelContinuous2Discrete] The discrete Ad or Bd has "
@@ -856,7 +935,12 @@ void MPC::setModelOffsetDiscrete(const Ref<const VectorXd>& wd)
   if (!model_set_)
     throw std::logic_error("[MPC::setModelOffsetDiscrete] Model must be "
                            "set before its offset.");
-  data_.wd = wd;
+  if (opts_.model == ModelVariation::TimeInvariant) {
+    data_.wd = wd;
+  } else {
+    for (int k{0}; k < horizon_steps_; ++k)
+      data_.w(k) = wd;
+  }
   pending_ |= DataChange::ModelOffset;
 }
 
@@ -864,12 +948,198 @@ void MPC::setModelOffsetContinuous2Discrete(const Ref<const VectorXd>& wc)
 {
   validateSize(wc.size(), state_dim_, "setModelOffsetContinuous2Discrete",
                "wc");
+  // Each step of a time-varying model has its own discretization, but only
+  // the last one is kept
+  requireModelVariation("setModelOffsetContinuous2Discrete",
+                        opts_.model != ModelVariation::TimeVarying,
+                        "ModelVariation::TimeInvariant or TimeVaryingOffset");
   if (!model_from_continuous_)
     throw std::logic_error(
         "[MPC::setModelOffsetContinuous2Discrete] The model must be last "
         "set with setModelContinuous2Discrete(), whose discretization is "
         "reused.");
-  discretizer_.discretizeOffset(wc, data_.wd);
+  if (opts_.model == ModelVariation::TimeInvariant) {
+    discretizer_.discretizeOffset(wc, data_.wd);
+  } else {
+    discretizer_.discretizeOffset(wc, data_.w(0));
+    for (int k{1}; k < horizon_steps_; ++k)
+      data_.w(k) = data_.w(0);
+  }
+  pending_ |= DataChange::ModelOffset;
+}
+
+// Time-varying models. A change of any step marks the whole model category:
+// tracking the earliest changed step would only save part of the condensed S,
+// while P = S^T Q S, every row derived from S, and the solver's
+// refactorization change completely anyway.
+
+void MPC::setModelDiscrete(const int k,
+                           const Ref<const MatrixXd>& Ad,
+                           const Ref<const MatrixXd>& Bd,
+                           const Ref<const VectorXd>& wd)
+{
+  requireModelVariation("setModelDiscrete",
+                        opts_.model == ModelVariation::TimeVarying,
+                        "ModelVariation::TimeVarying");
+  validateStep(k, "setModelDiscrete");
+  validateShape(Ad, state_dim_, state_dim_, "setModelDiscrete", "Ad");
+  validateShape(Bd, state_dim_, input_dim_, "setModelDiscrete", "Bd");
+  validateSize(wd.size(), state_dim_, "setModelDiscrete", "wd");
+  data_.A(k) = Ad;
+  data_.B(k) = Bd;
+  data_.w(k) = wd;
+  assert(modelWithinTrackedEntries()
+         && "[MPC::setModelDiscrete] Ad or Bd has a nonzero entry the "
+            "solver does not track (see ModelSparsity).");
+  model_set_ = true;
+  model_from_continuous_ = false;
+  pending_ |= DataChange::Model | DataChange::ModelOffset;
+}
+
+void MPC::setModelContinuous2Discrete(const int k,
+                                      const Ref<const MatrixXd>& Ac,
+                                      const Ref<const MatrixXd>& Bc,
+                                      const Ref<const VectorXd>& wc,
+                                      const double dt,
+                                      const double tol)
+{
+  requireModelVariation("setModelContinuous2Discrete",
+                        opts_.model == ModelVariation::TimeVarying,
+                        "ModelVariation::TimeVarying");
+  validateStep(k, "setModelContinuous2Discrete");
+  validateShape(Ac, state_dim_, state_dim_, "setModelContinuous2Discrete",
+                "Ac");
+  validateShape(Bc, state_dim_, input_dim_, "setModelContinuous2Discrete",
+                "Bc");
+  validateSize(wc.size(), state_dim_, "setModelContinuous2Discrete", "wc");
+  discretizer_.discretize(Ac, Bc, wc, dt, data_.A(k), data_.B(k), data_.w(k),
+                          tol);
+  assert(modelWithinTrackedEntries()
+         && "[MPC::setModelContinuous2Discrete] The discrete Ad or Bd has "
+            "a nonzero entry the solver does not track (see ModelSparsity).");
+  model_set_ = true;
+  model_from_continuous_ = true;
+  pending_ |= DataChange::Model | DataChange::ModelOffset;
+}
+
+void MPC::setModelOffsetDiscrete(const int k, const Ref<const VectorXd>& wd)
+{
+  requireModelVariation("setModelOffsetDiscrete",
+                        opts_.model != ModelVariation::TimeInvariant,
+                        "ModelVariation::TimeVaryingOffset or TimeVarying");
+  validateStep(k, "setModelOffsetDiscrete");
+  validateSize(wd.size(), state_dim_, "setModelOffsetDiscrete", "wd");
+  if (!model_set_)
+    throw std::logic_error("[MPC::setModelOffsetDiscrete] Model must be "
+                           "set before its offset.");
+  data_.w(k) = wd;
+  pending_ |= DataChange::ModelOffset;
+}
+
+void MPC::setModelOffsetContinuous2Discrete(const int k,
+                                            const Ref<const VectorXd>& wc)
+{
+  requireModelVariation("setModelOffsetContinuous2Discrete",
+                        opts_.model == ModelVariation::TimeVaryingOffset,
+                        "ModelVariation::TimeVaryingOffset");
+  validateStep(k, "setModelOffsetContinuous2Discrete");
+  validateSize(wc.size(), state_dim_, "setModelOffsetContinuous2Discrete",
+               "wc");
+  if (!model_from_continuous_)
+    throw std::logic_error(
+        "[MPC::setModelOffsetContinuous2Discrete] The model must be last "
+        "set with setModelContinuous2Discrete(), whose discretization is "
+        "reused.");
+  discretizer_.discretizeOffset(wc, data_.w(k));
+  pending_ |= DataChange::ModelOffset;
+}
+
+void MPC::setModelTrajectoryDiscrete(const Ref<const MatrixXd>& Ad_traj,
+                                     const Ref<const MatrixXd>& Bd_traj,
+                                     const Ref<const MatrixXd>& wd_traj)
+{
+  requireModelVariation("setModelTrajectoryDiscrete",
+                        opts_.model == ModelVariation::TimeVarying,
+                        "ModelVariation::TimeVarying");
+  validateShape(Ad_traj, state_dim_, x_traj_dim_, "setModelTrajectoryDiscrete",
+                "Ad_traj");
+  validateShape(Bd_traj, state_dim_, u_traj_dim_, "setModelTrajectoryDiscrete",
+                "Bd_traj");
+  const StepView wd{stepView(wd_traj, state_dim_, horizon_steps_,
+                             "setModelTrajectoryDiscrete", "wd_traj")};
+  data_.Ad = Ad_traj;
+  data_.Bd = Bd_traj;
+  copySteps(wd, data_.wd);
+  assert(modelWithinTrackedEntries()
+         && "[MPC::setModelTrajectoryDiscrete] Ad_traj or Bd_traj has a "
+            "nonzero entry the solver does not track (see ModelSparsity).");
+  model_set_ = true;
+  model_from_continuous_ = false;
+  pending_ |= DataChange::Model | DataChange::ModelOffset;
+}
+
+void MPC::setModelTrajectoryContinuous2Discrete(
+    const Ref<const MatrixXd>& Ac_traj,
+    const Ref<const MatrixXd>& Bc_traj,
+    const Ref<const MatrixXd>& wc_traj,
+    const double dt,
+    const double tol)
+{
+  requireModelVariation("setModelTrajectoryContinuous2Discrete",
+                        opts_.model == ModelVariation::TimeVarying,
+                        "ModelVariation::TimeVarying");
+  validateShape(Ac_traj, state_dim_, x_traj_dim_,
+                "setModelTrajectoryContinuous2Discrete", "Ac_traj");
+  validateShape(Bc_traj, state_dim_, u_traj_dim_,
+                "setModelTrajectoryContinuous2Discrete", "Bc_traj");
+  const StepView wc{stepView(wc_traj, state_dim_, horizon_steps_,
+                             "setModelTrajectoryContinuous2Discrete",
+                             "wc_traj")};
+  // one matrix exponential per step, through the discretizer's workspaces
+  for (int k{0}; k < horizon_steps_; ++k)
+    discretizer_.discretize(Ac_traj.middleCols(k * state_dim_, state_dim_),
+                            Bc_traj.middleCols(k * input_dim_, input_dim_),
+                            wc.col(k), dt, data_.A(k), data_.B(k), data_.w(k),
+                            tol);
+  assert(modelWithinTrackedEntries()
+         && "[MPC::setModelTrajectoryContinuous2Discrete] A discrete A_k or "
+            "B_k has a nonzero entry the solver does not track (see "
+            "ModelSparsity).");
+  model_set_ = true;
+  model_from_continuous_ = true;
+  pending_ |= DataChange::Model | DataChange::ModelOffset;
+}
+
+void MPC::setModelOffsetTrajectoryDiscrete(const Ref<const MatrixXd>& wd_traj)
+{
+  requireModelVariation("setModelOffsetTrajectoryDiscrete",
+                        opts_.model != ModelVariation::TimeInvariant,
+                        "ModelVariation::TimeVaryingOffset or TimeVarying");
+  const StepView wd{stepView(wd_traj, state_dim_, horizon_steps_,
+                             "setModelOffsetTrajectoryDiscrete", "wd_traj")};
+  if (!model_set_)
+    throw std::logic_error("[MPC::setModelOffsetTrajectoryDiscrete] Model "
+                           "must be set before its offset.");
+  copySteps(wd, data_.wd);
+  pending_ |= DataChange::ModelOffset;
+}
+
+void MPC::setModelOffsetTrajectoryContinuous2Discrete(
+    const Ref<const MatrixXd>& wc_traj)
+{
+  requireModelVariation("setModelOffsetTrajectoryContinuous2Discrete",
+                        opts_.model == ModelVariation::TimeVaryingOffset,
+                        "ModelVariation::TimeVaryingOffset");
+  const StepView wc{stepView(wc_traj, state_dim_, horizon_steps_,
+                             "setModelOffsetTrajectoryContinuous2Discrete",
+                             "wc_traj")};
+  if (!model_from_continuous_)
+    throw std::logic_error(
+        "[MPC::setModelOffsetTrajectoryContinuous2Discrete] The model must "
+        "be last set with setModelContinuous2Discrete(), whose "
+        "discretization is reused.");
+  for (int k{0}; k < horizon_steps_; ++k)
+    discretizer_.discretizeOffset(wc.col(k), data_.w(k));
   pending_ |= DataChange::ModelOffset;
 }
 

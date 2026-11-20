@@ -40,7 +40,8 @@ print(std::ostream& os, const Options& opts, bool capitalize_bools)
             << ", num_terminal_constraints_hard="
             << opts.num_terminal_constraints_hard
             << ", num_terminal_constraints_soft="
-            << opts.num_terminal_constraints_soft << ')';
+            << opts.num_terminal_constraints_soft << ", model=" << opts.model
+            << ')';
 }
 
 std::ostream& operator<<(std::ostream& os, const Options& opts)
@@ -123,6 +124,19 @@ std::ostream& operator<<(std::ostream& os, const SlewBoundMode mode)
     return os << "Trajectory";
   }
   return os << "SlewBoundMode(" << static_cast<int>(mode) << ')';
+}
+
+std::ostream& operator<<(std::ostream& os, const ModelVariation variation)
+{
+  switch (variation) {
+  case ModelVariation::TimeInvariant:
+    return os << "TimeInvariant";
+  case ModelVariation::TimeVaryingOffset:
+    return os << "TimeVaryingOffset";
+  case ModelVariation::TimeVarying:
+    return os << "TimeVarying";
+  }
+  return os << "ModelVariation(" << static_cast<int>(variation) << ')';
 }
 
 } // namespace affine_mpc

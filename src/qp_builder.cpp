@@ -18,16 +18,27 @@ namespace affine_mpc::detail {
 
 namespace {
 
+// A time-varying model or offset has formulations of their own, so the
+// time-invariant ones keep their update passes free of per-step lookups
 std::unique_ptr<FormulationImpl>
 makeFormulation(const Formulation kind,
                 const int state_dim,
                 const VectorParameterization& input_param,
                 const ModelEntries& model_entries,
+                const ModelVariation model,
                 QP& qp)
 {
-  if (kind == Formulation::Sparse)
+  const bool varying{model != ModelVariation::TimeInvariant};
+  if (kind == Formulation::Sparse) {
+    if (varying)
+      return std::make_unique<TimeVaryingSparseFormulation>(
+          state_dim, input_param, model_entries, qp);
     return std::make_unique<SparseFormulation>(state_dim, input_param,
                                                model_entries, qp);
+  }
+  if (varying)
+    return std::make_unique<TimeVaryingCondensedFormulation>(state_dim,
+                                                             input_param, qp);
   return std::make_unique<CondensedFormulation>(state_dim, input_param, qp);
 }
 
@@ -88,8 +99,8 @@ QPBuilder::QPBuilder(const Formulation kind,
                      const VectorParameterization& input_param,
                      const Options& opts,
                      const ModelEntries& model_entries) :
-    formulation_{
-        makeFormulation(kind, state_dim, input_param, model_entries, qp_)}
+    formulation_{makeFormulation(
+        kind, state_dim, input_param, model_entries, opts.model, qp_)}
 {
   // The options select the terms; each term's rows follow the previous ones
   QPLayout layout{formulation_->numVariables()};

@@ -488,3 +488,67 @@ TEST(DAQPSolverTester, givenSoftBoundsWithOnlyL1Penalty_MatchesReference)
   }
   EXPECT_GE(compared, steps * 3 / 4);
 }
+
+// A time-varying model (a stiffness that changes along the horizon, set every
+// step from the time of that step): DAQP against the tight OSQP reference
+TEST(DAQPSolverTester, givenTimeVaryingModel_MatchesReference)
+{
+  const int T{20};
+  const ampc::Options opts{.input_cost = ampc::InputCostMode::ControlPoints,
+                           .state_bounds = ampc::StateBoundMode::Hard,
+                           .bounded_states = {1},
+                           .model = ampc::ModelVariation::TimeVarying};
+  const auto param{ampc::Parameterization::bspline(T, 2, 6)};
+  SolutionMPC daqp{2, 1, param, opts};
+  ampc::MPC ref{2, 1, param, opts};
+  MatrixXd Ac_traj{2, 2 * T}, Bc_traj{2, T}, wc_traj{2, T};
+  const auto setModels{[&](int time_step) {
+    for (int k{0}; k < T; ++k) {
+      Ac_traj.middleCols(2 * k, 2) = msd_Ac;
+      Ac_traj(1, 2 * k) *= 1.0 + 0.5 * std::sin(0.1 * (time_step + k));
+      Bc_traj.col(k) = msd_Bc;
+      wc_traj.col(k) << 0.0, 0.02 * std::cos(0.2 * (time_step + k));
+    }
+    for (ampc::MPC* mpc : {static_cast<ampc::MPC*>(&daqp), &ref})
+      mpc->setModelTrajectoryContinuous2Discrete(Ac_traj, Bc_traj, wc_traj,
+                                                 0.1);
+  }};
+  setModels(0);
+  for (ampc::MPC* mpc : {static_cast<ampc::MPC*>(&daqp), &ref}) {
+    // everything but the model (configure() sets a time-invariant one)
+    mpc->setInputLimits(VectorXd::Constant(1, 0.0), VectorXd::Constant(1, 3.0));
+    mpc->setStateWeights(Vector2d{1.0, 0.1});
+    mpc->setInputWeights(VectorXd::Constant(1, 1e-3));
+    mpc->setReferenceState(Vector2d{1.0, 0.0});
+    mpc->setReferenceInput(VectorXd::Constant(1, 3.0));
+    mpc->setStateLimits(VectorXd::Constant(1, -0.15),
+                        VectorXd::Constant(1, 0.15));
+  }
+  ASSERT_TRUE(daqp.initializeSolver(std::make_unique<ampc::DAQPSolver>()));
+  ASSERT_TRUE(ref.initializeSolver(referenceSettings()));
+
+  Vector2d x{Vector2d::Zero()};
+  VectorXd u(1);
+  int compared{0};
+  const int steps{30};
+  for (int k{0}; k < steps; ++k) {
+    setModels(k);
+    ASSERT_EQ(daqp.solve(x), ampc::SolveStatus::Success) << "step " << k;
+    const ampc::QuadraticProgram qp{daqp.getQP()};
+    EXPECT_LE(maxViolation(qp, daqp.solution()), 1e-6) << "step " << k;
+    if (ref.solve(x) == ampc::SolveStatus::Success) {
+      ++compared;
+      const double obj{daqp.getSolveInfo().objective};
+      const double ref_obj{ref.getSolveInfo().objective};
+      EXPECT_NEAR(obj, ref_obj, 1e-5 * (1.0 + std::abs(ref_obj)))
+          << "step " << k;
+      VectorXd cp_daqp(6), cp_ref(6);
+      daqp.getInputControlPoints(cp_daqp);
+      ref.getInputControlPoints(cp_ref);
+      EXPECT_TRUE(expectEigenNear(cp_daqp, cp_ref, 1e-3)) << "step " << k;
+    }
+    daqp.getNextInput(u);
+    daqp.propagateModel(x, u, x);
+  }
+  EXPECT_GE(compared, steps * 3 / 4);
+}

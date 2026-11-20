@@ -70,7 +70,7 @@ def test_mpc_interface():
 
     assert (
         repr(mpc)
-        == "MPC(formulation=Condensed, state_dim=2, input_dim=1, parameterization=Parameterization(horizon_steps=10, degree=1, num_control_points=5, knots=[0, 0, 2.25, 4.5, 6.75, 9, 9]), options=Options(state_cost=States, input_cost=ControlPoints, use_input_rate_cost=False, use_linear_cost=False, output_cost=Off, num_outputs=0, input_bounds=ControlPoints, min_refined_intervals=16, slew_initial_input=True, slew_bounds=ControlPoints, state_bounds=Hard, bounded_states=[], num_general_constraints_hard=0, num_general_constraints_soft=0, num_terminal_constraints_hard=0, num_terminal_constraints_soft=0), solver_initialized=False, Q=[1, 1], Qf=[1, 1], R=[1], u_min=[-1], u_max=[1], x_min=[-1, -1], x_max=[1, 1], u0_slew=[1], slew_rate=[1])"
+        == "MPC(formulation=Condensed, state_dim=2, input_dim=1, parameterization=Parameterization(horizon_steps=10, degree=1, num_control_points=5, knots=[0, 0, 2.25, 4.5, 6.75, 9, 9]), options=Options(state_cost=States, input_cost=ControlPoints, use_input_rate_cost=False, use_linear_cost=False, output_cost=Off, num_outputs=0, input_bounds=ControlPoints, min_refined_intervals=16, slew_initial_input=True, slew_bounds=ControlPoints, state_bounds=Hard, bounded_states=[], num_general_constraints_hard=0, num_general_constraints_soft=0, num_terminal_constraints_hard=0, num_terminal_constraints_soft=0, model=TimeInvariant), solver_initialized=False, Q=[1, 1], Qf=[1, 1], R=[1], u_min=[-1], u_max=[1], x_min=[-1, -1], x_max=[1, 1], u0_slew=[1], slew_rate=[1])"
     )
     assert str(mpc).startswith(
         "MPC:\n  formulation = Condensed\n  state_dim = 2\n  input_dim = 1\n"
@@ -190,6 +190,32 @@ def test_mpc_getters_return_set_values():
     u_min = mpc.getInputMin()
     u_min[:] = 0.0
     np.testing.assert_array_equal(mpc.getInputMin(), -np.ones(m))
+
+
+def test_empty_model_is_zero_filled_in_the_setters_layout():
+    n, m = 3, 2
+    mpc = ampc.MPC(n, m, ampc.Parameterization.linearInterp(5, 3))
+    A, B, w = mpc.emptyModel()
+    assert (A.shape, B.shape, w.shape) == ((n, n), (n, m), (n,))
+    for arr in (A, B, w):
+        assert arr.dtype == np.float64 and arr.flags.writeable
+        np.testing.assert_array_equal(arr, 0.0)
+    assert A.flags.f_contiguous and B.flags.f_contiguous
+
+    # fill in place, as the docstring says, then set the model
+    rng = np.random.default_rng(1)
+    A[...] = rng.uniform(-1, 1, A.shape)
+    B[...] = rng.uniform(-1, 1, B.shape)
+    w[...] = rng.uniform(-1, 1, w.shape)
+    mpc.setModelDiscrete(A, B, w)
+    mpc.setInputLimits(-np.ones(m), np.ones(m))
+    mpc.setStateWeights(np.ones(n))
+    assert mpc.initializeSolver()
+    x_next = mpc.propagateModel(np.ones(n), np.ones(m))
+    np.testing.assert_allclose(x_next, A @ np.ones(n) + B @ np.ones(m) + w)
+
+    # each call allocates new arrays
+    assert not np.shares_memory(A, mpc.emptyModel()[0])
 
 
 def test_mpc_optional_getters_raise_when_disabled():

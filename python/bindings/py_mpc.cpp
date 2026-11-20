@@ -1,5 +1,6 @@
 #include "affine_mpc_py_module.hpp"
 
+#include <algorithm>
 #include <pybind11/eigen.h>
 #include <pybind11/native_enum.h>
 #include <pybind11/numpy.h>
@@ -8,6 +9,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "affine_mpc/mpc.hpp"
 #include "affine_mpc/options.hpp"
@@ -16,6 +18,9 @@
 namespace affine_mpc_py {
 namespace ampc = affine_mpc;
 namespace py = pybind11;
+
+using CMatRef = const Eigen::Ref<const Eigen::MatrixXd>&;
+using CVecRef = const Eigen::Ref<const Eigen::VectorXd>&;
 
 // The C++ solution getters do not check initialization (hot path), but reading
 // the solution before initializeSolver() dereferences a null pointer, so guard
@@ -136,6 +141,29 @@ static py::array_t<double> stepRows(const Eigen::Index steps,
 {
   return py::array_t<double>{std::vector<py::ssize_t>{steps, dim}};
 }
+// A new zero-filled array with the given shape and element strides
+static py::array_t<double> zeros(const std::vector<py::ssize_t>& shape,
+                                 std::vector<py::ssize_t> strides)
+{
+  for (py::ssize_t& s : strides)
+    s *= static_cast<py::ssize_t>(sizeof(double));
+  py::array_t<double> arr{shape, strides};
+  std::fill_n(arr.mutable_data(), arr.size(), 0.0);
+  return arr;
+}
+
+// The model arrays of emptyModel(): a (rows, cols) Fortran-order matrix, or a
+// (T, rows, cols) array whose steps are contiguous and column-major, the C++
+// side-by-side layout, so the setters use either in place
+static py::array_t<double> modelMatrices(const py::ssize_t steps,
+                                         const py::ssize_t rows,
+                                         const py::ssize_t cols)
+{
+  if (steps == 1)
+    return zeros({rows, cols}, {1, rows});
+  return zeros({steps, rows, cols}, {rows * cols, 1, rows});
+}
+
 static Eigen::Map<Eigen::VectorXd> stackedView(py::array_t<double>& arr)
 {
   return {arr.mutable_data(), static_cast<Eigen::Index>(arr.size())};
@@ -350,7 +378,7 @@ previous input) moves that work out of the time between measurement and input.
 Calling it is never required: solve() applies anything still pending. It saves
 little when only the model offset, references, limits, or the previous input
 changed (they only update QP vectors), and has nothing to do when nothing
-changed (e.g. an LTI problem with fixed weights).
+changed (e.g. a time-invariant model with fixed weights).
 
 Its duration is added to the `prepare_time` that the next solve() reports in
 getSolveInfo(). The GIL is released during the call.
@@ -580,10 +608,15 @@ Returns:
       )doc",
       py::arg("x"), py::arg("u"));
 
-  base.def("setModelDiscrete", &ampc::MPC::setModelDiscrete,
+  base.def("setModelDiscrete",
+           py::overload_cast<CMatRef, CMatRef, CVecRef>(
+               &ampc::MPC::setModelDiscrete),
            R"doc(
 Set the internal discrete-time model directly from a discrete model. The model
 being `x_next = Ax + Bu + w`.
+
+With a time-varying model or offset (Options.model), this sets the same model at
+every horizon step.
 
 Args:
     Ad: Discrete-time state matrix A.
@@ -596,7 +629,8 @@ Note:
            )doc",
            py::arg("Ad"), py::arg("Bd"), py::arg("wd"));
   base.def("setModelContinuous2Discrete",
-           &ampc::MPC::setModelContinuous2Discrete,
+           py::overload_cast<CMatRef, CMatRef, CVecRef, double, double>(
+               &ampc::MPC::setModelContinuous2Discrete),
            R"doc(
 Set the internal discrete-time model from a continuous-time model, which will be
 discretized. The model being `x_next = Ax + Bu + w`.
@@ -608,7 +642,8 @@ discretization (theoretically).
 The discretization runs inside this setter, so its cost is not part of solve()
 or prepare() (time it as part of your control loop). The QP matrices are rebuilt
 in the next prepare() or solve(). When only the offset changes,
-setModelOffsetContinuous2Discrete() is much cheaper.
+setModelOffsetContinuous2Discrete() is much cheaper. With a time-varying model
+or offset (Options.model), this sets the same model at every horizon step.
 
 The matrix exponential is computed with scaling and squaring: the step is halved
 `s` times until `||A*h||_1 <= 0.5` (with `h = dt / 2^s`), a Taylor series is
@@ -635,7 +670,8 @@ Note:
            py::arg("Ac"), py::arg("Bc"), py::arg("wc"), py::arg("dt"),
            py::arg("tol") = 1e-10);
 
-  base.def("setModelOffsetDiscrete", &ampc::MPC::setModelOffsetDiscrete,
+  base.def("setModelOffsetDiscrete",
+           py::overload_cast<CVecRef>(&ampc::MPC::setModelOffsetDiscrete),
            R"doc(
 Set only the model offset wd of the discrete-time model x_next = Ad x + Bd u +
 wd, keeping Ad and Bd.
@@ -643,7 +679,9 @@ wd, keeping Ad and Bd.
 Much cheaper than setModelDiscrete(): the offset only enters vectors of the QP,
 so the next solve() does not rebuild the QP matrices and the solver does not
 refactor. Use it when only the offset changes between solves, e.g. a disturbance
-estimate for offset-free tracking or a measured exogenous input.
+estimate for offset-free tracking or a measured exogenous input. With a
+time-varying model or offset (Options.model), this sets the same offset at every
+horizon step.
 
 Args:
     wd: Discrete-time model offset.
@@ -654,9 +692,10 @@ Raises:
            )doc",
            py::arg("wd"));
 
-  base.def("setModelOffsetContinuous2Discrete",
-           &ampc::MPC::setModelOffsetContinuous2Discrete,
-           R"doc(
+  base.def(
+      "setModelOffsetContinuous2Discrete",
+      py::overload_cast<CVecRef>(&ampc::MPC::setModelOffsetContinuous2Discrete),
+      R"doc(
 Set only the model offset from a continuous-time offset wc, discretized with the
 state matrix and time step of the last setModelContinuous2Discrete() call
 (wd = G wc, see Discretizer).
@@ -667,12 +706,318 @@ setModelOffsetDiscrete() does not cause a QP matrix rebuild.
 Args:
     wc: Continuous-time model offset.
 
+With ModelVariation.TimeVaryingOffset, this sets the same offset at every
+horizon step.
+
 Raises:
     ValueError: If wc does not have size state_dim.
     RuntimeError: If the model was not last set with
-        setModelContinuous2Discrete().
+        setModelContinuous2Discrete(), or with ModelVariation.TimeVarying (each
+        step has its own discretization).
            )doc",
-           py::arg("wc"));
+      py::arg("wc"));
+
+  base.def(
+      "propagateModel",
+      [](ampc::MPC& self, const int k, CVecRef x, CVecRef u) {
+        Eigen::VectorXd x_next{self.getStateDim()};
+        self.propagateModel(k, x, u, x_next);
+        return x_next;
+      },
+      R"doc(
+Propagate the model of horizon step k for one step,
+x_next = A_k x + B_k u + w_k (the shared model with a time-invariant model or
+offset).
+
+Model must be set prior to calling this method.
+
+Args:
+    k: Horizon step (0 <= k < horizon_steps).
+    x: State at step k.
+    u: Input at step k.
+
+Returns:
+    x_next : State at step k + 1.
+
+Raises:
+    ValueError: If k is out of range or a size is wrong.
+    RuntimeError: If the model has not been set.
+      )doc",
+      py::arg("k"), py::arg("x"), py::arg("u"));
+
+  base.def(
+      "getModelDiscrete",
+      [](const ampc::MPC& self, const int k) {
+        const int n{self.getStateDim()};
+        Eigen::MatrixXd Ad{n, n};
+        Eigen::MatrixXd Bd{n, self.getInputDim()};
+        Eigen::VectorXd wd{n};
+        self.getModelDiscrete(k, Ad, Bd, wd);
+        return py::make_tuple(Ad, Bd, wd);
+      },
+      R"doc(
+Get the discrete model of horizon step k, x_{k+1} = A_k x_k + B_k u_k + w_k, as
+last set (the shared model with a time-invariant model or offset; zero before
+any model setter).
+
+Args:
+    k: Horizon step (0 <= k < horizon_steps).
+
+Returns:
+    (Ad, Bd, wd): A_k, B_k, and w_k.
+
+Raises:
+    ValueError: If k is out of range.
+      )doc",
+      py::arg("k"));
+
+  base.def(
+      "emptyModel",
+      [](const ampc::MPC& self) {
+        const py::ssize_t n{self.getStateDim()}, m{self.getInputDim()},
+            T{self.getHorizonSteps()};
+        const ampc::ModelVariation model{self.getOptions().model};
+        const py::ssize_t matrix_steps{
+            model == ampc::ModelVariation::TimeVarying ? T : 1};
+        const py::array_t<double> w{model == ampc::ModelVariation::TimeInvariant
+                                        ? zeros({n}, {1})
+                                        : zeros({T, n}, {n, 1})};
+        return py::make_tuple(modelMatrices(matrix_steps, n, n),
+                              modelMatrices(matrix_steps, n, m), w);
+      },
+      R"doc(
+Allocate zero-filled model arrays (unlike numpy.empty) shaped for this MPC's
+Options.model, in the memory layouts the model setters use without a copy.
+Allocate them once and write each new model into them in place (e.g. the
+entries of A, or A[k] = A_k for step k of a trajectory), not by rebinding
+A = A_new, which replaces the array; entries you never write stay zero, e.g.
+the structural zeros of a Jacobian. Any other array still works, but matrices
+are then copied on every call. Copying a new single model into these arrays
+costs about as much as that copy, so pass new single-model arrays directly; a
+trajectory gains either way, since filling its steps here replaces the copy of
+the whole trajectory the setter would otherwise make.
+
+The shapes follow the model the MPC stores:
+
+- ModelVariation.TimeInvariant: A (n, n), B (n, m), w (n,), for
+  setModelDiscrete(A, B, w) or setModelContinuous2Discrete(A, B, w, dt).
+- ModelVariation.TimeVaryingOffset: A (n, n), B (n, m), w (T, n), for
+  setModelDiscrete(A, B, w[0]) and setModelOffsetTrajectoryDiscrete(w).
+- ModelVariation.TimeVarying: A (T, n, n), B (T, n, m), w (T, n), for
+  setModelTrajectoryDiscrete(A, B, w) or the per-step
+  setModelDiscrete(k, A[k], B[k], w[k]) (and their continuous versions).
+
+Each matrix (A, B, or a step A[k], B[k]) is Fortran-ordered; the (T, n, n)
+arrays keep each step contiguous, as the MPC stores them.
+
+Returns:
+    (A, B, w): The zero-filled arrays.
+      )doc");
+
+  base.def("setModelDiscrete",
+           py::overload_cast<int, CMatRef, CMatRef, CVecRef>(
+               &ampc::MPC::setModelDiscrete),
+           R"doc(
+Set the discrete model of horizon step k, x_{k+1} = A_k x_k + B_k u_k + w_k
+(ModelVariation.TimeVarying).
+
+Changing the model of any step rebuilds the QP matrices (and refactors) in the
+next prepare() or solve(), as for a time-invariant model.
+
+Args:
+    k: Horizon step (0 <= k < horizon_steps).
+    Ad: Discrete-time state matrix A_k (state_dim x state_dim).
+    Bd: Discrete-time input matrix B_k (state_dim x input_dim).
+    wd: Discrete-time model offset w_k (state_dim).
+
+Raises:
+    ValueError: If k is out of range or a size is wrong.
+    RuntimeError: Unless Options.model is ModelVariation.TimeVarying.
+           )doc",
+           py::arg("k"), py::arg("Ad"), py::arg("Bd"), py::arg("wd"));
+
+  base.def("setModelContinuous2Discrete",
+           py::overload_cast<int, CMatRef, CMatRef, CVecRef, double, double>(
+               &ampc::MPC::setModelContinuous2Discrete),
+           R"doc(
+Set the model of horizon step k from a continuous-time model, discretized as in
+setModelContinuous2Discrete(Ac, Bc, wc, dt) (ModelVariation.TimeVarying).
+
+Args:
+    k: Horizon step (0 <= k < horizon_steps).
+    Ac: Continuous-time state matrix (state_dim x state_dim).
+    Bc: Continuous-time input matrix (state_dim x input_dim).
+    wc: Continuous-time model offset (state_dim).
+    dt (seconds): Discretization time step (positive).
+    tol: Truncation tolerance for the Taylor series (positive).
+
+Raises:
+    ValueError: If k is out of range or an argument is invalid.
+    RuntimeError: Unless Options.model is ModelVariation.TimeVarying.
+           )doc",
+           py::arg("k"), py::arg("Ac"), py::arg("Bc"), py::arg("wc"),
+           py::arg("dt"), py::arg("tol") = 1e-10);
+
+  base.def("setModelOffsetDiscrete",
+           py::overload_cast<int, CVecRef>(&ampc::MPC::setModelOffsetDiscrete),
+           R"doc(
+Set the discrete model offset w_k of horizon step k, keeping the model matrices
+(ModelVariation.TimeVaryingOffset or TimeVarying). Only updates QP vectors, as
+setModelOffsetDiscrete(wd).
+
+Args:
+    k: Horizon step (0 <= k < horizon_steps).
+    wd: Discrete-time model offset w_k (state_dim).
+
+Raises:
+    ValueError: If k is out of range or wd has the wrong size.
+    RuntimeError: With ModelVariation.TimeInvariant, or if the model has not
+        been set.
+           )doc",
+           py::arg("k"), py::arg("wd"));
+
+  base.def("setModelOffsetContinuous2Discrete",
+           py::overload_cast<int, CVecRef>(
+               &ampc::MPC::setModelOffsetContinuous2Discrete),
+           R"doc(
+Set the model offset w_k of horizon step k from a continuous-time offset,
+discretized with the state matrix and time step of the last
+setModelContinuous2Discrete() call (ModelVariation.TimeVaryingOffset, whose A
+and B are shared by every step).
+
+Args:
+    k: Horizon step (0 <= k < horizon_steps).
+    wc: Continuous-time model offset (state_dim).
+
+Raises:
+    ValueError: If k is out of range or wc has the wrong size.
+    RuntimeError: Unless Options.model is ModelVariation.TimeVaryingOffset, or
+        if the model was not last set with setModelContinuous2Discrete().
+           )doc",
+           py::arg("k"), py::arg("wc"));
+
+  base.def(
+      "setModelTrajectoryDiscrete",
+      [](ampc::MPC& self, StepArray Ad_traj, StepArray Bd_traj,
+         StepArray wd_traj) {
+        const char* func{"setModelTrajectoryDiscrete"};
+        const int n{self.getStateDim()}, m{self.getInputDim()},
+            T{self.getHorizonSteps()};
+        const StepStack A{Ad_traj, T, n, n, false, func, "Ad_traj"};
+        const StepStack B{Bd_traj, T, n, m, false, func, "Bd_traj"};
+        const StepStack w{wd_traj, T, n, 1, true, func, "wd_traj"};
+        self.setModelTrajectoryDiscrete(A.matrix(), B.matrix(), w.matrix());
+      },
+      R"doc(
+Set the discrete model of every horizon step (ModelVariation.TimeVarying), with
+step k at index k: Ad_traj[k] is A_k.
+
+Allocate the arrays once (e.g. Ad_traj = np.empty((T, n, n))) and fill them in
+place each update (Ad_traj[k] = ...); a list of arrays also works but is
+converted on every call.
+
+Args:
+    Ad_traj: A_0, ..., A_{T-1} (T x state_dim x state_dim).
+    Bd_traj: B_0, ..., B_{T-1} (T x state_dim x input_dim).
+    wd_traj: w_0, ..., w_{T-1} (T x state_dim), or flat (T * state_dim) as
+        in C++.
+
+Raises:
+    ValueError: If a shape is wrong.
+    RuntimeError: Unless Options.model is ModelVariation.TimeVarying.
+      )doc",
+      py::arg("Ad_traj"), py::arg("Bd_traj"), py::arg("wd_traj"));
+
+  base.def(
+      "setModelTrajectoryContinuous2Discrete",
+      [](ampc::MPC& self, StepArray Ac_traj, StepArray Bc_traj,
+         StepArray wc_traj, const double dt, const double tol) {
+        const char* func{"setModelTrajectoryContinuous2Discrete"};
+        const int n{self.getStateDim()}, m{self.getInputDim()},
+            T{self.getHorizonSteps()};
+        const StepStack A{Ac_traj, T, n, n, false, func, "Ac_traj"};
+        const StepStack B{Bc_traj, T, n, m, false, func, "Bc_traj"};
+        const StepStack w{wc_traj, T, n, 1, true, func, "wc_traj"};
+        self.setModelTrajectoryContinuous2Discrete(A.matrix(), B.matrix(),
+                                                   w.matrix(), dt, tol);
+      },
+      R"doc(
+Set the model of every horizon step from continuous-time models, each
+discretized as in setModelContinuous2Discrete() with the same time step
+(ModelVariation.TimeVarying), with step k at index k: Ac_traj[k] is step k's
+state matrix. Computes one matrix exponential per step.
+
+Args:
+    Ac_traj: Continuous-time state matrices (T x state_dim x state_dim).
+    Bc_traj: Continuous-time input matrices (T x state_dim x input_dim).
+    wc_traj: Continuous-time offsets (T x state_dim), or flat
+        (T * state_dim).
+    dt (seconds): Discretization time step (positive).
+    tol: Truncation tolerance for the Taylor series (positive).
+
+Raises:
+    ValueError: If a shape or argument is invalid (the steps before the
+        invalid one may already be set).
+    RuntimeError: Unless Options.model is ModelVariation.TimeVarying.
+      )doc",
+      py::arg("Ac_traj"), py::arg("Bc_traj"), py::arg("wc_traj"), py::arg("dt"),
+      py::arg("tol") = 1e-10);
+
+  base.def(
+      "setModelOffsetTrajectoryDiscrete",
+      [](ampc::MPC& self, StepArray wd_traj) {
+        const StepStack w{wd_traj,
+                          self.getHorizonSteps(),
+                          self.getStateDim(),
+                          1,
+                          true,
+                          "setModelOffsetTrajectoryDiscrete",
+                          "wd_traj"};
+        self.setModelOffsetTrajectoryDiscrete(w.matrix());
+      },
+      R"doc(
+Set the discrete model offset of every horizon step, keeping the model matrices
+(ModelVariation.TimeVaryingOffset or TimeVarying). Only updates QP vectors, as
+setModelOffsetDiscrete().
+
+Args:
+    wd_traj: w_0, ..., w_{T-1} (T x state_dim), wd_traj[k] is w_k, or flat
+        (T * state_dim) as in C++.
+
+Raises:
+    ValueError: If the shape is wrong.
+    RuntimeError: With ModelVariation.TimeInvariant, or if the model has not
+        been set.
+      )doc",
+      py::arg("wd_traj"));
+
+  base.def(
+      "setModelOffsetTrajectoryContinuous2Discrete",
+      [](ampc::MPC& self, StepArray wc_traj) {
+        const StepStack w{wc_traj,
+                          self.getHorizonSteps(),
+                          self.getStateDim(),
+                          1,
+                          true,
+                          "setModelOffsetTrajectoryContinuous2Discrete",
+                          "wc_traj"};
+        self.setModelOffsetTrajectoryContinuous2Discrete(w.matrix());
+      },
+      R"doc(
+Set the model offset of every horizon step from continuous-time offsets,
+discretized with the state matrix and time step of the last
+setModelContinuous2Discrete() call (ModelVariation.TimeVaryingOffset).
+
+Args:
+    wc_traj: Continuous-time offsets (T x state_dim), wc_traj[k] is step k's,
+        or flat (T * state_dim).
+
+Raises:
+    ValueError: If the shape is wrong.
+    RuntimeError: Unless Options.model is ModelVariation.TimeVaryingOffset, or
+        if the model was not last set with setModelContinuous2Discrete().
+      )doc",
+      py::arg("wc_traj"));
 
   base.def("setStateWeights",
            py::overload_cast<const Eigen::Ref<const Eigen::VectorXd>&>(

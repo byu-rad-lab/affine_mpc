@@ -269,7 +269,7 @@ public:
    *   solve() applies anything still pending. It saves little when only the
    *   model offset, references, limits, or the previous input changed (they
    *   only update QP vectors), and has nothing to do when nothing changed
-   *   (e.g. an LTI problem with fixed weights).
+   *   (e.g. a time-invariant model with fixed weights).
    *
    *   Its duration is added to the `prepare_time` that the next solve()
    *   reports in getSolveInfo().
@@ -345,8 +345,44 @@ public:
                       Eigen::Ref<Eigen::VectorXd> x_next) const;
 
   /**
+   * @brief Propagate the model of horizon step k for one step,
+   *   `x_next = A_k x + B_k u + w_k` (the shared model with a time-invariant
+   *   model or offset).
+   *
+   *   Model must be set prior to calling this method.
+   * @param k Horizon step (0 <= k < horizon_steps).
+   * @param x State at step k.
+   * @param u Input at step k.
+   * @param x_next Output vector for the state at step k + 1.
+   * @throws std::invalid_argument if k is out of range or a size is wrong.
+   * @throws std::logic_error if the model has not been set.
+   */
+  void propagateModel(int k,
+                      const Eigen::Ref<const Eigen::VectorXd>& x,
+                      const Eigen::Ref<const Eigen::VectorXd>& u,
+                      Eigen::Ref<Eigen::VectorXd> x_next) const;
+
+  /**
+   * @brief Get the discrete model of horizon step k,
+   *   `x_{k+1} = A_k x_k + B_k u_k + w_k`, as last set (the shared model with
+   *   a time-invariant model or offset; zero before any model setter).
+   * @param k Horizon step (0 <= k < horizon_steps).
+   * @param Ad Output for A_k (state_dim x state_dim).
+   * @param Bd Output for B_k (state_dim x input_dim).
+   * @param wd Output for w_k (state_dim).
+   * @throws std::invalid_argument if k is out of range or a size is wrong.
+   */
+  void getModelDiscrete(int k,
+                        Eigen::Ref<Eigen::MatrixXd> Ad,
+                        Eigen::Ref<Eigen::MatrixXd> Bd,
+                        Eigen::Ref<Eigen::VectorXd> wd) const;
+
+  /**
    * @brief Set the internal discrete-time model directly from a discrete model.
    *   The model being `x_next = Ax + Bu + w`.
+   *
+   *   With a time-varying model or offset (Options::model), this sets the
+   *   same model at every horizon step.
    * @param Ad Discrete-time state matrix A.
    * @param Bd Discrete-time input matrix B.
    * @param wd Discrete-time model offset w.
@@ -370,6 +406,8 @@ public:
    *   solve() or prepare() (time it as part of your control loop). The QP
    *   matrices are rebuilt in the next prepare() or solve(). When only the
    *   offset changes, setModelOffsetContinuous2Discrete() is much cheaper.
+   *   With a time-varying model or offset (Options::model), this sets the
+   *   same model at every horizon step.
    * @param Ac Continuous-time state matrix A.
    * @param Bc Continuous-time input matrix B.
    * @param wc Continuous-time model offset w.
@@ -398,7 +436,8 @@ public:
    *   the QP, so the next solve() does not rebuild the QP matrices and the
    *   solver does not refactor. Use it when only the offset changes between
    * solves, e.g. a disturbance estimate for offset-free tracking or a measured
-   * exogenous input.
+   * exogenous input. With a time-varying model or offset (Options::model),
+   * this sets the same offset at every horizon step.
    * @param wd Discrete-time model offset.
    * @throws std::invalid_argument if wd does not have size state_dim.
    * @throws std::logic_error if the model has not been set.
@@ -411,14 +450,174 @@ public:
    *   setModelContinuous2Discrete() call (`wd = G wc`, see Discretizer).
    *
    *   Costs one matrix-vector product (no matrix exponential), and like
-   *   setModelOffsetDiscrete() does not cause a QP matrix rebuild.
+   *   setModelOffsetDiscrete() does not cause a QP matrix rebuild. With
+   *   ModelVariation::TimeVaryingOffset, this sets the same offset at every
+   *   horizon step.
    * @param wc Continuous-time model offset.
    * @throws std::invalid_argument if wc does not have size state_dim.
    * @throws std::logic_error if the model was not last set with
-   *   setModelContinuous2Discrete().
+   *   setModelContinuous2Discrete(), or with ModelVariation::TimeVarying
+   *   (each step has its own discretization).
    */
   void setModelOffsetContinuous2Discrete(
       const Eigen::Ref<const Eigen::VectorXd>& wc);
+
+  /**
+   * @name Time-varying models
+   * Setters for one model or offset per horizon step,
+   * `x_{k+1} = A_k x_k + B_k u_k + w_k` (k = 0, ..., T-1), enabled by
+   * Options::model (see ModelVariation). The setters above set the same model
+   * at every step in every mode.
+   *
+   * With ModelSparsity::InitialNonzeros, the tracked entries of A_k and B_k
+   * are the union of the nonzero entries over every step when
+   * initializeSolver() is called, and they apply to every step: set a
+   * representative model trajectory before it (or use ModelSparsity::Full
+   * with the sparse formulation). Changing a model rebuilds the QP matrices
+   * (and refactors) as for a time-invariant model, whichever steps changed;
+   * offset changes only update QP vectors.
+   */
+  /// @{
+
+  /**
+   * @brief Set the discrete model of horizon step k,
+   *   `x_{k+1} = A_k x_k + B_k u_k + w_k` (ModelVariation::TimeVarying).
+   * @param k Horizon step (0 <= k < horizon_steps).
+   * @param Ad Discrete-time state matrix A_k (state_dim x state_dim).
+   * @param Bd Discrete-time input matrix B_k (state_dim x input_dim).
+   * @param wd Discrete-time model offset w_k (state_dim).
+   * @throws std::invalid_argument if k is out of range or a size is wrong.
+   * @throws std::logic_error unless Options::model is
+   *   ModelVariation::TimeVarying.
+   */
+  void setModelDiscrete(int k,
+                        const Eigen::Ref<const Eigen::MatrixXd>& Ad,
+                        const Eigen::Ref<const Eigen::MatrixXd>& Bd,
+                        const Eigen::Ref<const Eigen::VectorXd>& wd);
+
+  /**
+   * @brief Set the model of horizon step k from a continuous-time model,
+   *   discretized as in setModelContinuous2Discrete()
+   *   (ModelVariation::TimeVarying).
+   * @param k Horizon step (0 <= k < horizon_steps).
+   * @param Ac Continuous-time state matrix (state_dim x state_dim).
+   * @param Bc Continuous-time input matrix (state_dim x input_dim).
+   * @param wc Continuous-time model offset (state_dim).
+   * @param dt Discretization time step in seconds (positive).
+   * @param tol Truncation tolerance for the Taylor series (positive).
+   * @throws std::invalid_argument if k is out of range or an argument is
+   *   invalid.
+   * @throws std::logic_error unless Options::model is
+   *   ModelVariation::TimeVarying.
+   */
+  void setModelContinuous2Discrete(int k,
+                                   const Eigen::Ref<const Eigen::MatrixXd>& Ac,
+                                   const Eigen::Ref<const Eigen::MatrixXd>& Bc,
+                                   const Eigen::Ref<const Eigen::VectorXd>& wc,
+                                   double dt,
+                                   double tol = 1e-10);
+
+  /**
+   * @brief Set the discrete model offset w_k of horizon step k, keeping the
+   *   model matrices (ModelVariation::TimeVaryingOffset or TimeVarying).
+   *   Only updates QP vectors, as setModelOffsetDiscrete().
+   * @param k Horizon step (0 <= k < horizon_steps).
+   * @param wd Discrete-time model offset w_k (state_dim).
+   * @throws std::invalid_argument if k is out of range or wd has the wrong
+   *   size.
+   * @throws std::logic_error with ModelVariation::TimeInvariant, or if the
+   *   model has not been set.
+   */
+  void setModelOffsetDiscrete(int k,
+                              const Eigen::Ref<const Eigen::VectorXd>& wd);
+
+  /**
+   * @brief Set the model offset w_k of horizon step k from a continuous-time
+   *   offset, discretized with the state matrix and time step of the last
+   *   setModelContinuous2Discrete() call (ModelVariation::TimeVaryingOffset,
+   *   whose A and B are shared by every step).
+   * @param k Horizon step (0 <= k < horizon_steps).
+   * @param wc Continuous-time model offset (state_dim).
+   * @throws std::invalid_argument if k is out of range or wc has the wrong
+   *   size.
+   * @throws std::logic_error unless Options::model is
+   *   ModelVariation::TimeVaryingOffset, or if the model was not last set
+   *   with setModelContinuous2Discrete().
+   */
+  void setModelOffsetContinuous2Discrete(
+      int k, const Eigen::Ref<const Eigen::VectorXd>& wc);
+
+  /**
+   * @brief Set the discrete model of every horizon step from stacked
+   *   matrices (ModelVariation::TimeVarying).
+   * @param Ad_traj A_0, ..., A_{T-1} side by side (state_dim x
+   *   state_dim * horizon_steps).
+   * @param Bd_traj B_0, ..., B_{T-1} side by side (state_dim x
+   *   input_dim * horizon_steps).
+   * @param wd_traj w_0, ..., w_{T-1} as columns (state_dim x horizon_steps),
+   *   or stacked (state_dim * horizon_steps).
+   * @throws std::invalid_argument if a shape is wrong.
+   * @throws std::logic_error unless Options::model is
+   *   ModelVariation::TimeVarying.
+   */
+  void
+  setModelTrajectoryDiscrete(const Eigen::Ref<const Eigen::MatrixXd>& Ad_traj,
+                             const Eigen::Ref<const Eigen::MatrixXd>& Bd_traj,
+                             const Eigen::Ref<const Eigen::MatrixXd>& wd_traj);
+
+  /**
+   * @brief Set the model of every horizon step from stacked continuous-time
+   *   models, each discretized as in setModelContinuous2Discrete() with the
+   *   same time step (ModelVariation::TimeVarying). Computes one matrix
+   *   exponential per step, without allocating.
+   * @param Ac_traj Continuous-time state matrices side by side (state_dim x
+   *   state_dim * horizon_steps).
+   * @param Bc_traj Continuous-time input matrices side by side (state_dim x
+   *   input_dim * horizon_steps).
+   * @param wc_traj Continuous-time offsets as columns (state_dim x
+   *   horizon_steps), or stacked (state_dim * horizon_steps).
+   * @param dt Discretization time step in seconds (positive).
+   * @param tol Truncation tolerance for the Taylor series (positive).
+   * @throws std::invalid_argument if a shape or argument is invalid (the
+   *   steps before the invalid one may already be set).
+   * @throws std::logic_error unless Options::model is
+   *   ModelVariation::TimeVarying.
+   */
+  void setModelTrajectoryContinuous2Discrete(
+      const Eigen::Ref<const Eigen::MatrixXd>& Ac_traj,
+      const Eigen::Ref<const Eigen::MatrixXd>& Bc_traj,
+      const Eigen::Ref<const Eigen::MatrixXd>& wc_traj,
+      double dt,
+      double tol = 1e-10);
+
+  /**
+   * @brief Set the discrete model offset of every horizon step, keeping the
+   *   model matrices (ModelVariation::TimeVaryingOffset or TimeVarying). Only
+   *   updates QP vectors, as setModelOffsetDiscrete().
+   * @param wd_traj w_0, ..., w_{T-1} as columns (state_dim x horizon_steps),
+   *   or stacked (state_dim * horizon_steps).
+   * @throws std::invalid_argument if the shape is wrong.
+   * @throws std::logic_error with ModelVariation::TimeInvariant, or if the
+   *   model has not been set.
+   */
+  void setModelOffsetTrajectoryDiscrete(
+      const Eigen::Ref<const Eigen::MatrixXd>& wd_traj);
+
+  /**
+   * @brief Set the model offset of every horizon step from continuous-time
+   *   offsets, discretized with the state matrix and time step of the last
+   *   setModelContinuous2Discrete() call (ModelVariation::TimeVaryingOffset).
+   * @param wc_traj Continuous-time offsets as columns (state_dim x
+   *   horizon_steps), or stacked (state_dim * horizon_steps).
+   * @throws std::invalid_argument if the shape is wrong.
+   * @throws std::logic_error unless Options::model is
+   *   ModelVariation::TimeVaryingOffset, or if the model was not last set
+   *   with setModelContinuous2Discrete().
+   */
+  void setModelOffsetTrajectoryContinuous2Discrete(
+      const Eigen::Ref<const Eigen::MatrixXd>& wc_traj);
+
+  /// @}
 
   /**
    * @brief Set the state weights Q of the state cost.
@@ -1514,6 +1713,19 @@ private:
   // Whether the model is zero outside the entries the solver tracks (true
   // before initializeSolver())
   bool modelWithinTrackedEntries() const;
+  // Throw std::logic_error, naming the caller, unless the model variation is
+  // one of the given ones (`allowed` names them for the message)
+  void requireModelVariation(const char* caller,
+                             bool allowed,
+                             const char* allowed_names) const;
+  // Throw std::invalid_argument, naming the caller, unless 0 <= k < T
+  void validateStep(int k, const char* caller) const;
+  // With a time-varying model or offset: write one model to the steps from
+  // first_step on (the model of step 0 may be passed with first_step 1)
+  void setSharedModel(const Eigen::Ref<const Eigen::MatrixXd>& Ad,
+                      const Eigen::Ref<const Eigen::MatrixXd>& Bd,
+                      const Eigen::Ref<const Eigen::VectorXd>& wd,
+                      int first_step = 0);
   // Whether an option uses the previous input u_prev
   bool usesPreviousInput() const noexcept
   {

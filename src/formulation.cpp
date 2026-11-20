@@ -534,6 +534,46 @@ void CondensedFormulation::updateS(const MPCData& d)
   }
 }
 
+// ---- TimeVaryingCondensedFormulation ---------------------------------------
+
+FormulationImpl::Update
+TimeVaryingCondensedFormulation::update(const DataChangeSet changes,
+                                        const MPCData& d)
+{
+  // a time-varying offset alone keeps the time-invariant S
+  if (changes.has(DataChange::Model)) {
+    if (d.varyingMatrices())
+      updateSVarying(d);
+    else
+      updateS(d);
+  }
+  return {};
+}
+
+void TimeVaryingCondensedFormulation::updateX0(const MPCData& d)
+{
+  updateVVarying(d);
+}
+
+void TimeVaryingCondensedFormulation::updateSVarying(const MPCData& d)
+{
+  // S_k = A_k S_{k-1} + B_k W_k, with the model of step k (x_{k+1} = A_k x_k
+  // + B_k u_k + w_k, so the rows of x_{k+1} use step k's model)
+  const Parameterization& param{input_param_.parameterization()};
+  for (int i{0}; i < param.band_width; ++i) {
+    const int col{input_param_.coefficientIndex(0, param.band_start(0) + i)};
+    S_.block(0, col, n_, m_) = param.band_weights(i, 0) * d.B(0);
+  }
+  for (int k{1}, row{n_}; k < T_; ++k, row += n_) {
+    S_.middleRows(row, n_).noalias() = d.A(k) * S_.middleRows(row - n_, n_);
+    const auto Bk{d.B(k)};
+    for (int i{0}; i < param.band_width; ++i) {
+      const int col{input_param_.coefficientIndex(0, param.band_start(k) + i)};
+      S_.block(row, col, n_, m_) += param.band_weights(i, k) * Bk;
+    }
+  }
+}
+
 void CondensedFormulation::updateV(const MPCData& d)
 {
   // For small n the kernel's per-call cost dominates the x0 update, and the
@@ -546,6 +586,18 @@ void CondensedFormulation::updateV(const MPCData& d)
     freeResponse<true>(d.Ad, d.x0, d.wd, T_, v_);
   else
     freeResponse<false>(d.Ad, d.x0, d.wd, T_, v_);
+}
+
+void TimeVaryingCondensedFormulation::updateVVarying(const MPCData& d)
+{
+  // v_k = A_k v_{k-1} + w_k (A_k is A at every step with a varying offset
+  // only)
+  v_.head(n_).noalias() = d.A(0) * d.x0;
+  v_.head(n_) += d.w(0);
+  for (int k{1}, row{n_}; k < T_; ++k, row += n_) {
+    v_.segment(row, n_).noalias() = d.A(k) * v_.segment(row - n_, n_);
+    v_.segment(row, n_) += d.w(k);
+  }
 }
 
 // ---- SparseFormulation ------------------------------------------------------
@@ -566,6 +618,26 @@ bool nonzeroIndices(const MatrixXd& M, std::vector<Index>& indices)
   return false;
 }
 
+// nonzeroIndices() for the union of the nonzero entries of the blocks of M,
+// `cols` columns each side by side (one per step of a time-varying model)
+bool nonzeroIndicesOfUnion(const MatrixXd& M,
+                           const Index cols,
+                           std::vector<Index>& indices)
+{
+  indices.clear();
+  const Index size{M.rows() * cols};
+  for (Index i{0}; i < size; ++i)
+    for (Index first{0}; first < M.size(); first += size)
+      if (M.data()[first + i] != 0.0) {
+        indices.push_back(i);
+        break;
+      }
+  if (static_cast<Index>(indices.size()) < size)
+    return true;
+  indices.clear();
+  return false;
+}
+
 // Whether M is zero outside the listed entries (sorted column-major indices)
 bool zeroOutside(const MatrixXd& M, const std::vector<Index>& listed)
 {
@@ -581,13 +653,40 @@ bool zeroOutside(const MatrixXd& M, const std::vector<Index>& listed)
   return true;
 }
 
+// zeroOutside() for every block of M, `cols` columns each side by side, with
+// the listed entries indexing into one block
+bool everyBlockZeroOutside(const MatrixXd& M,
+                           const Index cols,
+                           const std::vector<Index>& listed)
+{
+  const Index size{M.rows() * cols};
+  for (Index first{0}; first < M.size(); first += size) {
+    auto next{listed.begin()};
+    for (Index i{0}; i < size; ++i) {
+      if (next != listed.end() && *next == i) {
+        ++next;
+        continue;
+      }
+      if (M.data()[first + i] != 0.0)
+        return false;
+    }
+  }
+  return true;
+}
+
 } // namespace
 
 ModelEntries ModelEntries::nonzerosOf(const MPCData& d)
 {
   ModelEntries entries;
-  entries.Ad_full = !nonzeroIndices(d.Ad, entries.Ad);
-  entries.Bd_full = !nonzeroIndices(d.Bd, entries.Bd);
+  if (d.varyingMatrices()) {
+    // one entry set for every step: the union of the steps' nonzeros
+    entries.Ad_full = !nonzeroIndicesOfUnion(d.Ad, d.Ad.rows(), entries.Ad);
+    entries.Bd_full = !nonzeroIndicesOfUnion(d.Bd, d.B_cols, entries.Bd);
+  } else {
+    entries.Ad_full = !nonzeroIndices(d.Ad, entries.Ad);
+    entries.Bd_full = !nonzeroIndices(d.Bd, entries.Bd);
+  }
   entries.C_full = !nonzeroIndices(d.C, entries.C);
   entries.D_full = !nonzeroIndices(d.D, entries.D);
   return entries;
@@ -1124,6 +1223,98 @@ void SparseFormulation::setDynamicsMatrixBlocks(const MPCData& d)
   } else {
     for (int k{1}; k < T_; ++k, first += d.Ad.size())
       Ad_entries_.assignBlock(first, d.Ad);
+  }
+}
+
+// ---- TimeVaryingSparseFormulation -------------------------------------------
+
+FormulationImpl::Update
+TimeVaryingSparseFormulation::update(const DataChangeSet changes,
+                                     const MPCData& d)
+{
+  // a time-varying offset alone keeps the time-invariant blocks
+  Update written{};
+  if (changes.has(DataChange::Model)) {
+    if (d.varyingMatrices())
+      setVaryingDynamicsMatrixBlocks(d);
+    else
+      setDynamicsMatrixBlocks(d);
+    written.A = DataChange::Model;
+  }
+  if (changes.has(DataChange::ModelOffset)) {
+    setVaryingDynamicsOffsetBounds(d);
+    written.bounds = DataChange::ModelOffset;
+  }
+  return written;
+}
+
+void TimeVaryingSparseFormulation::updateX0(const MPCData& d)
+{
+  // the k = 0 dynamics rows with step 0's model
+  qp_.l.head(n_) = -d.w(0);
+  qp_.l.head(n_).noalias() -= d.A(0) * d.x0;
+  qp_.u.head(n_) = qp_.l.head(n_);
+}
+
+bool TimeVaryingSparseFormulation::modelWithinTrackedEntries(
+    const MPCData& d) const
+{
+  if (!d.varyingMatrices())
+    return SparseFormulation::modelWithinTrackedEntries(d);
+  return (model_entries_.Ad_full
+          || everyBlockZeroOutside(d.Ad, d.Ad.rows(), model_entries_.Ad))
+         && (model_entries_.Bd_full
+             || everyBlockZeroOutside(d.Bd, d.B_cols, model_entries_.Bd))
+         && (model_entries_.C_full || zeroOutside(d.C, model_entries_.C))
+         && (model_entries_.D_full || zeroOutside(d.D, model_entries_.D));
+}
+
+void TimeVaryingSparseFormulation::setVaryingDynamicsMatrixBlocks(
+    const MPCData& d)
+{
+  // as setDynamicsMatrixBlocks(), with the model of each step (the tracked
+  // entries are the same at every step)
+  const Parameterization& param{input_param_.parameterization()};
+  Index first{0};
+  if (!model_entries_.Bd_full) {
+    for (int k{0}; k < T_; ++k) {
+      const double* Bd{d.B(k).data()};
+      for (int i{0}; i < param.band_width; ++i) {
+        const double s{param.band_weights(i, k)};
+        for (const Index j : model_entries_.Bd)
+          Bd_entries_.set(first++, s * Bd[j]);
+      }
+    }
+  } else {
+    const Index size{d.Bd.rows() * d.B_cols};
+    for (int k{0}; k < T_; ++k) {
+      const auto Bk{d.B(k)};
+      for (int i{0}; i < param.band_width; ++i, first += size)
+        Bd_entries_.assignBlock(first, param.band_weights(i, k), Bk);
+    }
+  }
+
+  first = 0;
+  if (!model_entries_.Ad_full) {
+    for (int k{1}; k < T_; ++k) {
+      const double* Ad{d.A(k).data()};
+      for (const Index j : model_entries_.Ad)
+        Ad_entries_.set(first++, Ad[j]);
+    }
+  } else {
+    const Index size{d.Ad.rows() * d.Ad.rows()};
+    for (int k{1}; k < T_; ++k, first += size)
+      Ad_entries_.assignBlock(first, d.A(k));
+  }
+}
+
+void TimeVaryingSparseFormulation::setVaryingDynamicsOffsetBounds(
+    const MPCData& d)
+{
+  // k = 0 is written by updateX0() at every solve
+  for (Index k{1}, offset{n_}; k < T_; ++k, offset += n_) {
+    qp_.l.segment(offset, n_) = -d.w(k);
+    qp_.u.segment(offset, n_) = -d.w(k);
   }
 }
 

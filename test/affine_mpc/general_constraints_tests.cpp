@@ -650,10 +650,11 @@ TEST(GeneralConstraintsTester, givenConstraints_PrintsThem)
   std::ostringstream inline_os, multiline_os;
   printInline(inline_os, mpc);
   print(multiline_os, mpc);
-  EXPECT_NE(inline_os.str().find("num_general_constraints_hard=1, "
-                                 "num_general_constraints_soft=0, "
-                                 "num_terminal_constraints_hard=1, "
-                                 "num_terminal_constraints_soft=0)"),
+  EXPECT_NE(inline_os.str().find(
+                "num_general_constraints_hard=1, "
+                "num_general_constraints_soft=0, "
+                "num_terminal_constraints_hard=1, "
+                "num_terminal_constraints_soft=0, model=TimeInvariant)"),
             std::string::npos);
   EXPECT_NE(inline_os.str().find(", Hx_hard=[[1, 2]], Hu_hard=[[3]], "
                                  "h_min_hard=[-4], h_max_hard=[5], "
