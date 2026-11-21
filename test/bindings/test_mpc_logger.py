@@ -302,7 +302,7 @@ def test_mpc_logger_trajectory_input_cost(log_control_points):
         logger.logStep(t=0.0, x0=x0)
         logger.finalize()
         params = (Path(tmpdir) / "log_params.yaml").read_text()
-        assert "opt_input_cost: trajectory\n" in params
+        assert "opt_input_cost: Trajectory\n" in params
         with np.load(Path(tmpdir) / "log.npz", allow_pickle=False) as data:
             # the sampled reference is logged at the strided steps like
             # ref_states, also with log_control_points: k = 0, ..., T, the last

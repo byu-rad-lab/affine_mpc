@@ -29,6 +29,8 @@ DATA_FIELDS = (
     "mpc_solve_time",
     "qp_solve_time",
     "prepare_time",
+    "status",
+    "iterations",
     "states",
     "ref_states",
     "inputs",
@@ -124,6 +126,8 @@ def test_load_log_matches_npz_in_every_mode(tmp_path, mode):
         "mpc_solve_time",
         "qp_solve_time",
         "prepare_time",
+        "status",
+        "iterations",
         "states",
         "ref_states",
         "inputs",
@@ -131,6 +135,10 @@ def test_load_log_matches_npz_in_every_mode(tmp_path, mode):
     }
     for key in ("time", "loop_time", "states", "ref_states", "inputs", "ref_inputs"):
         np.testing.assert_array_equal(getattr(log, key), expected[key], err_msg=key)
+    # every solve succeeded, after some iterations
+    np.testing.assert_array_equal(log.status, ampc.SolveStatus.Success.value)
+    assert log.status.dtype == np.int64 and log.iterations.dtype == np.int64
+    assert (log.iterations > 0).all()
     for key in ("mpc_solve_time", "qp_solve_time", "prepare_time"):
         assert getattr(log, key).shape == expected[key].shape
 
@@ -145,8 +153,7 @@ def test_load_log_matches_npz_in_every_mode(tmp_path, mode):
     assert log.logging_mode == mode
     assert log.log_format_version == 2
     np.testing.assert_array_equal(log.u_max, [1.0])
-    np.testing.assert_array_equal(log.R_diag, [1e-3])
-    assert log.x_min is None and log.Hx is None
+    assert log.x_min is None
 
 
 @pytest.mark.parametrize("mode", MODES[1:])
@@ -202,11 +209,8 @@ def test_load_log_with_every_option(tmp_path):
     assert log.formulation == ampc.Formulation.Sparse
     assert log.spline_degree == 2
     np.testing.assert_array_equal(log.knots, [0.0, 0.0, 0.0, 4.5, 9.0, 9.0, 9.0])
-    assert log.Hx.shape == (2, 2) and log.Hu.shape == (2, 1)
-    assert log.Hf.shape == (1, 2)
-    assert log.h_min.shape == (2,) and log.hf_max.shape == (1,)
-    assert log.x_min.shape == (1,) and log.x_soft_l2.shape == (1,)
-    for name in ("R_diag", "R_rate_diag", "u0_slew", "slew_rate"):
+    assert log.x_min.shape == (1,) and log.x_max.shape == (1,)
+    for name in ("u0_slew", "slew_rate"):
         assert getattr(log, name).shape == (1,), name
     assert log.num_steps == 0
 
@@ -239,6 +243,22 @@ def test_load_log_with_each_slew_bound_mode(tmp_path, mode):
         assert log.slew_rate is None
     else:
         np.testing.assert_array_equal(log.slew_rate, [0.25])
+
+
+def test_options_are_logged_by_member_name(tmp_path):
+    options = ampc.Options(
+        input_cost=ampc.InputCostMode.Trajectory,
+        slew_bounds=ampc.SlewBoundMode.ControlPoints,
+    )
+    mpc = ampc.MPC(2, 1, ampc.Parameterization.bspline(10, 2, 4), options)
+    mpc.setSlewRate(slew_rate=np.array([0.25]))
+    ampc.MPCLogger(mpc, tmp_path, 0.1).finalize()
+    with np.load(tmp_path / "log.npz", allow_pickle=False) as data:
+        assert data["meta_opt_input_cost"].item() == "Trajectory"
+        assert data["meta_opt_slew_bounds"].item() == "ControlPoints"
+        assert data["meta_opt_use_input_rate_cost"].item() == 0
+        # weights and constraint matrices are left to addMetadata()
+        assert not any("diag" in key for key in data.files)
 
 
 def test_builtin_keys_are_reserved(tmp_path):

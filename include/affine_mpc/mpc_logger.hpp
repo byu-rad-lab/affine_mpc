@@ -76,8 +76,10 @@ public:
    *   outlive the logger.
    *
    *   The logger automatically captures a snapshot of the MPC object's current
-   *   parameters (dimensions, weights, limits, etc.) at construction. If these
-   *   parameters change later, captureMPCSnapshot() should be called manually.
+   *   parameters (dimensions, options, parameterization, and limits) at
+   *   construction. If the limits change later, call captureMPCSnapshot().
+   *   Weights and other settings are not logged; record them with
+   *   addMetadata() if needed.
    *
    * @param mpc The MPC object from which to log parameters.
    * @param save_dir Directory to save log files. Created if it doesn't exist.
@@ -136,8 +138,9 @@ public:
    *   MPC does not store this).
    * @param loop_time Optional user-measured time (seconds), e.g. of the whole
    *   control loop iteration on hardware. Logged as `loop_time` (-1 when not
-   *   provided). The `mpc_solve_time`, `qp_solve_time`, and `prepare_time`
-   *   of the last solve (see SolveInfo) are logged automatically.
+   *   provided). The `mpc_solve_time`, `qp_solve_time`, `prepare_time`,
+   *   `status`, and `iterations` of the last solve (see SolveInfo) are logged
+   *   automatically.
    * @throws std::logic_error if the MPC solver has not been initialized.
    * @throws std::invalid_argument if x0 does not have size state_dim.
    */
@@ -168,7 +171,7 @@ public:
    * @brief Manually capture a snapshot of an MPC object's current parameters.
    *
    *   This is called automatically in the constructor, but can be re-called if
-   *   weights or limits are updated during the simulation.
+   *   the limits are updated during the simulation.
    */
   void captureMPCSnapshot();
 
@@ -263,6 +266,8 @@ private:
   std::map<std::string, MetadataEntry> metadata_registry_;
 
   double loop_time_, mpc_solve_time_, qp_solve_time_, prepare_time_;
+  // stored as doubles, like every payload
+  double status_, iterations_;
   Eigen::VectorXd x_traj_buf_, u_traj_buf_;
   Eigen::VectorXd states_out_buf_, inputs_out_buf_;
   Eigen::VectorXd ref_states_out_buf_, ref_inputs_out_buf_;
@@ -272,6 +277,8 @@ private:
   std::ofstream mpc_solve_time_bin_;
   std::ofstream qp_solve_time_bin_;
   std::ofstream prepare_time_bin_;
+  std::ofstream status_bin_;
+  std::ofstream iterations_bin_;
   std::ofstream states_bin_;
   std::ofstream inputs_bin_;
   std::ofstream ref_states_bin_;

@@ -58,8 +58,9 @@ IMPORTANT: The logger does not own the MPC object; the MPC instance must outlive
 the logger.
 
 The logger automatically captures a snapshot of the MPC object's current
-parameters (dimensions, weights, limits, etc.) at construction. If these
-parameters change later, captureMPCSnapshot() should be called manually.
+parameters (dimensions, options, parameterization, and limits) at
+construction. If the limits change later, call captureMPCSnapshot(). Weights
+and other settings are not logged; record them with addMetadata() if needed.
 
 The destructor calls finalize() if it has not been manually called.
 
@@ -110,8 +111,9 @@ Args:
         not store this).
     loop_time: Optional user-measured time (seconds), e.g. of the whole control
         loop iteration on hardware. Logged as `loop_time` (-1 when not
-        provided). The `mpc_solve_time`, `qp_solve_time`, and `prepare_time`
-        of the last solve (see SolveInfo) are logged automatically.
+        provided). The `mpc_solve_time`, `qp_solve_time`, `prepare_time`,
+        `status`, and `iterations` of the last solve (see SolveInfo) are logged
+        automatically.
 
 Raises:
     RuntimeError: If the MPC solver has not been initialized.
@@ -168,8 +170,8 @@ Raises:
           R"doc(
 Manually capture a snapshot of an MPC object's current parameters.
 
-This is called automatically in the constructor, but can be re-called if
-weights or limits are updated during the simulation.
+This is called automatically in the constructor, but can be re-called if the
+limits are updated during the simulation.
           )doc");
 
   log.def("finalize", &ampc::MPCLogger::finalize,

@@ -25,13 +25,15 @@ namespace {
 
 // 1: scalar metadata with shape (), string metadata in the NPZ, meta.npz in
 // the NPY and raw directories, and <save_name>_params.yaml
-// 2: opt_min_refined_intervals replaces opt_refined_bound_interval
+// 2: the per-step status and iterations; the snapshot keeps only what is
+// needed to interpret the trajectories (dimensions, options, parameterization,
+// and limits), with the options' enums by name (e.g. ControlPoints)
 constexpr int kLogFormatVersion{2};
 
 // Every key the logger writes itself, whether or not the options log it.
 // addMetadata() rejects them, so load_log() can tell built-in values from user
 // metadata.
-constexpr std::array<std::string_view, 44> kBuiltinKeys{
+constexpr std::array<std::string_view, 31> kBuiltinKeys{
     "log_format_version",
     "t_pred_offsets",
     "ts",
@@ -58,24 +60,11 @@ constexpr std::array<std::string_view, 44> kBuiltinKeys{
     "opt_num_terminal_constraints",
     "u_min",
     "u_max",
-    "Q_diag",
-    "Qf_diag",
-    "R_diag",
-    "R_rate_diag",
     "u0_slew",
     "slew_rate",
     "bounded_states",
     "x_min",
     "x_max",
-    "x_soft_l1",
-    "x_soft_l2",
-    "Hx",
-    "Hu",
-    "h_min",
-    "h_max",
-    "Hf",
-    "hf_min",
-    "hf_max",
 };
 
 bool isBuiltinKey(const std::string& key)
@@ -173,56 +162,12 @@ std::string loggingModeToString(affine_mpc::MPCLogger::Mode mode)
   return "Unknown";
 }
 
-std::string stateBoundModeToString(affine_mpc::StateBoundMode mode)
+// An option's enum by name, as streamed (e.g. ControlPoints)
+template <class Enum> std::string enumName(const Enum value)
 {
-  switch (mode) {
-  case StateBoundMode::Off:
-    return "off";
-  case StateBoundMode::Hard:
-    return "hard";
-  case StateBoundMode::Soft:
-    return "soft";
-  }
-  return "unknown";
-}
-
-std::string inputCostModeToString(affine_mpc::InputCostMode mode)
-{
-  switch (mode) {
-  case InputCostMode::Off:
-    return "off";
-  case InputCostMode::ControlPoints:
-    return "control_points";
-  case InputCostMode::Trajectory:
-    return "trajectory";
-  }
-  return "unknown";
-}
-
-std::string inputBoundModeToString(affine_mpc::InputBoundMode mode)
-{
-  switch (mode) {
-  case InputBoundMode::ControlPoints:
-    return "control_points";
-  case InputBoundMode::Trajectory:
-    return "trajectory";
-  case InputBoundMode::Refined:
-    return "refined";
-  }
-  return "unknown";
-}
-
-std::string slewBoundModeToString(affine_mpc::SlewBoundMode mode)
-{
-  switch (mode) {
-  case SlewBoundMode::Off:
-    return "off";
-  case SlewBoundMode::ControlPoints:
-    return "control_points";
-  case SlewBoundMode::Trajectory:
-    return "trajectory";
-  }
-  return "unknown";
+  std::ostringstream oss;
+  oss << value;
+  return oss.str();
 }
 
 std::string makeShapeString(const std::vector<size_t>& shape)
@@ -270,6 +215,8 @@ MPCLogger::MPCLogger(const MPC* const mpc,
     mpc_solve_time_{0.0},
     qp_solve_time_{0.0},
     prepare_time_{0.0},
+    status_{0.0},
+    iterations_{0.0},
     x_traj_buf_{state_dim_ * horizon_steps_},
     u_traj_buf_{log_control_points ? input_dim_ * num_ctrls_
                                    : input_dim_ * horizon_steps_}
@@ -353,70 +300,36 @@ void MPCLogger::captureMPCSnapshot()
   setBuiltinMetadata("basis", Eigen::VectorXd{Eigen::Map<const Eigen::VectorXd>{
                                   basis.data(), basis.size()}});
 
+  const Options& opts{mpc_->getOptions()};
   setBuiltinMetadata("opt_slew_initial_input",
-                     static_cast<int>(mpc_->getOptions().slew_initial_input));
-  setBuiltinMetadata("opt_slew_bounds",
-                     slewBoundModeToString(mpc_->getOptions().slew_bounds));
+                     static_cast<int>(opts.slew_initial_input));
+  setBuiltinMetadata("opt_slew_bounds", enumName(opts.slew_bounds));
   setBuiltinMetadata("opt_use_input_rate_cost",
-                     static_cast<int>(mpc_->getOptions().use_input_rate_cost));
-  setBuiltinMetadata("opt_input_cost",
-                     inputCostModeToString(mpc_->getOptions().input_cost));
-  setBuiltinMetadata("opt_input_bounds",
-                     inputBoundModeToString(mpc_->getOptions().input_bounds));
-  setBuiltinMetadata("opt_min_refined_intervals",
-                     mpc_->getOptions().min_refined_intervals);
-  setBuiltinMetadata("opt_state_bounds",
-                     stateBoundModeToString(mpc_->getOptions().state_bounds));
+                     static_cast<int>(opts.use_input_rate_cost));
+  setBuiltinMetadata("opt_input_cost", enumName(opts.input_cost));
+  setBuiltinMetadata("opt_input_bounds", enumName(opts.input_bounds));
+  setBuiltinMetadata("opt_min_refined_intervals", opts.min_refined_intervals);
+  setBuiltinMetadata("opt_state_bounds", enumName(opts.state_bounds));
   setBuiltinMetadata("opt_num_general_constraints",
-                     mpc_->getOptions().num_general_constraints);
+                     opts.num_general_constraints);
   setBuiltinMetadata("opt_num_terminal_constraints",
-                     mpc_->getOptions().num_terminal_constraints);
+                     opts.num_terminal_constraints);
 
+  // the limits, to plot alongside the trajectories; weights and constraint
+  // matrices are left to addMetadata(), since they may change during a run
   setBuiltinMetadata("u_min", mpc_->getInputMin());
   setBuiltinMetadata("u_max", mpc_->getInputMax());
-  setBuiltinMetadata("Q_diag", mpc_->getStateWeights());
-  setBuiltinMetadata("Qf_diag", mpc_->getTerminalStateWeights());
-
-  if (mpc_->getOptions().input_cost != InputCostMode::Off)
-    setBuiltinMetadata("R_diag", mpc_->getInputWeights());
-  if (mpc_->getOptions().use_input_rate_cost)
-    setBuiltinMetadata("R_rate_diag", mpc_->getInputRateWeights());
-  if (mpc_->getOptions().slew_initial_input)
+  if (opts.slew_initial_input)
     setBuiltinMetadata("u0_slew", mpc_->getSlewRateInitial());
-  if (mpc_->getOptions().slew_bounds != SlewBoundMode::Off)
+  if (opts.slew_bounds != SlewBoundMode::Off)
     setBuiltinMetadata("slew_rate", mpc_->getSlewRate());
-  if (mpc_->getOptions().state_bounds != StateBoundMode::Off) {
+  if (opts.state_bounds != StateBoundMode::Off) {
     // x_min and x_max have one entry per bounded state
     const std::vector<int>& bounded{mpc_->getBoundedStates()};
     setBuiltinMetadata("bounded_states",
                        std::vector<double>(bounded.begin(), bounded.end()));
     setBuiltinMetadata("x_min", mpc_->getStateMin());
     setBuiltinMetadata("x_max", mpc_->getStateMax());
-  }
-  if (mpc_->getOptions().state_bounds == StateBoundMode::Soft) {
-    setBuiltinMetadata("x_soft_l1", mpc_->getStateBoundL1Penalties());
-    setBuiltinMetadata("x_soft_l2", mpc_->getStateBoundL2Penalties());
-  }
-  // constraint matrices are stored row-major (reshape to rows x state_dim or
-  // rows x input_dim)
-  auto rowMajor = [](const Eigen::MatrixXd& mat) {
-    std::vector<double> values;
-    values.reserve(static_cast<size_t>(mat.size()));
-    for (Eigen::Index i{0}; i < mat.rows(); ++i)
-      for (Eigen::Index j{0}; j < mat.cols(); ++j)
-        values.push_back(mat(i, j));
-    return values;
-  };
-  if (mpc_->getOptions().num_general_constraints > 0) {
-    setBuiltinMetadata("Hx", rowMajor(mpc_->getGeneralConstraintStateMatrix()));
-    setBuiltinMetadata("Hu", rowMajor(mpc_->getGeneralConstraintInputMatrix()));
-    setBuiltinMetadata("h_min", mpc_->getGeneralConstraintMin());
-    setBuiltinMetadata("h_max", mpc_->getGeneralConstraintMax());
-  }
-  if (mpc_->getOptions().num_terminal_constraints > 0) {
-    setBuiltinMetadata("Hf", rowMajor(mpc_->getTerminalConstraintMatrix()));
-    setBuiltinMetadata("hf_min", mpc_->getTerminalConstraintMin());
-    setBuiltinMetadata("hf_max", mpc_->getTerminalConstraintMax());
   }
 }
 
@@ -463,6 +376,8 @@ void MPCLogger::logStep(double t,
   mpc_solve_time_ = info.mpc_solve_time;
   qp_solve_time_ = info.qp_solve_time;
   prepare_time_ = info.prepare_time;
+  status_ = static_cast<double>(info.status);
+  iterations_ = info.iterations;
 
   mpc_->getPredictedStateTrajectory(x_traj_buf_);
   const bool strided_input_ref{log_ref_inputs_ && !ref_inputs_control_points_};
@@ -559,6 +474,8 @@ void MPCLogger::initRawFiles()
   open_bin(mpc_solve_time_bin_, "mpc_solve_time");
   open_bin(qp_solve_time_bin_, "qp_solve_time");
   open_bin(prepare_time_bin_, "prepare_time");
+  open_bin(status_bin_, "status");
+  open_bin(iterations_bin_, "iterations");
   open_bin(states_bin_, "states");
   open_bin(inputs_bin_, "inputs");
   open_bin(ref_states_bin_, "ref_states");
@@ -579,6 +496,8 @@ void MPCLogger::closeRawFiles()
   mpc_solve_time_bin_.close();
   qp_solve_time_bin_.close();
   prepare_time_bin_.close();
+  status_bin_.close();
+  iterations_bin_.close();
   states_bin_.close();
   inputs_bin_.close();
   ref_states_bin_.close();
@@ -596,8 +515,8 @@ std::vector<MPCLogger::PayloadEntry> MPCLogger::buildPayloadEntries() const
 
   std::vector<PayloadEntry> payloads;
   payloads.push_back({"time", rawDataPath("time"), rawHeaderPath("time"), {N}});
-  for (const char* name :
-       {"loop_time", "mpc_solve_time", "qp_solve_time", "prepare_time"})
+  for (const char* name : {"loop_time", "mpc_solve_time", "qp_solve_time",
+                           "prepare_time", "status", "iterations"})
     payloads.push_back({name, rawDataPath(name), rawHeaderPath(name), {N}});
 
   if (K == 1) {
@@ -888,6 +807,9 @@ void MPCLogger::writeStep(double t)
                            sizeof(double));
   prepare_time_bin_.write(reinterpret_cast<const char*>(&prepare_time_),
                           sizeof(double));
+  status_bin_.write(reinterpret_cast<const char*>(&status_), sizeof(double));
+  iterations_bin_.write(reinterpret_cast<const char*>(&iterations_),
+                        sizeof(double));
   writeBinary(states_bin_, states_out_buf_);
   writeBinary(inputs_bin_, inputs_out_buf_);
   writeBinary(ref_states_bin_, ref_states_out_buf_);

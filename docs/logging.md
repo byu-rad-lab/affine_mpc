@@ -116,6 +116,8 @@ Common arrays in the `.npy` or `.npz` outputs include:
 - `qp_solve_time`: `(N,)` time the QP solver spent solving (`SolveInfo.qp_solve_time`; for OSQP, zero if it is built without profiling)
 - `prepare_time`: `(N,)` total time of the `prepare()` calls before each solve (`SolveInfo.prepare_time`, zero when `prepare()` is not used)
 - `loop_time`: `(N,)` optional user-measured time passed to `logStep()`, e.g. of the whole control loop on hardware (`-1` when not provided)
+- `status`: `(N,)` the `SolveStatus` of each solve, as its integer value (`SolveInfo.status`), so failed or inaccurate solves show up in the log
+- `iterations`: `(N,)` the solver iterations of each solve (`SolveInfo.iterations`)
 - `meta_*`: the metadata, with ints, doubles, and strings as 0-d arrays (read them with `.item()`) and vectors as 1-d float64 arrays; `meta.npz` holds the same arrays for the `.npy` and raw outputs
 
 The logged `states` start at the current state `x0` passed to `logStep()` (prediction step $k = 0$), followed by the predicted states.
@@ -134,21 +136,21 @@ Here:
 
 ## Metadata
 
-The logger records configuration metadata such as:
+The logger records what is needed to interpret the logged data:
 
 - dimensions
 - formulation (`formulation`: `condensed` or `sparse`)
 - parameterization type (`bspline` or `custom`)
 - B-spline degree and knot vector
 - the sampled basis for every parameterization, flattened row by row (reshape `meta_basis` to `(horizon_steps, num_control_points)`); the input at step $k$ is `basis[k] @ control_points`, so logged control points can be evaluated without affine_mpc
-- the `Options` fields (`opt_*`), with the input cost mode as `opt_input_cost` (`off`, `control_points`, or `trajectory`) and the bound modes as `opt_input_bounds` (`control_points`, `trajectory`, or `refined`, with `opt_min_refined_intervals`), `opt_state_bounds` (`off`, `hard`, or `soft`), and `opt_slew_bounds` (`off`, `control_points`, or `trajectory`)
-- limits
-- slew rates (`u0_slew`, and `slew_rate` per sample step)
-- weights
-- bounded states and soft-bound penalties (`bounded_states`, `x_soft_l1`, `x_soft_l2`)
-- general and terminal constraints (`Hx`, `Hu`, `h_min`, `h_max`, `Hf`, `hf_min`, `hf_max`), with the matrices flattened row by row
+- the `Options` fields (`opt_<field>`), with enums by member name (e.g. `opt_input_cost: ControlPoints`) and bools as 0 or 1, and `bounded_states`
+- the limits, to plot alongside the trajectories: `u_min`, `u_max`, the slew rates (`u0_slew`, and `slew_rate` per sample step) when enabled, and with state bounds `x_min` and `x_max` (one entry per bounded state)
 - prediction stride
 - logging mode
+
+The limits are captured when the logger is constructed; call `captureMPCSnapshot()` after changing them.
+Weights, penalties, and constraint matrices are not logged, since they may change during a run and a snapshot would not show it.
+Record the values you want to keep, such as the weights of a tuning run, with `addMetadata()` (below).
 
 The YAML file (`<save_name>_params.yaml`, or `params.yaml` inside `<save_name>_raw/`) holds every entry, one `key: value` per line.
 It is meant for reading, so doubles have 6 significant digits unless `addMetadata()` is given a precision, while the binary metadata keeps the exact values.
@@ -158,12 +160,14 @@ You can also append custom metadata, under any key the logger does not write its
 
 ```python
 logger.addMetadata("example_name", "mass_spring_damper")
+logger.addMetadata("Q_diag", Q_diag)  # e.g. the weights of a tuning run
 ```
 
 or in C++:
 
 ```cpp
 logger.addMetadata("example_name", std::string{"mass_spring_damper"});
+logger.addMetadata("Q_diag", Q_diag);
 ```
 
 ## Loading Logs in Python
@@ -191,14 +195,18 @@ log.x, log.u    # (N, n) and (N, m) state and applied input at each step
 log.ts, log.state_dim, log.u_max
 log.formulation            # ampc.Formulation.Condensed
 log.options.input_cost     # ampc.InputCostMode.ControlPoints
-log.R_diag                 # None without an input cost
+log.x_min                  # None without state bounds
+
+# the solver's result at each step
+(log.status != ampc.SolveStatus.Success.value).sum()  # failed or inaccurate solves
+log.iterations
 
 # metadata added with addMetadata()
 log.meta["example_name"]
 ```
 
 Given `save_dir`, it reads `<save_name>.npz`, `<save_name>_npy/`, or `<save_name>_raw/`, whichever exists (pass `name=` for a `save_name` other than `log`); it raises `ValueError` if more than one does, and you can pass the artifact itself instead.
-The array fields (`time`, `loop_time`, `mpc_solve_time`, `qp_solve_time`, `prepare_time`, `states`, `ref_states`, `inputs`, `ref_inputs`) have the names and shapes listed above, with `ref_inputs` set to `None` without an input cost.
+The array fields (`time`, `loop_time`, `mpc_solve_time`, `qp_solve_time`, `prepare_time`, `status`, `iterations`, `states`, `ref_states`, `inputs`, `ref_inputs`) have the names and shapes listed above, with `status` and `iterations` as int64 and `ref_inputs` set to `None` without an input cost.
 
 The properties give the logged data in one form, whatever the stride and `log_control_points`:
 
@@ -214,7 +222,7 @@ Every built-in metadata value is an attribute of the same name, read exactly fro
 - the logger settings `ts`, `prediction_stride`, `log_control_points`, and `logging_mode` (an `MPCLogger.Mode`); `t_pred_offsets` is left out, since `t_pred` holds the same times
 - the dimensions, `formulation` (a `Formulation`), and `parameterization_type` (a `Parameterization.Type`), with `spline_degree` and `knots` for a B-spline, and `basis`, reshaped to `(horizon_steps, num_control_points)`
 - `options`, an `Options` rebuilt from the `opt_*` values and `bounded_states`
-- the limits, weights, slew rates, soft-bound penalties, and constraints, with the constraint matrices reshaped to one row per constraint; those that depend on an option, such as `R_diag` or `Hx`, are `None` when the option leaves them out
+- the limits; those that depend on an option, such as `slew_rate` or `x_min`, are `None` when the option leaves them out
 
 `meta` holds only the metadata added with `addMetadata()`: keys have no `meta_` prefix, scalars are Python `int`, `float`, or `str`, and vectors are float64 arrays.
 `load_log()` reads the `log_format_version` of this affine_mpc only and raises `ValueError` for others, including logs from earlier releases, which have none; read those with `numpy.load()`.
@@ -256,4 +264,4 @@ The logged control points are `(N, nc, m)` whatever the stride, so with many con
 - Use `prediction_stride > 1` for long simulations if file size becomes large
 - Use `RawRecoverable` for the strongest crash-recovery guarantees
 - Use `NpzUncompressed` when faster finalization matters more than archive size
-- Use `load_log()` rather than reading the files directly; it handles the shape rules and metadata types, and keeps reading older logs when the layout changes
+- Use `load_log()` rather than reading the files directly; it handles the shape rules and metadata types

@@ -161,11 +161,14 @@ TEST_F(MPCLoggerTest, AddMetadataRejectsBuiltinKeys)
 {
   ampc::MPCLogger logger(mpc_.get(), test_dir_, 0.1);
   // reserved whether or not the options log them
-  for (const char* key : {"ts", "u_max", "opt_input_cost", "x_min", "Hf"}) {
+  for (const char* key :
+       {"ts", "u_max", "opt_input_cost", "x_min", "slew_rate"}) {
     SCOPED_TRACE(key);
     EXPECT_THROW(logger.addMetadata(key, 1.0), std::invalid_argument);
   }
   EXPECT_NO_THROW(logger.addMetadata("my_ts", 1.0));
+  // the logger does not record weights, so they are free for the user
+  EXPECT_NO_THROW(logger.addMetadata("R_diag", Eigen::VectorXd::Ones(1)));
   logger.finalize();
 }
 
@@ -303,9 +306,9 @@ TEST(MPCLoggerOptionsTest, givenStateBoundMode_RecordsMode)
   const fs::path test_dir{uniqueTempDir("mpc_logger_state_bounds")};
   const auto param{ampc::Parameterization::linearInterp(5, 2)};
   for (const auto& [mode, name] :
-       {std::pair{ampc::StateBoundMode::Off, "off"},
-        std::pair{ampc::StateBoundMode::Hard, "hard"},
-        std::pair{ampc::StateBoundMode::Soft, "soft"}}) {
+       {std::pair{ampc::StateBoundMode::Off, "Off"},
+        std::pair{ampc::StateBoundMode::Hard, "Hard"},
+        std::pair{ampc::StateBoundMode::Soft, "Soft"}}) {
     SCOPED_TRACE(name);
     fs::remove_all(test_dir);
     ampc::MPC mpc{2, 1, param, ampc::Options{.state_bounds = mode}};
@@ -328,9 +331,9 @@ TEST(MPCLoggerOptionsTest, givenInputBoundMode_RecordsMode)
   const fs::path test_dir{uniqueTempDir("mpc_logger_input_bounds")};
   const auto param{ampc::Parameterization::bspline(5, 2, 3)};
   for (const auto& [mode, name] :
-       {std::pair{ampc::InputBoundMode::ControlPoints, "control_points"},
-        std::pair{ampc::InputBoundMode::Trajectory, "trajectory"},
-        std::pair{ampc::InputBoundMode::Refined, "refined"}}) {
+       {std::pair{ampc::InputBoundMode::ControlPoints, "ControlPoints"},
+        std::pair{ampc::InputBoundMode::Trajectory, "Trajectory"},
+        std::pair{ampc::InputBoundMode::Refined, "Refined"}}) {
     SCOPED_TRACE(name);
     fs::remove_all(test_dir);
     ampc::MPC mpc{
@@ -356,10 +359,10 @@ TEST(MPCLoggerOptionsTest, givenInputCostMode_RecordsMode)
 {
   const fs::path test_dir{uniqueTempDir("mpc_logger_input_cost")};
   const auto param{ampc::Parameterization::bspline(5, 2, 3)};
-  for (const auto& [mode, name, use_input_cost] :
-       {std::tuple{ampc::InputCostMode::Off, "off", 0},
-        std::tuple{ampc::InputCostMode::ControlPoints, "control_points", 1},
-        std::tuple{ampc::InputCostMode::Trajectory, "trajectory", 1}}) {
+  for (const auto& [mode, name] :
+       {std::pair{ampc::InputCostMode::Off, "Off"},
+        std::pair{ampc::InputCostMode::ControlPoints, "ControlPoints"},
+        std::pair{ampc::InputCostMode::Trajectory, "Trajectory"}}) {
     SCOPED_TRACE(name);
     fs::remove_all(test_dir);
     ampc::MPC mpc{2, 1, param, ampc::Options{.input_cost = mode}};
@@ -373,8 +376,8 @@ TEST(MPCLoggerOptionsTest, givenInputCostMode_RecordsMode)
               std::string::npos)
         << params;
     EXPECT_EQ(params.find("opt_use_input_cost"), std::string::npos);
-    EXPECT_EQ(params.find("R_diag") != std::string::npos, use_input_cost == 1)
-        << params;
+    // weights are not logged
+    EXPECT_EQ(params.find("R_diag"), std::string::npos) << params;
   }
   fs::remove_all(test_dir);
 }
@@ -384,9 +387,9 @@ TEST(MPCLoggerOptionsTest, givenSlewOptions_RecordsModeAndSlewRates)
   const fs::path test_dir{uniqueTempDir("mpc_logger_slew")};
   const auto param{ampc::Parameterization::linearInterp(5, 3)};
   for (const auto& [mode, name] :
-       {std::pair{ampc::SlewBoundMode::Off, "off"},
-        std::pair{ampc::SlewBoundMode::ControlPoints, "control_points"},
-        std::pair{ampc::SlewBoundMode::Trajectory, "trajectory"}}) {
+       {std::pair{ampc::SlewBoundMode::Off, "Off"},
+        std::pair{ampc::SlewBoundMode::ControlPoints, "ControlPoints"},
+        std::pair{ampc::SlewBoundMode::Trajectory, "Trajectory"}}) {
     SCOPED_TRACE(name);
     const bool enabled{mode != ampc::SlewBoundMode::Off};
     fs::remove_all(test_dir);

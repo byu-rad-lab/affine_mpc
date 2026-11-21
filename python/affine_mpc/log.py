@@ -4,6 +4,7 @@ Load logs written by MPCLogger.
 
 from __future__ import annotations
 
+import enum
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,13 +15,10 @@ from numpy.typing import NDArray
 
 from ._bindings import (
     Formulation,
-    InputBoundMode,
     InputCostMode,
     MPCLogger,
     Options,
     Parameterization,
-    SlewBoundMode,
-    StateBoundMode,
 )
 
 __all__ = ["MPCLog", "load_log"]
@@ -40,8 +38,8 @@ class MPCLog:
     steps, `K` logged prediction samples, `n` states, `m` inputs, and `nc`
     control points; the properties give the same data in fixed shapes. Every
     value the logger records about itself and the MPC is an attribute, and
-    `meta` holds only the metadata added with `MPCLogger.addMetadata()`.
-    Attributes for values that depend on an option are None when the option
+    `meta` holds only the metadata added with `MPCLogger.addMetadata()` (such
+    as weights, which the logger does not record). Attributes for values that depend on an option are None when the option
     leaves them out.
     """
 
@@ -56,6 +54,11 @@ class MPCLog:
     """(N,) time the QP solver spent solving"""
     prepare_time: ArrayF
     """(N,) time of the prepare() calls before each solve"""
+    status: NDArray[np.int64]
+    """(N,) SolveStatus of each solve, as its value (compare with
+    SolveStatus.Success.value)"""
+    iterations: NDArray[np.int64]
+    """(N,) solver iterations of each solve"""
     states: ArrayF
     """(N, K, n), or (N, n) with prediction_stride 0; starts at x0"""
     ref_states: ArrayF
@@ -92,12 +95,6 @@ class MPCLog:
     basis[k] @ control_points"""
     u_min: ArrayF
     u_max: ArrayF
-    Q_diag: ArrayF
-    Qf_diag: ArrayF
-    R_diag: ArrayF | None = None
-    """with an input cost"""
-    R_rate_diag: ArrayF | None = None
-    """with options.use_input_rate_cost"""
     u0_slew: ArrayF | None = None
     """with options.slew_initial_input"""
     slew_rate: ArrayF | None = None
@@ -106,20 +103,6 @@ class MPCLog:
     """with state bounds, one entry per state in options.bounded_states"""
     x_max: ArrayF | None = None
     """with state bounds, one entry per state in options.bounded_states"""
-    x_soft_l1: ArrayF | None = None
-    """with soft state bounds"""
-    x_soft_l2: ArrayF | None = None
-    """with soft state bounds"""
-    Hx: ArrayF | None = None
-    """(num_general_constraints, n), with general constraints"""
-    Hu: ArrayF | None = None
-    """(num_general_constraints, m), with general constraints"""
-    h_min: ArrayF | None = None
-    h_max: ArrayF | None = None
-    Hf: ArrayF | None = None
-    """(num_terminal_constraints, n), with terminal constraints"""
-    hf_min: ArrayF | None = None
-    hf_max: ArrayF | None = None
 
     # user metadata and source
     meta: dict[str, Any]
@@ -275,6 +258,8 @@ _DATA_FIELDS = (
     "mpc_solve_time",
     "qp_solve_time",
     "prepare_time",
+    "status",
+    "iterations",
     "states",
     "ref_states",
     "inputs",
@@ -289,8 +274,10 @@ def _vector(value: np.ndarray) -> ArrayF:
     return np.asarray(value, dtype=np.float64)
 
 
+# per-step arrays logged as float64 that hold integers
+_INT_FIELDS = ("status", "iterations")
 # converters for the built-in metadata that becomes an attribute of the same
-# name; the opt_* keys and bounded_states become MPCLog.options, and the
+# name; the opt_<field> keys and bounded_states become MPCLog.options, and the
 # _UNUSED keys are for readers without this module
 _BUILTIN: dict[str, Callable[[np.ndarray], Any]] = {
     "log_format_version": int,
@@ -312,55 +299,33 @@ _BUILTIN: dict[str, Callable[[np.ndarray], Any]] = {
     "basis": _vector,
     **{
         key: _vector
-        for key in (
-            "u_min",
-            "u_max",
-            "Q_diag",
-            "Qf_diag",
-            "R_diag",
-            "R_rate_diag",
-            "u0_slew",
-            "slew_rate",
-            "x_min",
-            "x_max",
-            "x_soft_l1",
-            "x_soft_l2",
-            "Hx",
-            "Hu",
-            "h_min",
-            "h_max",
-            "Hf",
-            "hf_min",
-            "hf_max",
-        )
+        for key in ("u_min", "u_max", "u0_slew", "slew_rate", "x_min", "x_max")
     },
 }
-_OPTIONS: dict[str, tuple[str, Callable[[np.ndarray], Any]]] = {
-    "opt_input_cost": (
-        "input_cost",
-        lambda v: InputCostMode.__members__[_pascal(str(v))],
-    ),
-    "opt_use_input_rate_cost": ("use_input_rate_cost", bool),
-    "opt_input_bounds": (
-        "input_bounds",
-        lambda v: InputBoundMode.__members__[_pascal(str(v))],
-    ),
-    "opt_min_refined_intervals": ("min_refined_intervals", int),
-    "opt_slew_initial_input": ("slew_initial_input", bool),
-    "opt_slew_bounds": (
-        "slew_bounds",
-        lambda v: SlewBoundMode.__members__[_pascal(str(v))],
-    ),
-    "opt_state_bounds": (
-        "state_bounds",
-        lambda v: StateBoundMode.__members__[_pascal(str(v))],
-    ),
-    "bounded_states": ("bounded_states", lambda v: [int(i) for i in v]),
-    "opt_num_general_constraints": ("num_general_constraints", int),
-    "opt_num_terminal_constraints": ("num_terminal_constraints", int),
+_OPTION_PREFIX = "opt_"
+# the Options fields logged as opt_<field>, from the field types (enums by
+# member name, bools as 0 or 1), so a new field needs no change here
+_OPTION_TYPES: dict[str, type] = {
+    name: type(getattr(Options(), name))
+    for name in dir(Options())
+    if not name.startswith("_") and name != "bounded_states"
 }
+
+
+def _option(name: str, value: np.ndarray) -> Any:
+    kind = _OPTION_TYPES[name]
+    if issubclass(kind, enum.Enum):
+        return kind.__members__[str(value)]
+    return kind(value.item())
+
+
 _UNUSED = frozenset({"t_pred_offsets"})
-BUILTIN_KEYS = frozenset(_BUILTIN) | frozenset(_OPTIONS) | _UNUSED
+BUILTIN_KEYS = (
+    frozenset(_BUILTIN)
+    | frozenset(_OPTION_PREFIX + name for name in _OPTION_TYPES)
+    | {"bounded_states"}
+    | _UNUSED
+)
 """Metadata keys MPCLogger writes itself (addMetadata() rejects them)."""
 
 
@@ -387,25 +352,25 @@ def _make_log(
         )
 
     fields: dict[str, Any] = {f: arrays[f] for f in _DATA_FIELDS}
+    for f in _INT_FIELDS:
+        fields[f] = np.asarray(fields[f], dtype=np.int64)
     fields["ref_inputs"] = arrays.get("ref_inputs")
     options: dict[str, Any] = {}
     meta: dict[str, Any] = {}
     for key, value in raw_meta.items():
+        option = key[len(_OPTION_PREFIX) :]
         if key in _BUILTIN:
             fields[key] = _BUILTIN[key](value)
-        elif key in _OPTIONS:
-            option, convert = _OPTIONS[key]
-            options[option] = convert(value)
+        elif key.startswith(_OPTION_PREFIX) and option in _OPTION_TYPES:
+            options[option] = _option(option, value)
+        elif key == "bounded_states":
+            options[key] = [int(i) for i in value]
         elif key in _UNUSED:
             pass
         else:
             meta[key] = value.item() if value.ndim == 0 else value
 
-    # matrices are logged row by row
-    n, m = fields["state_dim"], fields["input_dim"]
-    for key, cols in (("Hx", n), ("Hu", m), ("Hf", n)):
-        if key in fields:
-            fields[key] = fields[key].reshape(-1, cols)
+    # the basis is logged row by row
     fields["basis"] = fields["basis"].reshape(-1, fields["num_control_points"])
 
     return MPCLog(

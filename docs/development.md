@@ -262,6 +262,9 @@ Bump both together, and add a line to the version list above `kLogFormatVersion`
 Later format changes before the next release keep that version and extend its line in the list, so every released version names one format.
 Until 1.0, the loader reads only the current version, without paths for older formats, and the release notes list the change under **Logging and printing**.
 
+The logger records only the per-step data and what is needed to interpret it (dimensions, options, parameterization, and limits), so most features need no logger change.
+A new `Options` field needs an `opt_<field>` entry in `captureMPCSnapshot()` and `kBuiltinKeys` (`src/mpc_logger.cpp`); `load_log()` converts it from the field's type (enums by member name), so `log.py` needs no change.
+
 ## Making a Release
 
 Changes go into `main`, and a release is a tag on `main`: a release PR bumps the versions, and publishing the GitHub release uploads the wheels and sdist to PyPI.
