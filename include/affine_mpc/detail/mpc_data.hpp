@@ -37,8 +37,8 @@ enum class DataChange : std::uint16_t
 {
   ModelOffset = 1 << 0, ///< model offset `wd` (QP vectors only)
   Model = 1 << 1,       ///< model matrices `Ad`, `Bd` (QP matrices)
-  /// cost weights `Q`, `Q_f`, `R`, `R_rate`, and the soft state bound
-  /// penalties (cost matrix and vector)
+  /// cost weights `Q`, `Q_f`, `R`, `R_rate`, and the penalties of the soft
+  /// state bounds and constraints (cost matrix and vector)
   Weights = 1 << 2,
   References = 1 << 3, ///< state and input references (cost vector)
   /// input and state limits, slew rates, general and terminal constraint
@@ -138,6 +138,41 @@ inline std::vector<int> boundedStates(const Options& opts, int state_dim)
   return all;
 }
 
+/// @brief Internal: general constraints h_min <= Hx x_k + Hu u_k <= h_max at
+///   every step, the hard or the soft ones (p rows each).
+struct GeneralConstraintData
+{
+  GeneralConstraintData() = default;
+  GeneralConstraintData(int p, int state_dim, int input_dim) :
+      Hx{Eigen::MatrixXd::Zero(p, state_dim)},
+      Hu{Eigen::MatrixXd::Zero(p, input_dim)},
+      h_min{Eigen::VectorXd::Constant(
+          p, -std::numeric_limits<double>::infinity())},
+      h_max{
+          Eigen::VectorXd::Constant(p, std::numeric_limits<double>::infinity())}
+  {}
+
+  Eigen::MatrixXd Hx, Hu;
+  Eigen::VectorXd h_min, h_max;
+};
+
+/// @brief Internal: terminal constraints hf_min <= Hf x_T <= hf_max, the hard
+///   or the soft ones (p rows each).
+struct TerminalConstraintData
+{
+  TerminalConstraintData() = default;
+  TerminalConstraintData(int p, int state_dim) :
+      Hf{Eigen::MatrixXd::Zero(p, state_dim)},
+      hf_min{Eigen::VectorXd::Constant(
+          p, -std::numeric_limits<double>::infinity())},
+      hf_max{
+          Eigen::VectorXd::Constant(p, std::numeric_limits<double>::infinity())}
+  {}
+
+  Eigen::MatrixXd Hf;
+  Eigen::VectorXd hf_min, hf_max;
+};
+
 /**
  * @struct MPCData
  * @brief Internal: the MPC problem as set through the MPC setters (model,
@@ -197,19 +232,14 @@ struct MPCData
         x_soft_l2.setZero(num_bounded);
       }
     }
-    if (opts.num_general_constraints > 0) {
-      const int p{opts.num_general_constraints};
-      Hx.setZero(p, state_dim);
-      Hu.setZero(p, input_dim);
-      h_min.setConstant(p, -inf);
-      h_max.setConstant(p, inf);
-    }
-    if (opts.num_terminal_constraints > 0) {
-      const int p{opts.num_terminal_constraints};
-      Hf.setZero(p, state_dim);
-      hf_min.setConstant(p, -inf);
-      hf_max.setConstant(p, inf);
-    }
+    general_hard = {opts.num_general_constraints_hard, state_dim, input_dim};
+    general_soft = {opts.num_general_constraints_soft, state_dim, input_dim};
+    h_soft_l1.setZero(opts.num_general_constraints_soft);
+    h_soft_l2.setZero(opts.num_general_constraints_soft);
+    terminal_hard = {opts.num_terminal_constraints_hard, state_dim};
+    terminal_soft = {opts.num_terminal_constraints_soft, state_dim};
+    hf_soft_l1.setZero(opts.num_terminal_constraints_soft);
+    hf_soft_l2.setZero(opts.num_terminal_constraints_soft);
   }
 
   static constexpr double inf{std::numeric_limits<double>::infinity()};
@@ -246,14 +276,14 @@ struct MPCData
   /// previous input (`slew_initial_input` or `use_input_rate_cost`)
   Eigen::VectorXd u_prev;
 
-  /// general constraints h_min <= Hx x_k + Hu u_k <= h_max at every step
-  /// (`num_general_constraints` rows each)
-  Eigen::MatrixXd Hx, Hu;
-  Eigen::VectorXd h_min, h_max;
-  /// terminal constraints hf_min <= Hf x_T <= hf_max
-  /// (`num_terminal_constraints` rows each)
-  Eigen::MatrixXd Hf;
-  Eigen::VectorXd hf_min, hf_max;
+  /// general constraints (empty without them)
+  GeneralConstraintData general_hard, general_soft;
+  /// L1 and L2 penalties on the slack of each soft general constraint
+  Eigen::VectorXd h_soft_l1, h_soft_l2;
+  /// terminal constraints (empty without them)
+  TerminalConstraintData terminal_hard, terminal_soft;
+  /// L1 and L2 penalties on the slack of each soft terminal constraint
+  Eigen::VectorXd hf_soft_l1, hf_soft_l2;
 
   /// the initial state of the last solve() (X0, set by MPC before the QP
   /// parts that depend on it are updated)

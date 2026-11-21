@@ -69,10 +69,13 @@ const Options& validateOptions(const Options& opts,
   if (opts.min_refined_intervals < 0)
     throw std::invalid_argument(
         "[MPC::validateOptions] min_refined_intervals must not be negative.");
-  if (opts.num_general_constraints < 0 || opts.num_terminal_constraints < 0)
+  if (opts.num_general_constraints_hard < 0
+      || opts.num_general_constraints_soft < 0
+      || opts.num_terminal_constraints_hard < 0
+      || opts.num_terminal_constraints_soft < 0)
     throw std::invalid_argument(
-        "[MPC::validateOptions] num_general_constraints and "
-        "num_terminal_constraints must be non-negative.");
+        "[MPC::validateOptions] The numbers of general and terminal "
+        "constraints must be non-negative.");
   if (opts.slew_bounds == SlewBoundMode::ControlPoints
       && param.type != Parameterization::Type::BSpline)
     throw std::invalid_argument(
@@ -93,6 +96,19 @@ void validateSize(Index size,
     throw std::invalid_argument(std::string{"[MPC::"} + func + "] " + name
                                 + " must have size " + std::to_string(expected)
                                 + ", got " + std::to_string(size) + ".");
+}
+
+// Penalties of soft limits or constraints: `size` each, non-negative
+void validatePenalties(const Ref<const VectorXd>& l1,
+                       const Ref<const VectorXd>& l2,
+                       const Index size,
+                       const char* func)
+{
+  validateSize(l1.size(), size, func, "l1");
+  validateSize(l2.size(), size, func, "l2");
+  if (l1.minCoeff() < 0.0 || l2.minCoeff() < 0.0)
+    throw std::invalid_argument(std::string{"[MPC::"} + func
+                                + "] Penalties must be non-negative.");
 }
 
 void validateShape(const Ref<const MatrixXd>& mat,
@@ -224,6 +240,63 @@ void storeTerminalWeight(const Ref<const MatrixXd>& Qf, MatrixXd& dst)
   }
 }
 
+// Validate and store general constraints; returns whether Hx or Hu changed
+bool setGeneralConstraintData(detail::GeneralConstraintData& c,
+                              const Ref<const MatrixXd>& Hx,
+                              const Ref<const MatrixXd>& Hu,
+                              const Ref<const VectorXd>& h_min,
+                              const Ref<const VectorXd>& h_max,
+                              const char* func)
+{
+  const Index p{c.Hx.rows()};
+  validateShape(Hx, p, c.Hx.cols(), func, "Hx");
+  validateShape(Hu, p, c.Hu.cols(), func, "Hu");
+  validateSize(h_min.size(), p, func, "h_min");
+  validateSize(h_max.size(), p, func, "h_max");
+  if ((h_min.array() > h_max.array()).any())
+    throw std::invalid_argument(std::string{"[MPC::"} + func
+                                + "] h_min cannot be greater than h_max.");
+  c.h_min = h_min;
+  c.h_max = h_max;
+  // new matrices refactor, so only report them when they changed
+  if (c.Hx == Hx && c.Hu == Hu)
+    return false;
+  c.Hx = Hx;
+  c.Hu = Hu;
+  return true;
+}
+
+// Validate and store terminal constraints; returns whether Hf changed
+bool setTerminalConstraintData(detail::TerminalConstraintData& c,
+                               const Ref<const MatrixXd>& Hf,
+                               const Ref<const VectorXd>& hf_min,
+                               const Ref<const VectorXd>& hf_max,
+                               const char* func)
+{
+  const Index p{c.Hf.rows()};
+  validateShape(Hf, p, c.Hf.cols(), func, "Hf");
+  validateSize(hf_min.size(), p, func, "hf_min");
+  validateSize(hf_max.size(), p, func, "hf_max");
+  if ((hf_min.array() > hf_max.array()).any())
+    throw std::invalid_argument(std::string{"[MPC::"} + func
+                                + "] hf_min cannot be greater than hf_max.");
+  c.hf_min = hf_min;
+  c.hf_max = hf_max;
+  if (c.Hf == Hf)
+    return false;
+  c.Hf = Hf;
+  return true;
+}
+
+// Throw if the constraints a setter or getter names are not enabled
+void requireConstraints(const int count, const char* func, const char* option)
+{
+  if (count == 0)
+    throw std::logic_error(std::string{"[MPC::"} + func
+                           + "] Constraints are not enabled (" + option
+                           + " is zero).");
+}
+
 } // namespace
 
 MPC::MPC(int state_dim,
@@ -251,8 +324,12 @@ MPC::MPC(int state_dim,
     u_lims_set_{false},
     x_lims_set_{false},
     x_penalties_set_{false},
-    general_set_{false},
-    terminal_set_{false},
+    general_hard_set_{false},
+    general_soft_set_{false},
+    terminal_hard_set_{false},
+    terminal_soft_set_{false},
+    general_penalties_set_{false},
+    terminal_penalties_set_{false},
     slew0_rate_set_{false},
     slew_rate_set_{false},
     solver_initialized_{false},
@@ -378,8 +455,14 @@ std::vector<QPBlock> MPC::getQPVariableBlocks() const
   std::vector<QPBlock> blocks{{"control_points", 0, num_ctrl}};
   if (own > num_ctrl)
     blocks.push_back({"states", num_ctrl, own - num_ctrl});
-  if (qp_builder_->numVariables() > own)
-    blocks.push_back({"state_slacks", own, qp_builder_->numVariables() - own});
+  const detail::SlackBlocks& s{qp_builder_->slackBlocks()};
+  for (const auto& [name, block] :
+       {std::pair<const char*, detail::VarBlock>{"state_slacks",
+                                                 s.state_bounds},
+        {"general_slacks", s.general_constraints},
+        {"terminal_slacks", s.terminal_constraints}})
+    if (block.size > 0)
+      blocks.push_back({name, block.offset, block.size});
   return blocks;
 }
 
@@ -394,7 +477,9 @@ std::vector<QPBlock> MPC::getQPConstraintBlocks() const
         {"slew_bounds", c.slew_bounds},
         {"state_bounds", c.state_bounds},
         {"general_constraints", c.general_constraints},
-        {"terminal_constraints", c.terminal_constraints}})
+        {"soft_general_constraints", c.soft_general_constraints},
+        {"terminal_constraints", c.terminal_constraints},
+        {"soft_terminal_constraints", c.soft_terminal_constraints}})
     if (block.size > 0)
       blocks.push_back({name, block.offset, block.size});
   return blocks;
@@ -428,10 +513,24 @@ void MPC::checkSetup(const char* caller, const char* action) const
     missing("State limits", " (state_bounds is Hard or Soft)");
   if (opts_.state_bounds == StateBoundMode::Soft && !x_penalties_set_)
     missing("State bound penalties", " (state_bounds is Soft)");
-  if (opts_.num_general_constraints > 0 && !general_set_)
-    missing("General constraints", " (num_general_constraints is positive)");
-  if (opts_.num_terminal_constraints > 0 && !terminal_set_)
-    missing("Terminal constraints", " (num_terminal_constraints is positive)");
+  if (opts_.num_general_constraints_hard > 0 && !general_hard_set_)
+    missing("Hard general constraints",
+            " (num_general_constraints_hard is positive)");
+  if (opts_.num_general_constraints_soft > 0 && !general_soft_set_)
+    missing("Soft general constraints",
+            " (num_general_constraints_soft is positive)");
+  if (opts_.num_terminal_constraints_hard > 0 && !terminal_hard_set_)
+    missing("Hard terminal constraints",
+            " (num_terminal_constraints_hard is positive)");
+  if (opts_.num_terminal_constraints_soft > 0 && !terminal_soft_set_)
+    missing("Soft terminal constraints",
+            " (num_terminal_constraints_soft is positive)");
+  if (opts_.num_general_constraints_soft > 0 && !general_penalties_set_)
+    missing("General constraint penalties",
+            " (num_general_constraints_soft is positive)");
+  if (opts_.num_terminal_constraints_soft > 0 && !terminal_penalties_set_)
+    missing("Terminal constraint penalties",
+            " (num_terminal_constraints_soft is positive)");
 }
 
 bool MPC::initializeSolver(const ModelSparsity model_sparsity)
@@ -939,68 +1038,100 @@ void MPC::setStateBoundPenalties(const Ref<const VectorXd>& l1,
     throw std::logic_error("[MPC::setStateBoundPenalties] Soft state "
                            "bounds are not enabled (state_bounds is not "
                            "Soft).");
-  const Index num_bounded{static_cast<Index>(bounded_states_.size())};
-  validateSize(l1.size(), num_bounded, "setStateBoundPenalties", "l1");
-  validateSize(l2.size(), num_bounded, "setStateBoundPenalties", "l2");
-  if (l1.minCoeff() < 0.0 || l2.minCoeff() < 0.0)
-    throw std::invalid_argument("[MPC::setStateBoundPenalties] Penalties "
-                                "must be non-negative.");
+  validatePenalties(l1, l2, static_cast<Index>(bounded_states_.size()),
+                    "setStateBoundPenalties");
   data_.x_soft_l1 = l1;
   data_.x_soft_l2 = l2;
   x_penalties_set_ = true;
   pending_ |= DataChange::Weights;
 }
 
-void MPC::setGeneralConstraints(const Ref<const MatrixXd>& Hx,
-                                const Ref<const MatrixXd>& Hu,
-                                const Ref<const VectorXd>& h_min,
-                                const Ref<const VectorXd>& h_max)
+void MPC::setGeneralConstraintsHard(const Ref<const MatrixXd>& Hx,
+                                    const Ref<const MatrixXd>& Hu,
+                                    const Ref<const VectorXd>& h_min,
+                                    const Ref<const VectorXd>& h_max)
 {
-  if (opts_.num_general_constraints == 0)
-    throw std::logic_error("[MPC::setGeneralConstraints] General "
-                           "constraints are not enabled.");
-  const Index p{opts_.num_general_constraints};
-  validateShape(Hx, p, state_dim_, "setGeneralConstraints", "Hx");
-  validateShape(Hu, p, input_dim_, "setGeneralConstraints", "Hu");
-  validateSize(h_min.size(), p, "setGeneralConstraints", "h_min");
-  validateSize(h_max.size(), p, "setGeneralConstraints", "h_max");
-  if ((h_min.array() > h_max.array()).any())
-    throw std::invalid_argument("[MPC::setGeneralConstraints] h_min "
-                                "cannot be greater than h_max.");
-  // new matrices refactor, so only mark them when they changed
-  if (data_.Hx != Hx || data_.Hu != Hu) {
-    data_.Hx = Hx;
-    data_.Hu = Hu;
+  requireConstraints(opts_.num_general_constraints_hard,
+                     "setGeneralConstraintsHard",
+                     "num_general_constraints_hard");
+  if (setGeneralConstraintData(data_.general_hard, Hx, Hu, h_min, h_max,
+                               "setGeneralConstraintsHard"))
     pending_ |= DataChange::ConstraintMatrices;
-  }
-  data_.h_min = h_min;
-  data_.h_max = h_max;
-  general_set_ = true;
+  general_hard_set_ = true;
   pending_ |= DataChange::Limits;
 }
 
-void MPC::setTerminalConstraints(const Ref<const MatrixXd>& Hf,
-                                 const Ref<const VectorXd>& hf_min,
-                                 const Ref<const VectorXd>& hf_max)
+void MPC::setGeneralConstraintsSoft(const Ref<const MatrixXd>& Hx,
+                                    const Ref<const MatrixXd>& Hu,
+                                    const Ref<const VectorXd>& h_min,
+                                    const Ref<const VectorXd>& h_max)
 {
-  if (opts_.num_terminal_constraints == 0)
-    throw std::logic_error("[MPC::setTerminalConstraints] Terminal "
-                           "constraints are not enabled.");
-  const Index p{opts_.num_terminal_constraints};
-  validateShape(Hf, p, state_dim_, "setTerminalConstraints", "Hf");
-  validateSize(hf_min.size(), p, "setTerminalConstraints", "hf_min");
-  validateSize(hf_max.size(), p, "setTerminalConstraints", "hf_max");
-  if ((hf_min.array() > hf_max.array()).any())
-    throw std::invalid_argument("[MPC::setTerminalConstraints] hf_min "
-                                "cannot be greater than hf_max.");
-  if (data_.Hf != Hf) {
-    data_.Hf = Hf;
+  requireConstraints(opts_.num_general_constraints_soft,
+                     "setGeneralConstraintsSoft",
+                     "num_general_constraints_soft");
+  if (setGeneralConstraintData(data_.general_soft, Hx, Hu, h_min, h_max,
+                               "setGeneralConstraintsSoft"))
     pending_ |= DataChange::ConstraintMatrices;
-  }
-  data_.hf_min = hf_min;
-  data_.hf_max = hf_max;
-  terminal_set_ = true;
+  general_soft_set_ = true;
   pending_ |= DataChange::Limits;
+}
+
+void MPC::setTerminalConstraintsHard(const Ref<const MatrixXd>& Hf,
+                                     const Ref<const VectorXd>& hf_min,
+                                     const Ref<const VectorXd>& hf_max)
+{
+  requireConstraints(opts_.num_terminal_constraints_hard,
+                     "setTerminalConstraintsHard",
+                     "num_terminal_constraints_hard");
+  if (setTerminalConstraintData(data_.terminal_hard, Hf, hf_min, hf_max,
+                                "setTerminalConstraintsHard"))
+    pending_ |= DataChange::ConstraintMatrices;
+  terminal_hard_set_ = true;
+  pending_ |= DataChange::Limits;
+}
+
+void MPC::setTerminalConstraintsSoft(const Ref<const MatrixXd>& Hf,
+                                     const Ref<const VectorXd>& hf_min,
+                                     const Ref<const VectorXd>& hf_max)
+{
+  requireConstraints(opts_.num_terminal_constraints_soft,
+                     "setTerminalConstraintsSoft",
+                     "num_terminal_constraints_soft");
+  if (setTerminalConstraintData(data_.terminal_soft, Hf, hf_min, hf_max,
+                                "setTerminalConstraintsSoft"))
+    pending_ |= DataChange::ConstraintMatrices;
+  terminal_soft_set_ = true;
+  pending_ |= DataChange::Limits;
+}
+
+void MPC::setGeneralConstraintPenalties(const Ref<const VectorXd>& l1,
+                                        const Ref<const VectorXd>& l2)
+{
+  if (opts_.num_general_constraints_soft == 0)
+    throw std::logic_error("[MPC::setGeneralConstraintPenalties] Soft general "
+                           "constraints are not enabled "
+                           "(num_general_constraints_soft is zero).");
+  validatePenalties(l1, l2, opts_.num_general_constraints_soft,
+                    "setGeneralConstraintPenalties");
+  data_.h_soft_l1 = l1;
+  data_.h_soft_l2 = l2;
+  general_penalties_set_ = true;
+  pending_ |= DataChange::Weights;
+}
+
+void MPC::setTerminalConstraintPenalties(const Ref<const VectorXd>& l1,
+                                         const Ref<const VectorXd>& l2)
+{
+  if (opts_.num_terminal_constraints_soft == 0)
+    throw std::logic_error("[MPC::setTerminalConstraintPenalties] Soft "
+                           "terminal constraints are not enabled "
+                           "(num_terminal_constraints_soft is zero).");
+  validatePenalties(l1, l2, opts_.num_terminal_constraints_soft,
+                    "setTerminalConstraintPenalties");
+  data_.hf_soft_l1 = l1;
+  data_.hf_soft_l2 = l2;
+  terminal_penalties_set_ = true;
+  pending_ |= DataChange::Weights;
 }
 
 void MPC::setSlewRate(const Ref<const VectorXd>& slew_rate)
@@ -1094,60 +1225,148 @@ const VectorXd& MPC::getStateBoundL2Penalties() const
   return data_.x_soft_l2;
 }
 
-const MatrixXd& MPC::getGeneralConstraintStateMatrix() const
+const MatrixXd& MPC::getGeneralConstraintStateMatrixHard() const
 {
-  if (opts_.num_general_constraints == 0)
-    throw std::logic_error("[MPC::getGeneralConstraintStateMatrix] "
-                           "General constraints are not enabled.");
-  return data_.Hx;
+  requireConstraints(opts_.num_general_constraints_hard,
+                     "getGeneralConstraintStateMatrixHard",
+                     "num_general_constraints_hard");
+  return data_.general_hard.Hx;
 }
 
-const MatrixXd& MPC::getGeneralConstraintInputMatrix() const
+const MatrixXd& MPC::getGeneralConstraintStateMatrixSoft() const
 {
-  if (opts_.num_general_constraints == 0)
-    throw std::logic_error("[MPC::getGeneralConstraintInputMatrix] "
-                           "General constraints are not enabled.");
-  return data_.Hu;
+  requireConstraints(opts_.num_general_constraints_soft,
+                     "getGeneralConstraintStateMatrixSoft",
+                     "num_general_constraints_soft");
+  return data_.general_soft.Hx;
 }
 
-const VectorXd& MPC::getGeneralConstraintMin() const
+const MatrixXd& MPC::getGeneralConstraintInputMatrixHard() const
 {
-  if (opts_.num_general_constraints == 0)
-    throw std::logic_error("[MPC::getGeneralConstraintMin] General "
-                           "constraints are not enabled.");
-  return data_.h_min;
+  requireConstraints(opts_.num_general_constraints_hard,
+                     "getGeneralConstraintInputMatrixHard",
+                     "num_general_constraints_hard");
+  return data_.general_hard.Hu;
 }
 
-const VectorXd& MPC::getGeneralConstraintMax() const
+const MatrixXd& MPC::getGeneralConstraintInputMatrixSoft() const
 {
-  if (opts_.num_general_constraints == 0)
-    throw std::logic_error("[MPC::getGeneralConstraintMax] General "
-                           "constraints are not enabled.");
-  return data_.h_max;
+  requireConstraints(opts_.num_general_constraints_soft,
+                     "getGeneralConstraintInputMatrixSoft",
+                     "num_general_constraints_soft");
+  return data_.general_soft.Hu;
 }
 
-const MatrixXd& MPC::getTerminalConstraintMatrix() const
+const VectorXd& MPC::getGeneralConstraintMinHard() const
 {
-  if (opts_.num_terminal_constraints == 0)
-    throw std::logic_error("[MPC::getTerminalConstraintMatrix] Terminal "
-                           "constraints are not enabled.");
-  return data_.Hf;
+  requireConstraints(opts_.num_general_constraints_hard,
+                     "getGeneralConstraintMinHard",
+                     "num_general_constraints_hard");
+  return data_.general_hard.h_min;
 }
 
-const VectorXd& MPC::getTerminalConstraintMin() const
+const VectorXd& MPC::getGeneralConstraintMinSoft() const
 {
-  if (opts_.num_terminal_constraints == 0)
-    throw std::logic_error("[MPC::getTerminalConstraintMin] Terminal "
-                           "constraints are not enabled.");
-  return data_.hf_min;
+  requireConstraints(opts_.num_general_constraints_soft,
+                     "getGeneralConstraintMinSoft",
+                     "num_general_constraints_soft");
+  return data_.general_soft.h_min;
 }
 
-const VectorXd& MPC::getTerminalConstraintMax() const
+const VectorXd& MPC::getGeneralConstraintMaxHard() const
 {
-  if (opts_.num_terminal_constraints == 0)
-    throw std::logic_error("[MPC::getTerminalConstraintMax] Terminal "
-                           "constraints are not enabled.");
-  return data_.hf_max;
+  requireConstraints(opts_.num_general_constraints_hard,
+                     "getGeneralConstraintMaxHard",
+                     "num_general_constraints_hard");
+  return data_.general_hard.h_max;
+}
+
+const VectorXd& MPC::getGeneralConstraintMaxSoft() const
+{
+  requireConstraints(opts_.num_general_constraints_soft,
+                     "getGeneralConstraintMaxSoft",
+                     "num_general_constraints_soft");
+  return data_.general_soft.h_max;
+}
+
+const VectorXd& MPC::getGeneralConstraintL1Penalties() const
+{
+  if (opts_.num_general_constraints_soft == 0)
+    throw std::logic_error("[MPC::getGeneralConstraintL1Penalties] Soft "
+                           "general constraints are not enabled.");
+  return data_.h_soft_l1;
+}
+
+const VectorXd& MPC::getGeneralConstraintL2Penalties() const
+{
+  if (opts_.num_general_constraints_soft == 0)
+    throw std::logic_error("[MPC::getGeneralConstraintL2Penalties] Soft "
+                           "general constraints are not enabled.");
+  return data_.h_soft_l2;
+}
+
+const MatrixXd& MPC::getTerminalConstraintMatrixHard() const
+{
+  requireConstraints(opts_.num_terminal_constraints_hard,
+                     "getTerminalConstraintMatrixHard",
+                     "num_terminal_constraints_hard");
+  return data_.terminal_hard.Hf;
+}
+
+const MatrixXd& MPC::getTerminalConstraintMatrixSoft() const
+{
+  requireConstraints(opts_.num_terminal_constraints_soft,
+                     "getTerminalConstraintMatrixSoft",
+                     "num_terminal_constraints_soft");
+  return data_.terminal_soft.Hf;
+}
+
+const VectorXd& MPC::getTerminalConstraintMinHard() const
+{
+  requireConstraints(opts_.num_terminal_constraints_hard,
+                     "getTerminalConstraintMinHard",
+                     "num_terminal_constraints_hard");
+  return data_.terminal_hard.hf_min;
+}
+
+const VectorXd& MPC::getTerminalConstraintMinSoft() const
+{
+  requireConstraints(opts_.num_terminal_constraints_soft,
+                     "getTerminalConstraintMinSoft",
+                     "num_terminal_constraints_soft");
+  return data_.terminal_soft.hf_min;
+}
+
+const VectorXd& MPC::getTerminalConstraintMaxHard() const
+{
+  requireConstraints(opts_.num_terminal_constraints_hard,
+                     "getTerminalConstraintMaxHard",
+                     "num_terminal_constraints_hard");
+  return data_.terminal_hard.hf_max;
+}
+
+const VectorXd& MPC::getTerminalConstraintMaxSoft() const
+{
+  requireConstraints(opts_.num_terminal_constraints_soft,
+                     "getTerminalConstraintMaxSoft",
+                     "num_terminal_constraints_soft");
+  return data_.terminal_soft.hf_max;
+}
+
+const VectorXd& MPC::getTerminalConstraintL1Penalties() const
+{
+  if (opts_.num_terminal_constraints_soft == 0)
+    throw std::logic_error("[MPC::getTerminalConstraintL1Penalties] Soft "
+                           "terminal constraints are not enabled.");
+  return data_.hf_soft_l1;
+}
+
+const VectorXd& MPC::getTerminalConstraintL2Penalties() const
+{
+  if (opts_.num_terminal_constraints_soft == 0)
+    throw std::logic_error("[MPC::getTerminalConstraintL2Penalties] Soft "
+                           "terminal constraints are not enabled.");
+  return data_.hf_soft_l2;
 }
 
 const VectorXd& MPC::getSlewRate() const
@@ -1237,15 +1456,42 @@ std::ostream& print(std::ostream& os, const MPC& mpc, bool capitalize_bools)
     os << "\n  u0_slew = " << mpc.getSlewRateInitial().format(fmt);
   if (mpc.getOptions().slew_bounds != SlewBoundMode::Off)
     os << "\n  slew_rate = " << mpc.getSlewRate().format(fmt);
-  if (mpc.getOptions().num_general_constraints > 0)
-    os << "\n  Hx = " << mpc.getGeneralConstraintStateMatrix().format(mat_fmt)
-       << "\n  Hu = " << mpc.getGeneralConstraintInputMatrix().format(mat_fmt)
-       << "\n  h_min = " << mpc.getGeneralConstraintMin().format(fmt)
-       << "\n  h_max = " << mpc.getGeneralConstraintMax().format(fmt);
-  if (mpc.getOptions().num_terminal_constraints > 0)
-    os << "\n  Hf = " << mpc.getTerminalConstraintMatrix().format(mat_fmt)
-       << "\n  hf_min = " << mpc.getTerminalConstraintMin().format(fmt)
-       << "\n  hf_max = " << mpc.getTerminalConstraintMax().format(fmt);
+  if (mpc.getOptions().num_general_constraints_hard > 0)
+    os << "\n  Hx_hard = "
+       << mpc.getGeneralConstraintStateMatrixHard().format(mat_fmt)
+       << "\n  Hu_hard = "
+       << mpc.getGeneralConstraintInputMatrixHard().format(mat_fmt)
+       << "\n  h_min_hard = " << mpc.getGeneralConstraintMinHard().format(fmt)
+       << "\n  h_max_hard = " << mpc.getGeneralConstraintMaxHard().format(fmt);
+  if (mpc.getOptions().num_general_constraints_soft > 0)
+    os << "\n  Hx_soft = "
+       << mpc.getGeneralConstraintStateMatrixSoft().format(mat_fmt)
+       << "\n  Hu_soft = "
+       << mpc.getGeneralConstraintInputMatrixSoft().format(mat_fmt)
+       << "\n  h_min_soft = " << mpc.getGeneralConstraintMinSoft().format(fmt)
+       << "\n  h_max_soft = " << mpc.getGeneralConstraintMaxSoft().format(fmt);
+  if (mpc.getOptions().num_general_constraints_soft > 0)
+    os << "\n  h_soft_l1 = "
+       << mpc.getGeneralConstraintL1Penalties().format(fmt)
+       << "\n  h_soft_l2 = "
+       << mpc.getGeneralConstraintL2Penalties().format(fmt);
+  if (mpc.getOptions().num_terminal_constraints_hard > 0)
+    os << "\n  Hf_hard = "
+       << mpc.getTerminalConstraintMatrixHard().format(mat_fmt)
+       << "\n  hf_min_hard = " << mpc.getTerminalConstraintMinHard().format(fmt)
+       << "\n  hf_max_hard = "
+       << mpc.getTerminalConstraintMaxHard().format(fmt);
+  if (mpc.getOptions().num_terminal_constraints_soft > 0)
+    os << "\n  Hf_soft = "
+       << mpc.getTerminalConstraintMatrixSoft().format(mat_fmt)
+       << "\n  hf_min_soft = " << mpc.getTerminalConstraintMinSoft().format(fmt)
+       << "\n  hf_max_soft = "
+       << mpc.getTerminalConstraintMaxSoft().format(fmt);
+  if (mpc.getOptions().num_terminal_constraints_soft > 0)
+    os << "\n  hf_soft_l1 = "
+       << mpc.getTerminalConstraintL1Penalties().format(fmt)
+       << "\n  hf_soft_l2 = "
+       << mpc.getTerminalConstraintL2Penalties().format(fmt);
   return os;
 }
 
@@ -1292,15 +1538,34 @@ printInline(std::ostream& os, const MPC& mpc, bool capitalize_bools)
     os << ", u0_slew=" << mpc.getSlewRateInitial().format(fmt);
   if (mpc.getOptions().slew_bounds != SlewBoundMode::Off)
     os << ", slew_rate=" << mpc.getSlewRate().format(fmt);
-  if (mpc.getOptions().num_general_constraints > 0)
-    os << ", Hx=" << mpc.getGeneralConstraintStateMatrix().format(mat_fmt)
-       << ", Hu=" << mpc.getGeneralConstraintInputMatrix().format(mat_fmt)
-       << ", h_min=" << mpc.getGeneralConstraintMin().format(fmt)
-       << ", h_max=" << mpc.getGeneralConstraintMax().format(fmt);
-  if (mpc.getOptions().num_terminal_constraints > 0)
-    os << ", Hf=" << mpc.getTerminalConstraintMatrix().format(mat_fmt)
-       << ", hf_min=" << mpc.getTerminalConstraintMin().format(fmt)
-       << ", hf_max=" << mpc.getTerminalConstraintMax().format(fmt);
+  if (mpc.getOptions().num_general_constraints_hard > 0)
+    os << ", Hx_hard="
+       << mpc.getGeneralConstraintStateMatrixHard().format(mat_fmt)
+       << ", Hu_hard="
+       << mpc.getGeneralConstraintInputMatrixHard().format(mat_fmt)
+       << ", h_min_hard=" << mpc.getGeneralConstraintMinHard().format(fmt)
+       << ", h_max_hard=" << mpc.getGeneralConstraintMaxHard().format(fmt);
+  if (mpc.getOptions().num_general_constraints_soft > 0)
+    os << ", Hx_soft="
+       << mpc.getGeneralConstraintStateMatrixSoft().format(mat_fmt)
+       << ", Hu_soft="
+       << mpc.getGeneralConstraintInputMatrixSoft().format(mat_fmt)
+       << ", h_min_soft=" << mpc.getGeneralConstraintMinSoft().format(fmt)
+       << ", h_max_soft=" << mpc.getGeneralConstraintMaxSoft().format(fmt);
+  if (mpc.getOptions().num_general_constraints_soft > 0)
+    os << ", h_soft_l1=" << mpc.getGeneralConstraintL1Penalties().format(fmt)
+       << ", h_soft_l2=" << mpc.getGeneralConstraintL2Penalties().format(fmt);
+  if (mpc.getOptions().num_terminal_constraints_hard > 0)
+    os << ", Hf_hard=" << mpc.getTerminalConstraintMatrixHard().format(mat_fmt)
+       << ", hf_min_hard=" << mpc.getTerminalConstraintMinHard().format(fmt)
+       << ", hf_max_hard=" << mpc.getTerminalConstraintMaxHard().format(fmt);
+  if (mpc.getOptions().num_terminal_constraints_soft > 0)
+    os << ", Hf_soft=" << mpc.getTerminalConstraintMatrixSoft().format(mat_fmt)
+       << ", hf_min_soft=" << mpc.getTerminalConstraintMinSoft().format(fmt)
+       << ", hf_max_soft=" << mpc.getTerminalConstraintMaxSoft().format(fmt);
+  if (mpc.getOptions().num_terminal_constraints_soft > 0)
+    os << ", hf_soft_l1=" << mpc.getTerminalConstraintL1Penalties().format(fmt)
+       << ", hf_soft_l2=" << mpc.getTerminalConstraintL2Penalties().format(fmt);
   os << ')';
   return os;
 }

@@ -46,14 +46,28 @@ void configure(ampc::MPC& mpc, const ampc::Options& opts)
   if (opts.state_bounds == ampc::StateBoundMode::Soft)
     mpc.setStateBoundPenalties(VectorXd::Constant(1, 10.0),
                                VectorXd::Constant(1, 100.0));
-  if (opts.num_general_constraints > 0)
-    mpc.setGeneralConstraints(RowVector2d{1.0, 0.5}, MatrixXd::Zero(1, 1),
-                              VectorXd::Constant(1, -10.0),
-                              VectorXd::Constant(1, 0.9));
-  if (opts.num_terminal_constraints > 0)
-    mpc.setTerminalConstraints(RowVector2d{1.0, 1.0},
-                               VectorXd::Constant(1, -10.0),
-                               VectorXd::Constant(1, 0.95));
+  const auto setGeneral{[&](auto set) {
+    (mpc.*set)(RowVector2d{1.0, 0.5}, MatrixXd::Zero(1, 1),
+               VectorXd::Constant(1, -10.0), VectorXd::Constant(1, 0.9));
+  }};
+  const auto setTerminal{[&](auto set) {
+    (mpc.*set)(RowVector2d{1.0, 1.0}, VectorXd::Constant(1, -10.0),
+               VectorXd::Constant(1, 0.95));
+  }};
+  if (opts.num_general_constraints_hard > 0)
+    setGeneral(&ampc::MPC::setGeneralConstraintsHard);
+  if (opts.num_general_constraints_soft > 0)
+    setGeneral(&ampc::MPC::setGeneralConstraintsSoft);
+  if (opts.num_terminal_constraints_hard > 0)
+    setTerminal(&ampc::MPC::setTerminalConstraintsHard);
+  if (opts.num_terminal_constraints_soft > 0)
+    setTerminal(&ampc::MPC::setTerminalConstraintsSoft);
+  if (opts.num_general_constraints_soft > 0)
+    mpc.setGeneralConstraintPenalties(VectorXd::Constant(1, 10.0),
+                                      VectorXd::Constant(1, 100.0));
+  if (opts.num_terminal_constraints_soft > 0)
+    mpc.setTerminalConstraintPenalties(VectorXd::Constant(1, 10.0),
+                                       VectorXd::Constant(1, 100.0));
 }
 
 ampc::OSQPSettings referenceSettings()
@@ -124,7 +138,10 @@ std::vector<DAQPCase> daqpCases()
        {.state_bounds = SB::Soft, .bounded_states = {1}}},
       {"generalAndTerminalConstraints",
        bspline,
-       {.num_general_constraints = 1, .num_terminal_constraints = 1}},
+       {.num_general_constraints_hard = 1, .num_terminal_constraints_hard = 1}},
+      {"softGeneralAndTerminalConstraints",
+       bspline,
+       {.num_general_constraints_soft = 1, .num_terminal_constraints_soft = 1}},
       {"moveBlocking",
        ampc::Parameterization::moveBlocking(10, 10),
        {.input_cost = IC::ControlPoints, .slew_initial_input = true}},

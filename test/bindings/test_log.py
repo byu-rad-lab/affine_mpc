@@ -190,8 +190,10 @@ def test_load_log_with_every_option(tmp_path):
         slew_bounds=ampc.SlewBoundMode.ControlPoints,
         state_bounds=ampc.StateBoundMode.Soft,
         bounded_states=[1],
-        num_general_constraints=2,
-        num_terminal_constraints=1,
+        num_general_constraints_hard=1,
+        num_general_constraints_soft=2,
+        num_terminal_constraints_hard=1,
+        num_terminal_constraints_soft=1,
     )
     mpc = ampc.MPC(
         2,

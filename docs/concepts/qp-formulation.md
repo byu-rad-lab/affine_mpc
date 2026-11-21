@@ -36,7 +36,7 @@ Some of the symbols collide with MPC symbols,
 so we made slight modifications in notation from OSQP's documentation.
 
 The design variable and the constraint rows are stacked from blocks, and only the blocks the options enable are present.
-The design variable holds the control points $\bm{c}$, then the predicted states $\bm{x}$ (sparse formulation only), then the slacks $\bm{s}$ (soft state bounds only).
+The design variable holds the control points $\bm{c}$, then the predicted states $\bm{x}$ (sparse formulation only), then the slacks of the soft state bounds $\bm{s}_x$, soft general constraints $\bm{s}_h$, and soft terminal constraints $\bm{s}_{\mathrm{f}}$ (each only when present).
 The constraint rows are stacked in this order:
 
 $$
@@ -78,8 +78,8 @@ $$
 | slew0 | initial input slew rate | `initial_slew` | `slew_initial_input` |
 | slew | slew rate | `slew_bounds` | `slew_bounds` is `ControlPoints` or `Trajectory` |
 | xsat | state saturation | `state_bounds` | `state_bounds` is `Hard` or `Soft` |
-| gen | general constraints | `general_constraints` | `num_general_constraints` $> 0$ |
-| term | terminal constraints | `terminal_constraints` | `num_terminal_constraints` $> 0$ |
+| gen | general constraints | `general_constraints`, `soft_general_constraints` | `num_general_constraints_hard` or `num_general_constraints_soft` $> 0$ |
+| term | terminal constraints | `terminal_constraints`, `soft_terminal_constraints` | `num_terminal_constraints_hard` or `num_terminal_constraints_soft` $> 0$ |
 
 The MPC problem has summation terms in the cost function and a list of various constraints,
 which both need to be converted into a matrix multiply.
@@ -95,7 +95,7 @@ $$
     = \begin{bmatrix} \bm{c} \\ \bm{x} \end{bmatrix}
 $$
 
-With soft state bounds, both append the slacks $\bm{s}$ (see [Selected and Soft State Bounds](#selected-and-soft-state-bounds)).
+With soft state bounds or constraints, both append their slacks (see [Selected and Soft State Bounds](#selected-and-soft-state-bounds)).
 
 !!! note
 
@@ -862,19 +862,19 @@ With `bounded_states` listing $n_b$ of the $n$ states, let $E_b \in \R^{n_b \tim
 The state saturation rows become $(I_T \otimes E_b)$ times the state rows above, with bounds $\mathbf{1}_T \otimes \bm{x}_{\mathrm{min}}$ and $\mathbf{1}_T \otimes \bm{x}_{\mathrm{max}}$ of size $n_b$ (and $-(I_T \otimes E_b)\bm{v}$ in the condensed formulation): $n_b T$ rows instead of $nT$.
 In the condensed formulation these are the selected rows of $S$, so no product is needed.
 
-Soft bounds add one slack per bounded state, $\bm{s} \in \R^{n_b}$, after the formulation's variables.
+Soft bounds add one slack per bounded state, $\bm{s}_x \in \R^{n_b}$, after the formulation's variables.
 A row can not hold one slack on both of its sides, so each limit becomes its own one-sided row:
 
 $$
 \begin{aligned}
-(I_T \otimes E_b)\, \bm{x} - \mathbf{1}_T \otimes \bm{s} &\leq \mathbf{1}_T \otimes \bm{x}_{\mathrm{max}}, \\
-(I_T \otimes E_b)\, \bm{x} + \mathbf{1}_T \otimes \bm{s} &\geq \mathbf{1}_T \otimes \bm{x}_{\mathrm{min}}, \\
-\bm{s} &\geq \mathbf{0},
+(I_T \otimes E_b)\, \bm{x} - \mathbf{1}_T \otimes \bm{s}_x &\leq \mathbf{1}_T \otimes \bm{x}_{\mathrm{max}}, \\
+(I_T \otimes E_b)\, \bm{x} + \mathbf{1}_T \otimes \bm{s}_x &\geq \mathbf{1}_T \otimes \bm{x}_{\mathrm{min}}, \\
+\bm{s}_x &\geq \mathbf{0},
 \end{aligned}
 $$
 
 which is $2 n_b T + n_b$ rows.
-The penalty $J_s = \bm{\rho}_1^\T \bm{s} + \bm{s}^\T \diag(\bm{\rho}_2) \bm{s}$ is scaled by $\frac{1}{2}$ like the rest of the cost, so the slack block of $P$ is $\diag(\bm{\rho}_2)$ and the slack part of $\bm{q}$ is $\frac{1}{2} \bm{\rho}_1$.
+The penalty $J_s = \bm{\rho}_{x,1}^\T \bm{s}_x + \bm{s}_x^\T \diag(\bm{\rho}_{x,2}) \bm{s}_x$ is scaled by $\frac{1}{2}$ like the rest of the cost, so the slack block of $P$ is $\diag(\bm{\rho}_{x,2})$ and the slack part of $\bm{q}$ is $\frac{1}{2} \bm{\rho}_{x,1}$.
 
 ### Input Rate Cost
 
@@ -948,6 +948,11 @@ The terminal rows are the same state rows for $\bm{x}_T$ alone: $H_{\mathrm{f}}$
 State bounds on selected states are the special case $H_u = 0$ with $H_x = E_b$.
 
 The general rows add $n_h T$ rows and the terminal rows $n_{h,\mathrm{f}}$, after every other block of $A_{\mathrm{qp}}$.
+
+These blocks hold only the hard constraints; the soft ones form their own block after each, built like soft state bounds.
+Their slacks $\bm{s}_h$ and $\bm{s}_{\mathrm{f}}$ follow the state bound slacks, and the block holds the rows of $\breve{H}_x$ and $\breve{H}_u$ (or $\breve{H}_{\mathrm{f}}$), written like the hard rows, with $-\bm{s}_h$ (or $-\bm{s}_{\mathrm{f}}$) and only the upper bounds, then the same rows with $+\bm{s}_h$ and only the lower bounds, then $\bm{s}_h \geq \mathbf{0}$: $2 \breve{n}_h T + \breve{n}_h$ rows for general constraints and $3 \breve{n}_{h,\mathrm{f}}$ for terminal ones.
+The $k = 0$ rows keep $\bm{x}_0$ in their bounds, and a $k = 0$ row without an input part stays unbounded on both sides.
+The penalties enter $P$ and $\bm{q}$ as for the state bounds.
 The general bounds depend on $\bm{x}_0$ (through the $k = 0$ rows in both formulations, and through $\bm{v}$ in the condensed one), and so do the condensed terminal bounds (through $\bm{v}$), so they are updated at every solve.
 
 ## Accessing the QP
@@ -964,13 +969,17 @@ Neither function is meant for the control loop: both copy the QP, and `assembleQ
 | `control_points` | variables | the input coefficients $\bm{c}$ |
 | `states` | variables | sparse formulation only: $\bm{x}_1, \dots, \bm{x}_T$ |
 | `state_slacks` | variables | soft state bounds: one slack per bounded state |
+| `general_slacks` | variables | one slack per soft general constraint (`num_general_constraints_soft`) |
+| `terminal_slacks` | variables | one slack per soft terminal constraint (`num_terminal_constraints_soft`) |
 | `dynamics` | rows | sparse formulation only: the model as equality rows |
 | `input_bounds` | rows | input bounds on the control points, the sampled inputs, or the refined control points |
 | `initial_slew` | rows | `slew_initial_input` |
 | `slew_bounds` | rows | `slew_bounds` `ControlPoints` (control point differences) or `Trajectory` (sampled changes) |
-| `state_bounds` | rows | `state_bounds` `Hard` or `Soft` (soft: upper rows, lower rows, then $\bm{s} \ge 0$) |
-| `general_constraints` | rows | `num_general_constraints` rows per step, steps in order |
-| `terminal_constraints` | rows | `num_terminal_constraints` rows on $\bm{x}_T$ |
+| `state_bounds` | rows | `state_bounds` `Hard` or `Soft` (soft: upper rows, lower rows, then $\bm{s}_x \ge 0$) |
+| `general_constraints` | rows | the hard general constraints, rows per step, steps in order |
+| `soft_general_constraints` | rows | the soft general constraints: upper rows, lower rows, then $\bm{s}_h \ge 0$ |
+| `terminal_constraints` | rows | the hard terminal constraints, on $\bm{x}_T$ |
+| `soft_terminal_constraints` | rows | the soft terminal constraints: upper rows, lower rows, then $\bm{s}_{\mathrm{f}} \ge 0$ |
 
 For example, to hand the QP to another solver or to count its rows and nonzeros:
 

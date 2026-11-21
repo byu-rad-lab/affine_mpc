@@ -25,8 +25,22 @@ struct ConstraintBlocks
   ConstraintBlock initial_slew;
   ConstraintBlock slew_bounds;  ///< control point or sampled-input differences
   ConstraintBlock state_bounds; ///< soft: upper, lower, then s >= 0
-  ConstraintBlock general_constraints;  ///< p rows per step, steps in order
-  ConstraintBlock terminal_constraints; ///< the rows on x_T
+  /// the hard general constraints, rows per step, steps in order
+  ConstraintBlock general_constraints;
+  /// the soft general constraints: upper, lower, then s >= 0
+  ConstraintBlock soft_general_constraints;
+  ConstraintBlock terminal_constraints; ///< the hard rows on x_T
+  /// the soft terminal constraints: upper, lower, then s >= 0
+  ConstraintBlock soft_terminal_constraints;
+};
+
+/// The slack variables of the soft constraint terms (empty when hard or off),
+/// in variable order.
+struct SlackBlocks
+{
+  VarBlock state_bounds;
+  VarBlock general_constraints;
+  VarBlock terminal_constraints;
 };
 
 /**
@@ -62,6 +76,7 @@ public:
   {
     return constraint_blocks_;
   }
+  const SlackBlocks& slackBlocks() const noexcept { return slack_blocks_; }
   const FormulationImpl& formulation() const noexcept { return *formulation_; }
 
   /// Every entry set of P (A) declared at construction, in declaration
@@ -113,6 +128,7 @@ private:
   std::unique_ptr<FormulationImpl> formulation_;
   std::vector<std::unique_ptr<QPTerm>> terms_;
   ConstraintBlocks constraint_blocks_;
+  SlackBlocks slack_blocks_;
   int num_variables_, num_constraints_;
   // the entry sets of P and A (owned by the formulation and the terms)
   std::vector<QPEntries*> declared_P_, declared_A_;

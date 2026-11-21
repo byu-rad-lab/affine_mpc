@@ -152,8 +152,10 @@ Case drawCase(Draw& draw)
     for (int i{0}; i < c.n; ++i)
       if (draw.coin())
         o.bounded_states.push_back(i);
-  o.num_general_constraints = draw.coin() ? draw.integer(1, 3) : 0;
-  o.num_terminal_constraints = draw.coin() ? draw.integer(1, 3) : 0;
+  o.num_general_constraints_hard = draw.coin() ? draw.integer(1, 3) : 0;
+  o.num_terminal_constraints_hard = draw.coin() ? draw.integer(1, 3) : 0;
+  o.num_general_constraints_soft = draw.coin() ? draw.integer(1, 2) : 0;
+  o.num_terminal_constraints_soft = draw.coin() ? draw.integer(1, 2) : 0;
   c.num_bounded = o.bounded_states.empty()
                       ? c.n
                       : static_cast<int>(o.bounded_states.size());
@@ -194,16 +196,25 @@ void setAll(ampc::MPC& mpc,
     mpc.setStateLimits(VectorXd::Constant(k, -5.0), VectorXd::Constant(k, 5.0));
   if (o.state_bounds == ampc::StateBoundMode::Soft)
     mpc.setStateBoundPenalties(draw.weights(k), draw.weights(k));
-  if (o.num_general_constraints > 0) {
-    const int p{o.num_general_constraints};
-    mpc.setGeneralConstraints(draw.sparse(p, n), draw.sparse(p, m),
-                              VectorXd::Constant(p, -3.0),
-                              VectorXd::Constant(p, 3.0));
+  if (const int p{o.num_general_constraints_hard}; p > 0)
+    mpc.setGeneralConstraintsHard(draw.sparse(p, n), draw.sparse(p, m),
+                                  VectorXd::Constant(p, -3.0),
+                                  VectorXd::Constant(p, 3.0));
+  if (const int p{o.num_general_constraints_soft}; p > 0) {
+    mpc.setGeneralConstraintsSoft(draw.sparse(p, n), draw.sparse(p, m),
+                                  VectorXd::Constant(p, -3.0),
+                                  VectorXd::Constant(p, 3.0));
+    mpc.setGeneralConstraintPenalties(draw.weights(p), draw.weights(p));
   }
-  if (o.num_terminal_constraints > 0) {
-    const int p{o.num_terminal_constraints};
-    mpc.setTerminalConstraints(draw.sparse(p, n), VectorXd::Constant(p, -3.0),
-                               VectorXd::Constant(p, 3.0));
+  if (const int p{o.num_terminal_constraints_hard}; p > 0)
+    mpc.setTerminalConstraintsHard(draw.sparse(p, n),
+                                   VectorXd::Constant(p, -3.0),
+                                   VectorXd::Constant(p, 3.0));
+  if (const int p{o.num_terminal_constraints_soft}; p > 0) {
+    mpc.setTerminalConstraintsSoft(draw.sparse(p, n),
+                                   VectorXd::Constant(p, -3.0),
+                                   VectorXd::Constant(p, 3.0));
+    mpc.setTerminalConstraintPenalties(draw.weights(p), draw.weights(p));
   }
   if (o.slew_bounds != ampc::SlewBoundMode::Off)
     mpc.setSlewRate(VectorXd::Constant(m, 0.7));
@@ -228,8 +239,10 @@ std::string describe(const Case& c)
        + " intervals " + std::to_string(o.min_refined_intervals);
   s += " state_bounds " + std::to_string(static_cast<int>(o.state_bounds));
   s += " bounded " + std::to_string(o.bounded_states.size()) + " p"
-       + std::to_string(o.num_general_constraints) + " pf"
-       + std::to_string(o.num_terminal_constraints);
+       + std::to_string(o.num_general_constraints_hard) + "+"
+       + std::to_string(o.num_general_constraints_soft) + " pf"
+       + std::to_string(o.num_terminal_constraints_hard) + "+"
+       + std::to_string(o.num_terminal_constraints_soft);
   return s;
 }
 
@@ -559,8 +572,17 @@ template <ampc::Formulation F> void checkLayoutAndQP(const Case& c, Draw& draw)
       {"control_points", c.m * c.param.num_control_points}};
   if (sparse)
     expected.push_back({"states", c.n * T});
+  // the soft and hard constraints of each family
+  const int ph{o.num_general_constraints_hard};
+  const int ps{o.num_general_constraints_soft};
+  const int pfh{o.num_terminal_constraints_hard};
+  const int pfs{o.num_terminal_constraints_soft};
   if (o.state_bounds == ampc::StateBoundMode::Soft)
     expected.push_back({"state_slacks", k});
+  if (ps > 0)
+    expected.push_back({"general_slacks", ps});
+  if (pfs > 0)
+    expected.push_back({"terminal_slacks", pfs});
   ASSERT_EQ(vars.size(), expected.size());
   for (std::size_t i{0}; i < vars.size(); ++i) {
     EXPECT_EQ(vars[i].name, expected[i].first);
@@ -585,10 +607,15 @@ template <ampc::Formulation F> void checkLayoutAndQP(const Case& c, Draw& draw)
     expected.push_back(
         {"state_bounds",
          o.state_bounds == ampc::StateBoundMode::Soft ? 2 * k * T + k : k * T});
-  if (o.num_general_constraints > 0)
-    expected.push_back({"general_constraints", o.num_general_constraints * T});
-  if (o.num_terminal_constraints > 0)
-    expected.push_back({"terminal_constraints", o.num_terminal_constraints});
+  // soft blocks: the upper rows, the lower rows, then one per slack
+  if (ph > 0)
+    expected.push_back({"general_constraints", ph * T});
+  if (ps > 0)
+    expected.push_back({"soft_general_constraints", 2 * ps * T + ps});
+  if (pfh > 0)
+    expected.push_back({"terminal_constraints", pfh});
+  if (pfs > 0)
+    expected.push_back({"soft_terminal_constraints", 3 * pfs});
   ASSERT_EQ(rows.size(), expected.size());
   for (std::size_t i{0}; i < rows.size(); ++i) {
     EXPECT_EQ(rows[i].name, expected[i].first);
@@ -706,8 +733,8 @@ const ampc::Options constrained_msd_opts{
     .slew_initial_input = true,
     .slew_bounds = ampc::SlewBoundMode::ControlPoints,
     .state_bounds = ampc::StateBoundMode::Hard,
-    .num_general_constraints = 1,
-    .num_terminal_constraints = 1};
+    .num_general_constraints_hard = 1,
+    .num_terminal_constraints_hard = 1};
 
 void setConstrainedMsd(ampc::MPC& mpc)
 {
@@ -722,10 +749,11 @@ void setConstrainedMsd(ampc::MPC& mpc)
   mpc.setSlewRateInitial(Matrix<double, 1, 1>{1});
   mpc.setPreviousInput(Matrix<double, 1, 1>{0});
   mpc.setStateLimits(Vector2d{-2, -2}, Vector2d{2, 2});
-  mpc.setGeneralConstraints(RowVector2d{1, 1}, Matrix<double, 1, 1>{0.1},
-                            Matrix<double, 1, 1>{-3}, Matrix<double, 1, 1>{3});
-  mpc.setTerminalConstraints(RowVector2d{1, 0}, Matrix<double, 1, 1>{-2},
-                             Matrix<double, 1, 1>{2});
+  mpc.setGeneralConstraintsHard(RowVector2d{1, 1}, Matrix<double, 1, 1>{0.1},
+                                Matrix<double, 1, 1>{-3},
+                                Matrix<double, 1, 1>{3});
+  mpc.setTerminalConstraintsHard(RowVector2d{1, 0}, Matrix<double, 1, 1>{-2},
+                                 Matrix<double, 1, 1>{2});
 }
 
 template <ampc::Formulation F> void checkSolutionAgainstQP()

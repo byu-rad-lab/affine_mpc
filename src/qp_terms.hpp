@@ -425,19 +425,25 @@ private:
 };
 
 /// h_min <= Hx x_k + Hu u_k <= h_max at every step k = 0, ..., T-1, p rows per
-/// step (`num_general_constraints`).
+/// step.
 ///
 /// The QP's predicted states are x_1, ..., x_T, and x_0 is the measured state:
 /// the k = 0 rows are Hu u_0 with Hx x_0 moved into the bounds (so the bounds
 /// depend on X0 in every formulation), and the rows for k >= 1 are the
 /// formulation's state rows Hx x_k plus Hu u_k on the control points. A k = 0
 /// row without an input part is left unbounded.
+///
+/// The term holds the hard or the soft constraints (`data`), where for the soft
+/// ones a slack s_i >= 0 per constraint, shared over the horizon, widens both
+/// of its bounds (see SoftConstraints).
 class GeneralConstraints final : public QPTerm
 {
 public:
   GeneralConstraints(const VectorParameterization& input_param,
+                     GeneralConstraintData MPCData::* data,
                      int num_constraints,
-                     int state_dim);
+                     int state_dim,
+                     bool soft);
   void declare(QPLayout& layout, FormulationImpl& f) override;
   DataChangeSet matrixDependsOn(const FormulationImpl& f) const override
   {
@@ -452,32 +458,46 @@ public:
   void updateMatrix(const MPCData& d, FormulationImpl& f, QP& qp) override;
   void updateVector(const MPCData& d, FormulationImpl& f, QP& qp) override;
 
+  /// The slack variables (empty unless soft).
+  const VarBlock& slack() const noexcept { return soft_.slack(); }
+
 private:
+  // Declare Hu u_k on the control points for the block from QP row `qp_row`
+  void declareInputPart(int qp_row);
+  // Bounds of the k = 0 rows from QP row `qp_row` (Hx x_0 moved into them)
+  void setInitialBounds(
+      const MPCData& d, QP& qp, int qp_row, bool lower, bool upper) const;
+
   const VectorParameterization& input_param_;
+  GeneralConstraintData MPCData::* const data_;
   const int p_, T_;
+  const bool is_soft_;
   StateRowMap Hx_; // the nonzero entries of Hx (refreshed with the matrix)
-  // the formulation's rows Hx x_k for k >= 1
-  StateConstraints state_constraints_;
+  SoftConstraints soft_; // soft only
+  // the formulation's rows Hx x_k for k >= 1 (soft: of the upper and the
+  // lower block)
+  StateConstraints state_constraints_, lower_state_constraints_;
   // Hu times the basis weights of u_k, a p x m block per step k and band
-  // entry, on the control points
+  // entry, on the control points (soft: for the upper, then the lower block)
   QPEntries Hu_;
   Eigen::VectorXd Hx0_;     // Hx x_0
   const bool u0_has_basis_; // whether u_0 depends on the control points
 };
 
-/// hf_min <= Hf x_T <= hf_max (`num_terminal_constraints` rows).
+/// hf_min <= Hf x_T <= hf_max.
+///
+/// The term holds the hard or the soft constraints (`data`), where for the soft
+/// ones a slack s_i >= 0 per constraint widens both of its bounds (see
+/// SoftConstraints).
 class TerminalConstraints final : public QPTerm
 {
 public:
-  TerminalConstraints(int num_constraints, int state_dim, int horizon_steps) :
-      T_{horizon_steps}, Hf_{StateRowMap::general(num_constraints, state_dim)}
-  {}
-  void declare(QPLayout& layout, FormulationImpl& f) override
-  {
-    constraints_ = layout.addConstraints(Hf_.rows());
-    state_constraints_ =
-        f.declareStateConstraints(layout, constraints_, Hf_, T_, 1);
-  }
+  TerminalConstraints(TerminalConstraintData MPCData::* data,
+                      int num_constraints,
+                      int state_dim,
+                      int horizon_steps,
+                      bool soft);
+  void declare(QPLayout& layout, FormulationImpl& f) override;
   DataChangeSet matrixDependsOn(const FormulationImpl& f) const override
   {
     return DataChangeSet{DataChange::ConstraintMatrices}
@@ -491,10 +511,17 @@ public:
   void updateMatrix(const MPCData& d, FormulationImpl& f, QP& qp) override;
   void updateVector(const MPCData& d, FormulationImpl& f, QP& qp) override;
 
+  /// The slack variables (empty unless soft).
+  const VarBlock& slack() const noexcept { return soft_.slack(); }
+
 private:
+  TerminalConstraintData MPCData::* const data_;
   const int T_;
+  const bool is_soft_;
   StateRowMap Hf_; // the nonzero entries of Hf (refreshed with the matrix)
-  StateConstraints state_constraints_;
+  SoftConstraints soft_; // soft only
+  // the formulation's rows Hf x_T (soft: of the upper and the lower block)
+  StateConstraints state_constraints_, lower_state_constraints_;
 };
 
 /// l1^T s + s^T diag(l2) s on the slacks s of a SoftConstraints block, in the

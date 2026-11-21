@@ -994,20 +994,23 @@ Raises:
         negative.
            )doc",
            py::arg("l1"), py::arg("l2"));
-  base.def("setGeneralConstraints", &ampc::MPC::setGeneralConstraints,
+  base.def("setGeneralConstraintsHard", &ampc::MPC::setGeneralConstraintsHard,
            R"doc(
-Set the general linear constraints h_min <= Hx x_k + Hu u_k <= h_max, applied at
-every step k = 0, ..., T-1.
+Set the hard general linear constraints h_min <= Hx x_k + Hu u_k <= h_max,
+applied at every step k = 0, ..., T-1.
 
-This function can only be called if `num_general_constraints` is positive.
-Must be called prior to `initializeSolver()`, but can also be called after if
-the constraints change between solves. x_0 is the measured state passed to
-solve(), so the k = 0 constraints act on u_0 given x_0; a constraint without an
-input part (a zero row of Hu) is not applied at k = 0, since it could not change
-u_0, so like the state limits it does not constrain x_0. The predicted states
-x_1, ..., x_{T-1} are paired with the inputs u_1, ..., u_{T-1}; constrain the
-final state x_T with setTerminalConstraints().
-Pass `-inf` or `inf` for a side without a bound.
+This function can only be called with hard general constraints
+(`num_general_constraints_hard` positive). Must be called prior to
+`initializeSolver()`, but can also be called after if the constraints change
+between solves. x_0 is the measured state passed to solve(), so the k = 0
+constraints act on u_0 given x_0; a constraint without an input part (a zero row
+of Hu) is not applied at k = 0, since it could not change u_0, so like the state
+limits it does not constrain x_0. The predicted states x_1, ..., x_{T-1} are
+paired with the inputs u_1, ..., u_{T-1}; constrain the final state x_T with
+setTerminalConstraintsHard(). Pass `-inf` or `inf` for a side without a bound.
+Hard constraints make the QP infeasible when they can not be met;
+setGeneralConstraintsSoft() sets constraints that may be violated at a cost
+instead.
 
 Changing Hx or Hu rebuilds QP matrices and makes the solver refactor (like a
 model change), while changing only the bounds updates QP vectors: Hx and Hu
@@ -1018,13 +1021,13 @@ fixes the solver's sparsity pattern; the sparse formulation keeps every entry of
 Hx and Hu in its pattern.
 
 Args:
-    Hx: State matrix (num_general_constraints x state_dim).
-    Hu: Input matrix (num_general_constraints x input_dim).
-    h_min: Lower bounds (size num_general_constraints).
-    h_max: Upper bounds (size num_general_constraints).
+    Hx: State matrix (p x state_dim, p = num_general_constraints_hard).
+    Hu: Input matrix (p x input_dim).
+    h_min: Lower bounds (size p).
+    h_max: Upper bounds (size p).
 
 Raises:
-    RuntimeError: If `num_general_constraints` is zero.
+    RuntimeError: If `num_general_constraints_hard` is zero.
     ValueError: If a shape is wrong or h_min > h_max.
 
 Note:
@@ -1032,27 +1035,56 @@ Note:
     failures.
            )doc",
            py::arg("Hx"), py::arg("Hu"), py::arg("h_min"), py::arg("h_max"));
-  base.def("setTerminalConstraints", &ampc::MPC::setTerminalConstraints,
+  base.def("setGeneralConstraintsSoft", &ampc::MPC::setGeneralConstraintsSoft,
            R"doc(
-Set the terminal constraints hf_min <= Hf x_T <= hf_max on the final predicted
-state.
+Set the soft general linear constraints h_min <= Hx x_k + Hu u_k <= h_max,
+applied at every step k = 0, ..., T-1.
 
-This function can only be called if `num_terminal_constraints` is positive. Must
-be called prior to `initializeSolver()`, but can also be called after if the
-constraints change between solves. Pass `-inf` or `inf` for a side without a
-bound. As with setGeneralConstraints(), changing Hf rebuilds QP matrices and
-makes the solver refactor, changing only the bounds updates QP vectors, and with
-the condensed formulation an entry of Hf that may become nonzero later must be
+This function can only be called with soft general constraints
+(`num_general_constraints_soft` positive). Constraint i has a slack s_i >= 0,
+shared over the horizon, that may widen both of its bounds,
+h_min,i - s_i <= (Hx x_k + Hu u_k)_i <= h_max,i + s_i, at the cost set with
+setGeneralConstraintPenalties(), so the QP stays feasible when the constraints
+can not be met. Otherwise the constraints are applied and updated as in
+setGeneralConstraintsHard().
+
+Args:
+    Hx: State matrix (p x state_dim, p = num_general_constraints_soft).
+    Hu: Input matrix (p x input_dim).
+    h_min: Lower bounds (size p).
+    h_max: Upper bounds (size p).
+
+Raises:
+    RuntimeError: If `num_general_constraints_soft` is zero.
+    ValueError: If a shape is wrong or h_min > h_max.
+
+Note:
+    The QP is updated in the next prepare() or solve(), which report update
+    failures.
+           )doc",
+           py::arg("Hx"), py::arg("Hu"), py::arg("h_min"), py::arg("h_max"));
+  base.def("setTerminalConstraintsHard", &ampc::MPC::setTerminalConstraintsHard,
+           R"doc(
+Set the hard terminal constraints hf_min <= Hf x_T <= hf_max on the final
+predicted state.
+
+This function can only be called with hard terminal constraints
+(`num_terminal_constraints_hard` positive). Must be called prior to
+`initializeSolver()`, but can also be called after if the constraints change
+between solves. Pass `-inf` or `inf` for a side without a bound. As with
+setGeneralConstraintsHard(), changing Hf rebuilds QP matrices and makes the
+solver refactor, changing only the bounds updates QP vectors, and with the
+condensed formulation an entry of Hf that may become nonzero later must be
 nonzero when initializeSolver() is called (the sparse formulation keeps every
 entry of Hf in its pattern).
 
 Args:
-    Hf: State matrix (num_terminal_constraints x state_dim).
-    hf_min: Lower bounds (size num_terminal_constraints).
-    hf_max: Upper bounds (size num_terminal_constraints).
+    Hf: State matrix (p x state_dim, p = num_terminal_constraints_hard).
+    hf_min: Lower bounds (size p).
+    hf_max: Upper bounds (size p).
 
 Raises:
-    RuntimeError: If `num_terminal_constraints` is zero.
+    RuntimeError: If `num_terminal_constraints_hard` is zero.
     ValueError: If a shape is wrong or hf_min > hf_max.
 
 Note:
@@ -1060,6 +1092,78 @@ Note:
     failures.
            )doc",
            py::arg("Hf"), py::arg("hf_min"), py::arg("hf_max"));
+  base.def("setTerminalConstraintsSoft", &ampc::MPC::setTerminalConstraintsSoft,
+           R"doc(
+Set the soft terminal constraints hf_min <= Hf x_T <= hf_max on the final
+predicted state.
+
+This function can only be called with soft terminal constraints
+(`num_terminal_constraints_soft` positive). Constraint i has a slack s_i >= 0
+that may widen both of its bounds, hf_min,i - s_i <= (Hf x_T)_i <= hf_max,i + s_i,
+at the cost set with setTerminalConstraintPenalties(). Otherwise the constraints
+are applied and updated as in setTerminalConstraintsHard().
+
+Args:
+    Hf: State matrix (p x state_dim, p = num_terminal_constraints_soft).
+    hf_min: Lower bounds (size p).
+    hf_max: Upper bounds (size p).
+
+Raises:
+    RuntimeError: If `num_terminal_constraints_soft` is zero.
+    ValueError: If a shape is wrong or hf_min > hf_max.
+
+Note:
+    The QP is updated in the next prepare() or solve(), which report update
+    failures.
+           )doc",
+           py::arg("Hf"), py::arg("hf_min"), py::arg("hf_max"));
+  base.def("setGeneralConstraintPenalties",
+           &ampc::MPC::setGeneralConstraintPenalties,
+           R"doc(
+Set the penalties of the soft general constraints: the cost gains
+l1^T s + s^T diag(l2) s, where s >= 0 holds one slack per soft constraint
+(shared over the horizon) that may widen both of its bounds.
+
+This function can only be called with soft general constraints
+(`num_general_constraints_soft` positive), and must be called prior to
+`initializeSolver()`. Entry i is the penalty of row i of
+setGeneralConstraintsSoft(). The penalties act as for the soft state limits
+(see setStateBoundPenalties()): a large enough L1 penalty keeps the constraints
+exact while they can be met, and an L2 penalty on the scale of the state weights
+or larger helps OSQP converge.
+
+Args:
+    l1: Linear penalties, one per soft constraint (non-negative).
+    l2: Quadratic penalties, one per soft constraint (non-negative).
+
+Raises:
+    RuntimeError: If `num_general_constraints_soft` is zero.
+    ValueError: If a size is not `num_general_constraints_soft` or a penalty is
+        negative.
+           )doc",
+           py::arg("l1"), py::arg("l2"));
+  base.def("setTerminalConstraintPenalties",
+           &ampc::MPC::setTerminalConstraintPenalties,
+           R"doc(
+Set the penalties of the soft terminal constraints: the cost gains
+l1^T s + s^T diag(l2) s, where s >= 0 holds one slack per soft constraint that
+may widen both of its bounds.
+
+This function can only be called with soft terminal constraints
+(`num_terminal_constraints_soft` positive), and must be called prior to
+`initializeSolver()`. Entry i is the penalty of row i of
+setTerminalConstraintsSoft(). The penalties act as for the soft state limits (see setStateBoundPenalties()).
+
+Args:
+    l1: Linear penalties, one per soft constraint (non-negative).
+    l2: Quadratic penalties, one per soft constraint (non-negative).
+
+Raises:
+    RuntimeError: If `num_terminal_constraints_soft` is zero.
+    ValueError: If a size is not `num_terminal_constraints_soft` or a penalty is
+        negative.
+           )doc",
+           py::arg("l1"), py::arg("l2"));
   base.def("setSlewRate", &ampc::MPC::setSlewRate,
            R"doc(
 Set the slew-rate limits |u_k - u_{k-1}| <= slew_rate for k = 1, ..., T-1, the
@@ -1186,9 +1290,10 @@ Raises:
            R"doc(
 Get the blocks of QP variables z, in order: "control_points" (input
 coefficients), then for the sparse formulation "states" (x_1, ..., x_T,
-state_dim each), then with soft state bounds "state_slacks" (one per bounded
-state). Together they cover every variable. For analysis; allocates the list,
-so not intended for the control loop.
+state_dim each), then the slacks of the soft constraints: "state_slacks" (one
+per bounded state), "general_slacks", and "terminal_slacks" (one per soft
+constraint). Together they cover every variable. For analysis; allocates the
+list, so not intended for the control loop.
 
 Returns:
     blocks (list[QPBlock]): The variable blocks in order.
@@ -1198,11 +1303,12 @@ Returns:
            R"doc(
 Get the blocks of constraint rows of A, in order, listing only the blocks the
 options enable: "dynamics" (the sparse formulation's model rows),
-"input_bounds", "initial_slew", "slew_bounds", "state_bounds" (soft: the upper
-rows, the lower rows, then the slack rows s >= 0), "general_constraints"
-(rows per step, steps in order), and "terminal_constraints". Together they
-cover every row. For analysis; allocates the list, so not intended for the
-control loop.
+"input_bounds", "initial_slew", "slew_bounds", "state_bounds",
+"general_constraints" (the hard ones, rows per step, steps in order),
+"soft_general_constraints", "terminal_constraints" (the hard ones), and
+"soft_terminal_constraints". A soft block holds the upper rows, the lower rows,
+then the slack rows s >= 0. Together they cover every row. For analysis; allocates
+the list, so not intended for the control loop.
 
 Returns:
     blocks (list[QPBlock]): The constraint row blocks in order.
@@ -1286,66 +1392,167 @@ setStateBoundPenalties()).
 Raises:
     RuntimeError: If Options.state_bounds is not Soft.
            )doc");
-  base.def("getGeneralConstraintStateMatrix",
-           &ampc::MPC::getGeneralConstraintStateMatrix, copy,
+  base.def("getGeneralConstraintStateMatrixHard",
+           &ampc::MPC::getGeneralConstraintStateMatrixHard, copy,
            R"doc(
-Get the state matrix Hx of the general constraints (zero until
-setGeneralConstraints()).
+Get the state matrix Hx of the hard general constraints (zero until
+setGeneralConstraintsHard()).
 
 Raises:
-    RuntimeError: If `num_general_constraints` is zero.
+    RuntimeError: If `num_general_constraints_hard` is zero.
            )doc");
-  base.def("getGeneralConstraintInputMatrix",
-           &ampc::MPC::getGeneralConstraintInputMatrix, copy,
+  base.def("getGeneralConstraintStateMatrixSoft",
+           &ampc::MPC::getGeneralConstraintStateMatrixSoft, copy,
            R"doc(
-Get the input matrix Hu of the general constraints (zero until
-setGeneralConstraints()).
+Get the state matrix Hx of the soft general constraints (zero until
+setGeneralConstraintsSoft()).
 
 Raises:
-    RuntimeError: If `num_general_constraints` is zero.
+    RuntimeError: If `num_general_constraints_soft` is zero.
            )doc");
-  base.def("getGeneralConstraintMin", &ampc::MPC::getGeneralConstraintMin, copy,
+  base.def("getGeneralConstraintInputMatrixHard",
+           &ampc::MPC::getGeneralConstraintInputMatrixHard, copy,
            R"doc(
-Get the lower bounds of the general constraints (-inf until
-setGeneralConstraints()).
+Get the input matrix Hu of the hard general constraints (zero until
+setGeneralConstraintsHard()).
 
 Raises:
-    RuntimeError: If `num_general_constraints` is zero.
+    RuntimeError: If `num_general_constraints_hard` is zero.
            )doc");
-  base.def("getGeneralConstraintMax", &ampc::MPC::getGeneralConstraintMax, copy,
+  base.def("getGeneralConstraintInputMatrixSoft",
+           &ampc::MPC::getGeneralConstraintInputMatrixSoft, copy,
            R"doc(
-Get the upper bounds of the general constraints (+inf until
-setGeneralConstraints()).
+Get the input matrix Hu of the soft general constraints (zero until
+setGeneralConstraintsSoft()).
 
 Raises:
-    RuntimeError: If `num_general_constraints` is zero.
+    RuntimeError: If `num_general_constraints_soft` is zero.
            )doc");
-  base.def("getTerminalConstraintMatrix",
-           &ampc::MPC::getTerminalConstraintMatrix, copy,
+  base.def("getGeneralConstraintMinHard",
+           &ampc::MPC::getGeneralConstraintMinHard, copy,
            R"doc(
-Get the state matrix Hf of the terminal constraints (zero until
-setTerminalConstraints()).
+Get the lower bounds of the hard general constraints (-inf until
+setGeneralConstraintsHard()).
 
 Raises:
-    RuntimeError: If `num_terminal_constraints` is zero.
+    RuntimeError: If `num_general_constraints_hard` is zero.
            )doc");
-  base.def("getTerminalConstraintMin", &ampc::MPC::getTerminalConstraintMin,
-           copy,
+  base.def("getGeneralConstraintMinSoft",
+           &ampc::MPC::getGeneralConstraintMinSoft, copy,
            R"doc(
-Get the lower bounds of the terminal constraints (-inf until
-setTerminalConstraints()).
+Get the lower bounds of the soft general constraints (-inf until
+setGeneralConstraintsSoft()).
 
 Raises:
-    RuntimeError: If `num_terminal_constraints` is zero.
+    RuntimeError: If `num_general_constraints_soft` is zero.
            )doc");
-  base.def("getTerminalConstraintMax", &ampc::MPC::getTerminalConstraintMax,
-           copy,
+  base.def("getGeneralConstraintMaxHard",
+           &ampc::MPC::getGeneralConstraintMaxHard, copy,
            R"doc(
-Get the upper bounds of the terminal constraints (+inf until
-setTerminalConstraints()).
+Get the upper bounds of the hard general constraints (+inf until
+setGeneralConstraintsHard()).
 
 Raises:
-    RuntimeError: If `num_terminal_constraints` is zero.
+    RuntimeError: If `num_general_constraints_hard` is zero.
+           )doc");
+  base.def("getGeneralConstraintMaxSoft",
+           &ampc::MPC::getGeneralConstraintMaxSoft, copy,
+           R"doc(
+Get the upper bounds of the soft general constraints (+inf until
+setGeneralConstraintsSoft()).
+
+Raises:
+    RuntimeError: If `num_general_constraints_soft` is zero.
+           )doc");
+  base.def("getGeneralConstraintL1Penalties",
+           &ampc::MPC::getGeneralConstraintL1Penalties, copy,
+           R"doc(
+Get the L1 penalties of the soft general constraints (zero until
+setGeneralConstraintPenalties()).
+
+Raises:
+    RuntimeError: If `num_general_constraints_soft` is zero.
+           )doc");
+  base.def("getGeneralConstraintL2Penalties",
+           &ampc::MPC::getGeneralConstraintL2Penalties, copy,
+           R"doc(
+Get the L2 penalties of the soft general constraints (zero until
+setGeneralConstraintPenalties()).
+
+Raises:
+    RuntimeError: If `num_general_constraints_soft` is zero.
+           )doc");
+  base.def("getTerminalConstraintMatrixHard",
+           &ampc::MPC::getTerminalConstraintMatrixHard, copy,
+           R"doc(
+Get the state matrix Hf of the hard terminal constraints (zero until
+setTerminalConstraintsHard()).
+
+Raises:
+    RuntimeError: If `num_terminal_constraints_hard` is zero.
+           )doc");
+  base.def("getTerminalConstraintMatrixSoft",
+           &ampc::MPC::getTerminalConstraintMatrixSoft, copy,
+           R"doc(
+Get the state matrix Hf of the soft terminal constraints (zero until
+setTerminalConstraintsSoft()).
+
+Raises:
+    RuntimeError: If `num_terminal_constraints_soft` is zero.
+           )doc");
+  base.def("getTerminalConstraintMinHard",
+           &ampc::MPC::getTerminalConstraintMinHard, copy,
+           R"doc(
+Get the lower bounds of the hard terminal constraints (-inf until
+setTerminalConstraintsHard()).
+
+Raises:
+    RuntimeError: If `num_terminal_constraints_hard` is zero.
+           )doc");
+  base.def("getTerminalConstraintMinSoft",
+           &ampc::MPC::getTerminalConstraintMinSoft, copy,
+           R"doc(
+Get the lower bounds of the soft terminal constraints (-inf until
+setTerminalConstraintsSoft()).
+
+Raises:
+    RuntimeError: If `num_terminal_constraints_soft` is zero.
+           )doc");
+  base.def("getTerminalConstraintMaxHard",
+           &ampc::MPC::getTerminalConstraintMaxHard, copy,
+           R"doc(
+Get the upper bounds of the hard terminal constraints (+inf until
+setTerminalConstraintsHard()).
+
+Raises:
+    RuntimeError: If `num_terminal_constraints_hard` is zero.
+           )doc");
+  base.def("getTerminalConstraintMaxSoft",
+           &ampc::MPC::getTerminalConstraintMaxSoft, copy,
+           R"doc(
+Get the upper bounds of the soft terminal constraints (+inf until
+setTerminalConstraintsSoft()).
+
+Raises:
+    RuntimeError: If `num_terminal_constraints_soft` is zero.
+           )doc");
+  base.def("getTerminalConstraintL1Penalties",
+           &ampc::MPC::getTerminalConstraintL1Penalties, copy,
+           R"doc(
+Get the L1 penalties of the soft terminal constraints (zero until
+setTerminalConstraintPenalties()).
+
+Raises:
+    RuntimeError: If `num_terminal_constraints_soft` is zero.
+           )doc");
+  base.def("getTerminalConstraintL2Penalties",
+           &ampc::MPC::getTerminalConstraintL2Penalties, copy,
+           R"doc(
+Get the L2 penalties of the soft terminal constraints (zero until
+setTerminalConstraintPenalties()).
+
+Raises:
+    RuntimeError: If `num_terminal_constraints_soft` is zero.
            )doc");
   base.def("getSlewRate", &ampc::MPC::getSlewRate, copy,
            R"doc(

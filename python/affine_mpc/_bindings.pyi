@@ -122,11 +122,19 @@ class Options:
             other than Off). Empty (the default) bounds every state.
 
     General constraints:
-        num_general_constraints: Number of general linear constraints
+        num_general_constraints_hard: Number of hard general linear constraints
             h_min <= Hx x_k + Hu u_k <= h_max at every step k = 0, ..., T-1 (x_0 is
-            the measured state). Zero (the default) disables them.
-        num_terminal_constraints: Number of terminal constraints
-            hf_min <= Hf x_T <= hf_max. Zero (the default) disables them.
+            the measured state), set with setGeneralConstraintsHard(). Zero (the
+            default) disables them.
+        num_general_constraints_soft: Number of soft general constraints, each
+            with one slack shared over the horizon, set with
+            setGeneralConstraintsSoft(). Zero (the default) disables them.
+        num_terminal_constraints_hard: Number of hard terminal constraints
+            hf_min <= Hf x_T <= hf_max, set with setTerminalConstraintsHard(). Zero
+            (the default) disables them.
+        num_terminal_constraints_soft: Number of soft terminal constraints, each
+            with one slack, set with setTerminalConstraintsSoft(). Zero (the
+            default) disables them.
 
     """
 
@@ -147,8 +155,10 @@ class Options:
         slew_bounds: SlewBoundMode = SlewBoundMode.Off,
         state_bounds: StateBoundMode = StateBoundMode.Off,
         bounded_states: collections.abc.Sequence[int] = [],
-        num_general_constraints: int = 0,
-        num_terminal_constraints: int = 0,
+        num_general_constraints_hard: int = 0,
+        num_general_constraints_soft: int = 0,
+        num_terminal_constraints_hard: int = 0,
+        num_terminal_constraints_soft: int = 0,
     ) -> None:
         """
         Construct an Options struct defining optional MPC configuration features. All
@@ -175,11 +185,19 @@ class Options:
             state_bounds: StateBoundMode.Off (the default), Hard, or Soft state bounds.
             bounded_states: Indices of the states with limits (requires state_bounds
                 other than Off). Empty (the default) bounds every state.
-            num_general_constraints: Number of general linear constraints
+            num_general_constraints_hard: Number of hard general linear constraints
                 h_min <= Hx x_k + Hu u_k <= h_max at every step k = 0, ..., T-1 (x_0 is
-                the measured state). Zero (the default) disables them.
-            num_terminal_constraints: Number of terminal constraints
-                hf_min <= Hf x_T <= hf_max. Zero (the default) disables them.
+                the measured state), set with setGeneralConstraintsHard(). Zero (the
+                default) disables them.
+            num_general_constraints_soft: Number of soft general constraints, each
+                with one slack shared over the horizon, set with
+                setGeneralConstraintsSoft(). Zero (the default) disables them.
+            num_terminal_constraints_hard: Number of hard terminal constraints
+                hf_min <= Hf x_T <= hf_max, set with setTerminalConstraintsHard(). Zero
+                (the default) disables them.
+            num_terminal_constraints_soft: Number of soft terminal constraints, each
+                with one slack, set with setTerminalConstraintsSoft(). Zero (the
+                default) disables them.
         """
 
     def __repr__(self) -> str: ...
@@ -193,13 +211,21 @@ class Options:
     @min_refined_intervals.setter
     def min_refined_intervals(self, arg0: int) -> None: ...
     @property
-    def num_general_constraints(self) -> int: ...
-    @num_general_constraints.setter
-    def num_general_constraints(self, arg0: int) -> None: ...
+    def num_general_constraints_hard(self) -> int: ...
+    @num_general_constraints_hard.setter
+    def num_general_constraints_hard(self, arg0: int) -> None: ...
     @property
-    def num_terminal_constraints(self) -> int: ...
-    @num_terminal_constraints.setter
-    def num_terminal_constraints(self, arg0: int) -> None: ...
+    def num_general_constraints_soft(self) -> int: ...
+    @num_general_constraints_soft.setter
+    def num_general_constraints_soft(self, arg0: int) -> None: ...
+    @property
+    def num_terminal_constraints_hard(self) -> int: ...
+    @num_terminal_constraints_hard.setter
+    def num_terminal_constraints_hard(self, arg0: int) -> None: ...
+    @property
+    def num_terminal_constraints_soft(self) -> int: ...
+    @num_terminal_constraints_soft.setter
+    def num_terminal_constraints_soft(self, arg0: int) -> None: ...
 
 class ModelSparsity(enum.Enum):
     """
@@ -1290,48 +1316,114 @@ class MPC:
         Get the formulation chosen at construction.
         """
 
-    def getGeneralConstraintInputMatrix(
+    def getGeneralConstraintInputMatrixHard(
         self,
     ) -> typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, n]"]:
         """
-        Get the input matrix Hu of the general constraints (zero until
-        setGeneralConstraints()).
+        Get the input matrix Hu of the hard general constraints (zero until
+        setGeneralConstraintsHard()).
 
         Raises:
-            RuntimeError: If `num_general_constraints` is zero.
+            RuntimeError: If `num_general_constraints_hard` is zero.
         """
 
-    def getGeneralConstraintMax(
-        self,
-    ) -> typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"]:
-        """
-        Get the upper bounds of the general constraints (+inf until
-        setGeneralConstraints()).
-
-        Raises:
-            RuntimeError: If `num_general_constraints` is zero.
-        """
-
-    def getGeneralConstraintMin(
-        self,
-    ) -> typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"]:
-        """
-        Get the lower bounds of the general constraints (-inf until
-        setGeneralConstraints()).
-
-        Raises:
-            RuntimeError: If `num_general_constraints` is zero.
-        """
-
-    def getGeneralConstraintStateMatrix(
+    def getGeneralConstraintInputMatrixSoft(
         self,
     ) -> typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, n]"]:
         """
-        Get the state matrix Hx of the general constraints (zero until
-        setGeneralConstraints()).
+        Get the input matrix Hu of the soft general constraints (zero until
+        setGeneralConstraintsSoft()).
 
         Raises:
-            RuntimeError: If `num_general_constraints` is zero.
+            RuntimeError: If `num_general_constraints_soft` is zero.
+        """
+
+    def getGeneralConstraintL1Penalties(
+        self,
+    ) -> typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"]:
+        """
+        Get the L1 penalties of the soft general constraints (zero until
+        setGeneralConstraintPenalties()).
+
+        Raises:
+            RuntimeError: If `num_general_constraints_soft` is zero.
+        """
+
+    def getGeneralConstraintL2Penalties(
+        self,
+    ) -> typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"]:
+        """
+        Get the L2 penalties of the soft general constraints (zero until
+        setGeneralConstraintPenalties()).
+
+        Raises:
+            RuntimeError: If `num_general_constraints_soft` is zero.
+        """
+
+    def getGeneralConstraintMaxHard(
+        self,
+    ) -> typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"]:
+        """
+        Get the upper bounds of the hard general constraints (+inf until
+        setGeneralConstraintsHard()).
+
+        Raises:
+            RuntimeError: If `num_general_constraints_hard` is zero.
+        """
+
+    def getGeneralConstraintMaxSoft(
+        self,
+    ) -> typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"]:
+        """
+        Get the upper bounds of the soft general constraints (+inf until
+        setGeneralConstraintsSoft()).
+
+        Raises:
+            RuntimeError: If `num_general_constraints_soft` is zero.
+        """
+
+    def getGeneralConstraintMinHard(
+        self,
+    ) -> typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"]:
+        """
+        Get the lower bounds of the hard general constraints (-inf until
+        setGeneralConstraintsHard()).
+
+        Raises:
+            RuntimeError: If `num_general_constraints_hard` is zero.
+        """
+
+    def getGeneralConstraintMinSoft(
+        self,
+    ) -> typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"]:
+        """
+        Get the lower bounds of the soft general constraints (-inf until
+        setGeneralConstraintsSoft()).
+
+        Raises:
+            RuntimeError: If `num_general_constraints_soft` is zero.
+        """
+
+    def getGeneralConstraintStateMatrixHard(
+        self,
+    ) -> typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, n]"]:
+        """
+        Get the state matrix Hx of the hard general constraints (zero until
+        setGeneralConstraintsHard()).
+
+        Raises:
+            RuntimeError: If `num_general_constraints_hard` is zero.
+        """
+
+    def getGeneralConstraintStateMatrixSoft(
+        self,
+    ) -> typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, n]"]:
+        """
+        Get the state matrix Hx of the soft general constraints (zero until
+        setGeneralConstraintsSoft()).
+
+        Raises:
+            RuntimeError: If `num_general_constraints_soft` is zero.
         """
 
     @typing.overload
@@ -1560,11 +1652,12 @@ class MPC:
         """
         Get the blocks of constraint rows of A, in order, listing only the blocks the
         options enable: "dynamics" (the sparse formulation's model rows),
-        "input_bounds", "initial_slew", "slew_bounds", "state_bounds" (soft: the upper
-        rows, the lower rows, then the slack rows s >= 0), "general_constraints"
-        (rows per step, steps in order), and "terminal_constraints". Together they
-        cover every row. For analysis; allocates the list, so not intended for the
-        control loop.
+        "input_bounds", "initial_slew", "slew_bounds", "state_bounds",
+        "general_constraints" (the hard ones, rows per step, steps in order),
+        "soft_general_constraints", "terminal_constraints" (the hard ones), and
+        "soft_terminal_constraints". A soft block holds the upper rows, the lower rows,
+        then the slack rows s >= 0. Together they cover every row. For analysis; allocates
+        the list, so not intended for the control loop.
 
         Returns:
             blocks (list[QPBlock]): The constraint row blocks in order.
@@ -1597,9 +1690,10 @@ class MPC:
         """
         Get the blocks of QP variables z, in order: "control_points" (input
         coefficients), then for the sparse formulation "states" (x_1, ..., x_T,
-        state_dim each), then with soft state bounds "state_slacks" (one per bounded
-        state). Together they cover every variable. For analysis; allocates the list,
-        so not intended for the control loop.
+        state_dim each), then the slacks of the soft constraints: "state_slacks" (one
+        per bounded state), "general_slacks", and "terminal_slacks" (one per soft
+        constraint). Together they cover every variable. For analysis; allocates the
+        list, so not intended for the control loop.
 
         Returns:
             blocks (list[QPBlock]): The variable blocks in order.
@@ -1719,37 +1813,92 @@ class MPC:
         Get the terminal state weight matrix Q_f (state_dim x state_dim), diagonal or dense (see setStateWeightsTerminal()).
         """
 
-    def getTerminalConstraintMatrix(
+    def getTerminalConstraintL1Penalties(
+        self,
+    ) -> typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"]:
+        """
+        Get the L1 penalties of the soft terminal constraints (zero until
+        setTerminalConstraintPenalties()).
+
+        Raises:
+            RuntimeError: If `num_terminal_constraints_soft` is zero.
+        """
+
+    def getTerminalConstraintL2Penalties(
+        self,
+    ) -> typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"]:
+        """
+        Get the L2 penalties of the soft terminal constraints (zero until
+        setTerminalConstraintPenalties()).
+
+        Raises:
+            RuntimeError: If `num_terminal_constraints_soft` is zero.
+        """
+
+    def getTerminalConstraintMatrixHard(
         self,
     ) -> typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, n]"]:
         """
-        Get the state matrix Hf of the terminal constraints (zero until
-        setTerminalConstraints()).
+        Get the state matrix Hf of the hard terminal constraints (zero until
+        setTerminalConstraintsHard()).
 
         Raises:
-            RuntimeError: If `num_terminal_constraints` is zero.
+            RuntimeError: If `num_terminal_constraints_hard` is zero.
         """
 
-    def getTerminalConstraintMax(
+    def getTerminalConstraintMatrixSoft(
+        self,
+    ) -> typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, n]"]:
+        """
+        Get the state matrix Hf of the soft terminal constraints (zero until
+        setTerminalConstraintsSoft()).
+
+        Raises:
+            RuntimeError: If `num_terminal_constraints_soft` is zero.
+        """
+
+    def getTerminalConstraintMaxHard(
         self,
     ) -> typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"]:
         """
-        Get the upper bounds of the terminal constraints (+inf until
-        setTerminalConstraints()).
+        Get the upper bounds of the hard terminal constraints (+inf until
+        setTerminalConstraintsHard()).
 
         Raises:
-            RuntimeError: If `num_terminal_constraints` is zero.
+            RuntimeError: If `num_terminal_constraints_hard` is zero.
         """
 
-    def getTerminalConstraintMin(
+    def getTerminalConstraintMaxSoft(
         self,
     ) -> typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"]:
         """
-        Get the lower bounds of the terminal constraints (-inf until
-        setTerminalConstraints()).
+        Get the upper bounds of the soft terminal constraints (+inf until
+        setTerminalConstraintsSoft()).
 
         Raises:
-            RuntimeError: If `num_terminal_constraints` is zero.
+            RuntimeError: If `num_terminal_constraints_soft` is zero.
+        """
+
+    def getTerminalConstraintMinHard(
+        self,
+    ) -> typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"]:
+        """
+        Get the lower bounds of the hard terminal constraints (-inf until
+        setTerminalConstraintsHard()).
+
+        Raises:
+            RuntimeError: If `num_terminal_constraints_hard` is zero.
+        """
+
+    def getTerminalConstraintMinSoft(
+        self,
+    ) -> typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"]:
+        """
+        Get the lower bounds of the soft terminal constraints (-inf until
+        setTerminalConstraintsSoft()).
+
+        Raises:
+            RuntimeError: If `num_terminal_constraints_soft` is zero.
         """
 
     @typing.overload
@@ -1921,7 +2070,35 @@ class MPC:
         solution getters. No-op before initializeSolver().
         """
 
-    def setGeneralConstraints(
+    def setGeneralConstraintPenalties(
+        self,
+        l1: typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"],
+        l2: typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"],
+    ) -> None:
+        """
+        Set the penalties of the soft general constraints: the cost gains
+        l1^T s + s^T diag(l2) s, where s >= 0 holds one slack per soft constraint
+        (shared over the horizon) that may widen both of its bounds.
+
+        This function can only be called with soft general constraints
+        (`num_general_constraints_soft` positive), and must be called prior to
+        `initializeSolver()`. Entry i is the penalty of row i of
+        setGeneralConstraintsSoft(). The penalties act as for the soft state limits
+        (see setStateBoundPenalties()): a large enough L1 penalty keeps the constraints
+        exact while they can be met, and an L2 penalty on the scale of the state weights
+        or larger helps OSQP converge.
+
+        Args:
+            l1: Linear penalties, one per soft constraint (non-negative).
+            l2: Quadratic penalties, one per soft constraint (non-negative).
+
+        Raises:
+            RuntimeError: If `num_general_constraints_soft` is zero.
+            ValueError: If a size is not `num_general_constraints_soft` or a penalty is
+                negative.
+        """
+
+    def setGeneralConstraintsHard(
         self,
         Hx: typing.Annotated[
             numpy.typing.NDArray[numpy.float64], "[m, n]", "flags.f_contiguous"
@@ -1933,18 +2110,21 @@ class MPC:
         h_max: typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"],
     ) -> None:
         """
-        Set the general linear constraints h_min <= Hx x_k + Hu u_k <= h_max, applied at
-        every step k = 0, ..., T-1.
+        Set the hard general linear constraints h_min <= Hx x_k + Hu u_k <= h_max,
+        applied at every step k = 0, ..., T-1.
 
-        This function can only be called if `num_general_constraints` is positive.
-        Must be called prior to `initializeSolver()`, but can also be called after if
-        the constraints change between solves. x_0 is the measured state passed to
-        solve(), so the k = 0 constraints act on u_0 given x_0; a constraint without an
-        input part (a zero row of Hu) is not applied at k = 0, since it could not change
-        u_0, so like the state limits it does not constrain x_0. The predicted states
-        x_1, ..., x_{T-1} are paired with the inputs u_1, ..., u_{T-1}; constrain the
-        final state x_T with setTerminalConstraints().
-        Pass `-inf` or `inf` for a side without a bound.
+        This function can only be called with hard general constraints
+        (`num_general_constraints_hard` positive). Must be called prior to
+        `initializeSolver()`, but can also be called after if the constraints change
+        between solves. x_0 is the measured state passed to solve(), so the k = 0
+        constraints act on u_0 given x_0; a constraint without an input part (a zero row
+        of Hu) is not applied at k = 0, since it could not change u_0, so like the state
+        limits it does not constrain x_0. The predicted states x_1, ..., x_{T-1} are
+        paired with the inputs u_1, ..., u_{T-1}; constrain the final state x_T with
+        setTerminalConstraintsHard(). Pass `-inf` or `inf` for a side without a bound.
+        Hard constraints make the QP infeasible when they can not be met;
+        setGeneralConstraintsSoft() sets constraints that may be violated at a cost
+        instead.
 
         Changing Hx or Hu rebuilds QP matrices and makes the solver refactor (like a
         model change), while changing only the bounds updates QP vectors: Hx and Hu
@@ -1955,13 +2135,51 @@ class MPC:
         Hx and Hu in its pattern.
 
         Args:
-            Hx: State matrix (num_general_constraints x state_dim).
-            Hu: Input matrix (num_general_constraints x input_dim).
-            h_min: Lower bounds (size num_general_constraints).
-            h_max: Upper bounds (size num_general_constraints).
+            Hx: State matrix (p x state_dim, p = num_general_constraints_hard).
+            Hu: Input matrix (p x input_dim).
+            h_min: Lower bounds (size p).
+            h_max: Upper bounds (size p).
 
         Raises:
-            RuntimeError: If `num_general_constraints` is zero.
+            RuntimeError: If `num_general_constraints_hard` is zero.
+            ValueError: If a shape is wrong or h_min > h_max.
+
+        Note:
+            The QP is updated in the next prepare() or solve(), which report update
+            failures.
+        """
+
+    def setGeneralConstraintsSoft(
+        self,
+        Hx: typing.Annotated[
+            numpy.typing.NDArray[numpy.float64], "[m, n]", "flags.f_contiguous"
+        ],
+        Hu: typing.Annotated[
+            numpy.typing.NDArray[numpy.float64], "[m, n]", "flags.f_contiguous"
+        ],
+        h_min: typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"],
+        h_max: typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"],
+    ) -> None:
+        """
+        Set the soft general linear constraints h_min <= Hx x_k + Hu u_k <= h_max,
+        applied at every step k = 0, ..., T-1.
+
+        This function can only be called with soft general constraints
+        (`num_general_constraints_soft` positive). Constraint i has a slack s_i >= 0,
+        shared over the horizon, that may widen both of its bounds,
+        h_min,i - s_i <= (Hx x_k + Hu u_k)_i <= h_max,i + s_i, at the cost set with
+        setGeneralConstraintPenalties(), so the QP stays feasible when the constraints
+        can not be met. Otherwise the constraints are applied and updated as in
+        setGeneralConstraintsHard().
+
+        Args:
+            Hx: State matrix (p x state_dim, p = num_general_constraints_soft).
+            Hu: Input matrix (p x input_dim).
+            h_min: Lower bounds (size p).
+            h_max: Upper bounds (size p).
+
+        Raises:
+            RuntimeError: If `num_general_constraints_soft` is zero.
             ValueError: If a shape is wrong or h_min > h_max.
 
         Note:
@@ -2433,7 +2651,32 @@ class MPC:
                 positive semidefinite.
         """
 
-    def setTerminalConstraints(
+    def setTerminalConstraintPenalties(
+        self,
+        l1: typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"],
+        l2: typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"],
+    ) -> None:
+        """
+        Set the penalties of the soft terminal constraints: the cost gains
+        l1^T s + s^T diag(l2) s, where s >= 0 holds one slack per soft constraint that
+        may widen both of its bounds.
+
+        This function can only be called with soft terminal constraints
+        (`num_terminal_constraints_soft` positive), and must be called prior to
+        `initializeSolver()`. Entry i is the penalty of row i of
+        setTerminalConstraintsSoft(). The penalties act as for the soft state limits (see setStateBoundPenalties()).
+
+        Args:
+            l1: Linear penalties, one per soft constraint (non-negative).
+            l2: Quadratic penalties, one per soft constraint (non-negative).
+
+        Raises:
+            RuntimeError: If `num_terminal_constraints_soft` is zero.
+            ValueError: If a size is not `num_terminal_constraints_soft` or a penalty is
+                negative.
+        """
+
+    def setTerminalConstraintsHard(
         self,
         Hf: typing.Annotated[
             numpy.typing.NDArray[numpy.float64], "[m, n]", "flags.f_contiguous"
@@ -2442,25 +2685,58 @@ class MPC:
         hf_max: typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"],
     ) -> None:
         """
-        Set the terminal constraints hf_min <= Hf x_T <= hf_max on the final predicted
-        state.
+        Set the hard terminal constraints hf_min <= Hf x_T <= hf_max on the final
+        predicted state.
 
-        This function can only be called if `num_terminal_constraints` is positive. Must
-        be called prior to `initializeSolver()`, but can also be called after if the
-        constraints change between solves. Pass `-inf` or `inf` for a side without a
-        bound. As with setGeneralConstraints(), changing Hf rebuilds QP matrices and
-        makes the solver refactor, changing only the bounds updates QP vectors, and with
-        the condensed formulation an entry of Hf that may become nonzero later must be
+        This function can only be called with hard terminal constraints
+        (`num_terminal_constraints_hard` positive). Must be called prior to
+        `initializeSolver()`, but can also be called after if the constraints change
+        between solves. Pass `-inf` or `inf` for a side without a bound. As with
+        setGeneralConstraintsHard(), changing Hf rebuilds QP matrices and makes the
+        solver refactor, changing only the bounds updates QP vectors, and with the
+        condensed formulation an entry of Hf that may become nonzero later must be
         nonzero when initializeSolver() is called (the sparse formulation keeps every
         entry of Hf in its pattern).
 
         Args:
-            Hf: State matrix (num_terminal_constraints x state_dim).
-            hf_min: Lower bounds (size num_terminal_constraints).
-            hf_max: Upper bounds (size num_terminal_constraints).
+            Hf: State matrix (p x state_dim, p = num_terminal_constraints_hard).
+            hf_min: Lower bounds (size p).
+            hf_max: Upper bounds (size p).
 
         Raises:
-            RuntimeError: If `num_terminal_constraints` is zero.
+            RuntimeError: If `num_terminal_constraints_hard` is zero.
+            ValueError: If a shape is wrong or hf_min > hf_max.
+
+        Note:
+            The QP is updated in the next prepare() or solve(), which report update
+            failures.
+        """
+
+    def setTerminalConstraintsSoft(
+        self,
+        Hf: typing.Annotated[
+            numpy.typing.NDArray[numpy.float64], "[m, n]", "flags.f_contiguous"
+        ],
+        hf_min: typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"],
+        hf_max: typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"],
+    ) -> None:
+        """
+        Set the soft terminal constraints hf_min <= Hf x_T <= hf_max on the final
+        predicted state.
+
+        This function can only be called with soft terminal constraints
+        (`num_terminal_constraints_soft` positive). Constraint i has a slack s_i >= 0
+        that may widen both of its bounds, hf_min,i - s_i <= (Hf x_T)_i <= hf_max,i + s_i,
+        at the cost set with setTerminalConstraintPenalties(). Otherwise the constraints
+        are applied and updated as in setTerminalConstraintsHard().
+
+        Args:
+            Hf: State matrix (p x state_dim, p = num_terminal_constraints_soft).
+            hf_min: Lower bounds (size p).
+            hf_max: Upper bounds (size p).
+
+        Raises:
+            RuntimeError: If `num_terminal_constraints_soft` is zero.
             ValueError: If a shape is wrong or hf_min > hf_max.
 
         Note:

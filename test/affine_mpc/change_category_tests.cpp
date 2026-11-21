@@ -106,6 +106,15 @@ void setWeights(ampc::MPC& mpc, const Scales& s)
     mpc.setStateBoundPenalties(VectorXd::Constant(k, s.weights * 10.0),
                                VectorXd::Constant(k, s.weights * 2.0));
   }
+  const ampc::Options& opts{mpc.getOptions()};
+  if (const int p{opts.num_general_constraints_soft}; p > 0) {
+    mpc.setGeneralConstraintPenalties(VectorXd::Constant(p, s.weights * 20.0),
+                                      VectorXd::Constant(p, s.weights * 3.0));
+  }
+  if (const int p{opts.num_terminal_constraints_soft}; p > 0) {
+    mpc.setTerminalConstraintPenalties(VectorXd::Constant(p, s.weights * 30.0),
+                                       VectorXd::Constant(p, s.weights * 4.0));
+  }
 }
 
 void setRefs(ampc::MPC& mpc, const Scales& s)
@@ -163,20 +172,29 @@ void setPreviousInput(ampc::MPC& mpc, const Scales& s)
 // Every entry of Hx, Hu, and Hf nonzero (stays in the pattern)
 void setConstraints(ampc::MPC& mpc, const Scales& s)
 {
-  if (mpc.getOptions().num_general_constraints > 0) {
-    Matrix2d Hx;
-    Hx << 1.0, 0.5, -0.4, 0.8;
-    mpc.setGeneralConstraints(s.constraints * Hx,
-                              s.constraints * Vector2d{0.3, 0.6},
-                              s.constraint_limits * Vector2d{-4.0, -5.0},
-                              s.constraint_limits * Vector2d{6.0, 7.0});
-  }
-  if (mpc.getOptions().num_terminal_constraints > 0) {
-    mpc.setTerminalConstraints(
-        s.constraints * RowVector2d{0.7, -0.2},
-        VectorXd::Constant(1, -3.0 * s.constraint_limits),
-        VectorXd::Constant(1, 2.0 * s.constraint_limits));
-  }
+  // at most two general constraints: the hard ones take the first rows, the
+  // soft ones the rest
+  const ampc::Options& o{mpc.getOptions()};
+  Matrix2d Hx;
+  Hx << 1.0, 0.5, -0.4, 0.8;
+  const Matrix2d Hx_s{s.constraints * Hx};
+  const Vector2d Hu{s.constraints * Vector2d{0.3, 0.6}};
+  const Vector2d h_min{s.constraint_limits * Vector2d{-4.0, -5.0}};
+  const Vector2d h_max{s.constraint_limits * Vector2d{6.0, 7.0}};
+  const int ph{o.num_general_constraints_hard};
+  if (ph > 0)
+    mpc.setGeneralConstraintsHard(Hx_s.topRows(ph), Hu.head(ph), h_min.head(ph),
+                                  h_max.head(ph));
+  if (const int ps{o.num_general_constraints_soft}; ps > 0)
+    mpc.setGeneralConstraintsSoft(Hx_s.middleRows(ph, ps), Hu.segment(ph, ps),
+                                  h_min.segment(ph, ps), h_max.segment(ph, ps));
+  const RowVector2d Hf{s.constraints * RowVector2d{0.7, -0.2}};
+  const VectorXd hf_min{VectorXd::Constant(1, -3.0 * s.constraint_limits)};
+  const VectorXd hf_max{VectorXd::Constant(1, 2.0 * s.constraint_limits)};
+  if (o.num_terminal_constraints_hard > 0)
+    mpc.setTerminalConstraintsHard(Hf, hf_min, hf_max);
+  if (o.num_terminal_constraints_soft > 0)
+    mpc.setTerminalConstraintsSoft(Hf, hf_min, hf_max);
 }
 
 void configure(ampc::MPC& mpc, const Scales& s)
@@ -278,8 +296,18 @@ const ampc::Options constraints{.input_cost =
                                     ampc::InputCostMode::ControlPoints,
                                 .state_bounds = ampc::StateBoundMode::Hard,
                                 .bounded_states = {0},
-                                .num_general_constraints = 2,
-                                .num_terminal_constraints = 1};
+                                .num_general_constraints_hard = 2,
+                                .num_terminal_constraints_hard = 1};
+
+// the same constraints, the second general and the terminal one soft (slack
+// variables after the state slacks)
+const ampc::Options soft_constraints{.input_cost =
+                                         ampc::InputCostMode::ControlPoints,
+                                     .state_bounds = ampc::StateBoundMode::Soft,
+                                     .bounded_states = {0},
+                                     .num_general_constraints_hard = 1,
+                                     .num_general_constraints_soft = 1,
+                                     .num_terminal_constraints_soft = 1};
 
 // the input cost on the sampled inputs, with the rate cost and initial slew
 const ampc::Options trajectory_cost{.input_cost =
@@ -294,7 +322,7 @@ TEST(ChangeCategoryTester,
 {
   for (const ampc::Options& opts :
        {ampc::Options{}, all_options, sampled_bounds, rate_cost, soft_velocity,
-        constraints, trajectory_cost}) {
+        constraints, soft_constraints, trajectory_cost}) {
     checkCategoriesAgainstFreshQP<ampc::Formulation::Condensed>(opts);
   }
 }
@@ -304,7 +332,7 @@ TEST(ChangeCategoryTester,
 {
   for (const ampc::Options& opts :
        {ampc::Options{}, all_options, sampled_bounds, rate_cost, soft_velocity,
-        constraints, trajectory_cost}) {
+        constraints, soft_constraints, trajectory_cost}) {
     checkCategoriesAgainstFreshQP<ampc::Formulation::Sparse>(opts);
   }
 }
@@ -340,8 +368,8 @@ TEST(ChangeCategoryTester, givenSetters_DoNotChangeTheQP)
   const auto param{ampc::Parameterization::bspline(10, 2, 5)};
   // every setter group, so every category is marked
   ampc::Options every_setter{all_options};
-  every_setter.num_general_constraints = 2;
-  every_setter.num_terminal_constraints = 1;
+  every_setter.num_general_constraints_hard = 2;
+  every_setter.num_terminal_constraints_hard = 1;
   {
     SCOPED_TRACE("condensed");
     QPInspector condensed{2, 1, param, every_setter};

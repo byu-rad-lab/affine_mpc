@@ -517,89 +517,97 @@ TEST(MPCStreamOperator, givenCondensedAndSparse_FormatsSummary)
 
   std::ostringstream condensed_ss;
   condensed_ss << condensed;
-  EXPECT_EQ(condensed_ss.str(),
-            "MPC:\n"
-            "  formulation = Condensed\n"
-            "  state_dim = 2\n"
-            "  input_dim = 1\n"
-            "  parameterization = Parameterization(horizon_steps=5, degree=1, "
-            "num_control_points=3, knots=[0, 0, 2, 4, 4])\n"
-            "  options = Options(input_cost=ControlPoints, "
-            "use_input_rate_cost=false, input_bounds=ControlPoints, "
-            "min_refined_intervals=16, "
-            "slew_initial_input=true, slew_bounds=ControlPoints, "
-            "state_bounds=Hard, bounded_states=[], "
-            "num_general_constraints=0, num_terminal_constraints=0)\n"
-            "  solver_initialized = false\n"
-            "  Q = [1, 2]\n"
-            "  Qf = [3, 4]\n"
-            "  R = [5]\n"
-            "  u_min = [-6]\n"
-            "  u_max = [7]\n"
-            "  x_min = [-8, -9]\n"
-            "  x_max = [10, 11]\n"
-            "  u0_slew = [12]\n"
-            "  slew_rate = [13]");
+  EXPECT_EQ(
+      condensed_ss.str(),
+      "MPC:\n"
+      "  formulation = Condensed\n"
+      "  state_dim = 2\n"
+      "  input_dim = 1\n"
+      "  parameterization = Parameterization(horizon_steps=5, degree=1, "
+      "num_control_points=3, knots=[0, 0, 2, 4, 4])\n"
+      "  options = Options(input_cost=ControlPoints, "
+      "use_input_rate_cost=false, input_bounds=ControlPoints, "
+      "min_refined_intervals=16, "
+      "slew_initial_input=true, slew_bounds=ControlPoints, "
+      "state_bounds=Hard, bounded_states=[], "
+      "num_general_constraints_hard=0, num_general_constraints_soft=0, "
+      "num_terminal_constraints_hard=0, num_terminal_constraints_soft=0)\n"
+      "  solver_initialized = false\n"
+      "  Q = [1, 2]\n"
+      "  Qf = [3, 4]\n"
+      "  R = [5]\n"
+      "  u_min = [-6]\n"
+      "  u_max = [7]\n"
+      "  x_min = [-8, -9]\n"
+      "  x_max = [10, 11]\n"
+      "  u0_slew = [12]\n"
+      "  slew_rate = [13]");
 
   std::ostringstream condensed_summary_ss;
   ampc::printInline(condensed_summary_ss, condensed);
-  EXPECT_EQ(condensed_summary_ss.str(),
-            "MPC(formulation=Condensed, state_dim=2, input_dim=1, "
-            "parameterization=Parameterization(horizon_steps=5, degree=1, "
-            "num_control_points=3, knots=[0, 0, 2, 4, 4]), "
-            "options=Options(input_cost=ControlPoints, "
-            "use_input_rate_cost=false, input_bounds=ControlPoints, "
-            "min_refined_intervals=16, "
-            "slew_initial_input=true, slew_bounds=ControlPoints, "
-            "state_bounds=Hard, bounded_states=[], "
-            "num_general_constraints=0, num_terminal_constraints=0), "
-            "solver_initialized=false, "
-            "Q=[1, 2], Qf=[3, 4], R=[5], u_min=[-6], u_max=[7], "
-            "x_min=[-8, -9], x_max=[10, 11], u0_slew=[12], "
-            "slew_rate=[13])");
+  EXPECT_EQ(
+      condensed_summary_ss.str(),
+      "MPC(formulation=Condensed, state_dim=2, input_dim=1, "
+      "parameterization=Parameterization(horizon_steps=5, degree=1, "
+      "num_control_points=3, knots=[0, 0, 2, 4, 4]), "
+      "options=Options(input_cost=ControlPoints, "
+      "use_input_rate_cost=false, input_bounds=ControlPoints, "
+      "min_refined_intervals=16, "
+      "slew_initial_input=true, slew_bounds=ControlPoints, "
+      "state_bounds=Hard, bounded_states=[], "
+      "num_general_constraints_hard=0, num_general_constraints_soft=0, "
+      "num_terminal_constraints_hard=0, num_terminal_constraints_soft=0), "
+      "solver_initialized=false, "
+      "Q=[1, 2], Qf=[3, 4], R=[5], u_min=[-6], u_max=[7], "
+      "x_min=[-8, -9], x_max=[10, 11], u0_slew=[12], "
+      "slew_rate=[13])");
 
   std::ostringstream sparse_ss;
   sparse_ss << sparse;
-  EXPECT_EQ(sparse_ss.str(),
-            "MPC:\n"
-            "  formulation = Sparse\n"
-            "  state_dim = 2\n"
-            "  input_dim = 1\n"
-            "  parameterization = Parameterization(horizon_steps=5, degree=1, "
-            "num_control_points=3, knots=[0, 0, 2, 4, 4])\n"
-            "  options = Options(input_cost=ControlPoints, "
-            "use_input_rate_cost=false, input_bounds=ControlPoints, "
-            "min_refined_intervals=16, "
-            "slew_initial_input=true, slew_bounds=ControlPoints, "
-            "state_bounds=Hard, bounded_states=[], "
-            "num_general_constraints=0, num_terminal_constraints=0)\n"
-            "  solver_initialized = false\n"
-            "  Q = [1, 2]\n"
-            "  Qf = [3, 4]\n"
-            "  R = [5]\n"
-            "  u_min = [-6]\n"
-            "  u_max = [7]\n"
-            "  x_min = [-8, -9]\n"
-            "  x_max = [10, 11]\n"
-            "  u0_slew = [12]\n"
-            "  slew_rate = [13]");
+  EXPECT_EQ(
+      sparse_ss.str(),
+      "MPC:\n"
+      "  formulation = Sparse\n"
+      "  state_dim = 2\n"
+      "  input_dim = 1\n"
+      "  parameterization = Parameterization(horizon_steps=5, degree=1, "
+      "num_control_points=3, knots=[0, 0, 2, 4, 4])\n"
+      "  options = Options(input_cost=ControlPoints, "
+      "use_input_rate_cost=false, input_bounds=ControlPoints, "
+      "min_refined_intervals=16, "
+      "slew_initial_input=true, slew_bounds=ControlPoints, "
+      "state_bounds=Hard, bounded_states=[], "
+      "num_general_constraints_hard=0, num_general_constraints_soft=0, "
+      "num_terminal_constraints_hard=0, num_terminal_constraints_soft=0)\n"
+      "  solver_initialized = false\n"
+      "  Q = [1, 2]\n"
+      "  Qf = [3, 4]\n"
+      "  R = [5]\n"
+      "  u_min = [-6]\n"
+      "  u_max = [7]\n"
+      "  x_min = [-8, -9]\n"
+      "  x_max = [10, 11]\n"
+      "  u0_slew = [12]\n"
+      "  slew_rate = [13]");
 
   std::ostringstream sparse_summary_ss;
   ampc::printInline(sparse_summary_ss, sparse);
-  EXPECT_EQ(sparse_summary_ss.str(),
-            "MPC(formulation=Sparse, state_dim=2, input_dim=1, "
-            "parameterization=Parameterization(horizon_steps=5, degree=1, "
-            "num_control_points=3, knots=[0, 0, 2, 4, 4]), "
-            "options=Options(input_cost=ControlPoints, "
-            "use_input_rate_cost=false, input_bounds=ControlPoints, "
-            "min_refined_intervals=16, "
-            "slew_initial_input=true, slew_bounds=ControlPoints, "
-            "state_bounds=Hard, bounded_states=[], "
-            "num_general_constraints=0, num_terminal_constraints=0), "
-            "solver_initialized=false, "
-            "Q=[1, 2], Qf=[3, 4], R=[5], u_min=[-6], u_max=[7], "
-            "x_min=[-8, -9], x_max=[10, 11], u0_slew=[12], "
-            "slew_rate=[13])");
+  EXPECT_EQ(
+      sparse_summary_ss.str(),
+      "MPC(formulation=Sparse, state_dim=2, input_dim=1, "
+      "parameterization=Parameterization(horizon_steps=5, degree=1, "
+      "num_control_points=3, knots=[0, 0, 2, 4, 4]), "
+      "options=Options(input_cost=ControlPoints, "
+      "use_input_rate_cost=false, input_bounds=ControlPoints, "
+      "min_refined_intervals=16, "
+      "slew_initial_input=true, slew_bounds=ControlPoints, "
+      "state_bounds=Hard, bounded_states=[], "
+      "num_general_constraints_hard=0, num_general_constraints_soft=0, "
+      "num_terminal_constraints_hard=0, num_terminal_constraints_soft=0), "
+      "solver_initialized=false, "
+      "Q=[1, 2], Qf=[3, 4], R=[5], u_min=[-6], u_max=[7], "
+      "x_min=[-8, -9], x_max=[10, 11], u0_slew=[12], "
+      "slew_rate=[13])");
 }
 
 TEST(MPCTester, askedToUpdateTrajectories_updatesCorrectly)

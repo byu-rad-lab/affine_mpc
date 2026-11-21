@@ -95,7 +95,7 @@ $$
 **State limits.**
 State limits apply to the coordinates of $\bm{z}$, such as the stretch and $p_2$ in the example, so where possible, choose $\bm{z}$ to include the quantities you need to limit.
 To limit a quantity that is not a coordinate of $\bm{z}$, such as $p_1 = z_1 + z_2$, use [general and terminal constraints](problem-formulation.md#general-linear-constraints).
-These are hard only, so the QP is infeasible when the inputs can not keep the predicted states within them, for example when $\bm{u}_0$ can not bring $\bm{x}_1$ within them (see the warning there).
+Hard constraints make the QP infeasible when the inputs can not keep the predicted states within them, for example when $\bm{u}_0$ can not bring $\bm{x}_1$ within them (see the warning there); make those soft (`num_general_constraints_soft` and `num_terminal_constraints_soft`) where that can happen.
 
 **Terminal weight.**
 A terminal weight $Q_{\mathrm{f}}$ for $\bm{x}$ becomes $T^{-\T} Q_{\mathrm{f}} T^{-1}$ for $\bm{z}$, which is dense in general (see [Terminal Cost](problem-formulation.md#terminal-cost)).

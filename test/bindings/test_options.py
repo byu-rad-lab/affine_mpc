@@ -15,8 +15,22 @@ def test_options_interface():
     opts = ampc.Options(min_refined_intervals=16)
     opts = ampc.Options(state_bounds=ampc.StateBoundMode.Off)
     opts = ampc.Options(bounded_states=[])
-    opts = ampc.Options(num_general_constraints=0)
-    opts = ampc.Options(num_terminal_constraints=0)
+    opts = ampc.Options(num_general_constraints_hard=0)
+    opts = ampc.Options(num_general_constraints_soft=0)
+    opts = ampc.Options(num_terminal_constraints_hard=0)
+    opts = ampc.Options(num_terminal_constraints_soft=0)
+
+
+def test_options_soft_constraints():
+    opts = ampc.Options(num_general_constraints_hard=1, num_general_constraints_soft=1)
+    assert opts.num_general_constraints_soft == 1
+    assert opts.num_terminal_constraints_soft == 0
+    assert repr(opts) == (
+        "Options(num_general_constraints_hard=1, num_general_constraints_soft=1)"
+    )
+    opts.num_terminal_constraints_soft = 2
+    assert repr(opts).endswith("num_terminal_constraints_soft=2)")
+    assert "num_terminal_constraints_hard=0" in str(opts)
 
 
 def test_options_bound_modes():

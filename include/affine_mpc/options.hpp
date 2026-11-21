@@ -169,11 +169,15 @@ enum class SlewBoundMode
  *     other than Off). Empty (the default) bounds every state.
  *
  * General constraints:
- * - num_general_constraints: Number of general linear constraints
+ * - num_general_constraints_hard, num_general_constraints_soft: Numbers of
+ *     hard and soft general linear constraints
  *     h_min <= Hx x_k + Hu u_k <= h_max at every step k = 0, ..., T-1 (x_0 is
- *     the measured state). Zero (the default) disables them.
- * - num_terminal_constraints: Number of terminal constraints
- *     hf_min <= Hf x_T <= hf_max. Zero (the default) disables them.
+ *     the measured state), set with MPC::setGeneralConstraintsHard() and
+ *     MPC::setGeneralConstraintsSoft(). Zero (the default) disables each.
+ * - num_terminal_constraints_hard, num_terminal_constraints_soft: Numbers of
+ *     hard and soft terminal constraints hf_min <= Hf x_T <= hf_max, set with
+ *     MPC::setTerminalConstraintsHard() and MPC::setTerminalConstraintsSoft().
+ *     Zero (the default) disables each.
  */
 struct Options
 {
@@ -228,14 +232,29 @@ struct Options
   /// @name General constraints
   /// @{
 
-  /// Number of general linear constraints h_min <= Hx x_k + Hu u_k <= h_max per
-  /// step (k = 0, ..., T-1, set with setGeneralConstraints()). Zero disables
-  /// them; each one adds a constraint per horizon step.
-  int num_general_constraints = 0;
+  /// Number of hard general linear constraints
+  /// h_min <= Hx x_k + Hu u_k <= h_max per step (k = 0, ..., T-1, set with
+  /// MPC::setGeneralConstraintsHard()). Each one adds a constraint per horizon
+  /// step.
+  int num_general_constraints_hard = 0;
 
-  /// Number of terminal constraints hf_min <= Hf x_T <= hf_max (set with
-  /// setTerminalConstraints()). Zero disables them.
-  int num_terminal_constraints = 0;
+  /// Number of soft general constraints (set with
+  /// MPC::setGeneralConstraintsSoft()). A soft constraint i has a slack
+  /// s_i >= 0, shared over the horizon, that may widen both of its bounds,
+  /// h_min,i - s_i <= (Hx x_k + Hu u_k)_i <= h_max,i + s_i, at the cost
+  /// l1^T s + s^T diag(l2) s (set with MPC::setGeneralConstraintPenalties()).
+  int num_general_constraints_soft = 0;
+
+  /// Number of hard terminal constraints hf_min <= Hf x_T <= hf_max (set with
+  /// MPC::setTerminalConstraintsHard()).
+  int num_terminal_constraints_hard = 0;
+
+  /// Number of soft terminal constraints (set with
+  /// MPC::setTerminalConstraintsSoft()). A soft constraint i has a slack
+  /// s_i >= 0 that may widen both of its bounds,
+  /// hf_min,i - s_i <= (Hf x_T)_i <= hf_max,i + s_i, at the cost
+  /// l1^T s + s^T diag(l2) s (set with MPC::setTerminalConstraintPenalties()).
+  int num_terminal_constraints_soft = 0;
 
   /// @}
 };

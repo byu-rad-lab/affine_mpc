@@ -29,13 +29,18 @@
     | $\bm{x}_{\min}, \bm{x}_{\max} \in \R^{n_b}$ | state limits of the bounded states |
     | $\bm{u}_{0,\mathrm{slew}} \in \R^m$ | slew rate limit of the initial input |
     | $\bm{u}_{\mathrm{slew}} \in \R^m$ | slew rate limit per sample step, on $\bm{u}_k - \bm{u}_{k-1}$ for $k \geq 1$ |
-    | $\bm{s} \in \R^{n_b}$ | slack of the soft state bounds, one per bounded state |
-    | $\bm{\rho}_1, \bm{\rho}_2 \in \R^{n_b}$ | L1 and L2 penalties of the slack |
-    | $n_h$, $n_{h,\mathrm{f}}$ | number of general and terminal constraints |
-    | $H_x \in \R^{n_h \times n}$, $H_u \in \R^{n_h \times m}$ | state and input matrices of the general constraints |
-    | $\bm{h}_{\min}, \bm{h}_{\max} \in \R^{n_h}$ | bounds of the general constraints |
-    | $H_{\mathrm{f}} \in \R^{n_{h,\mathrm{f}} \times n}$ | state matrix of the terminal constraints |
-    | $\bm{h}_{\mathrm{f},\min}, \bm{h}_{\mathrm{f},\max} \in \R^{n_{h,\mathrm{f}}}$ | bounds of the terminal constraints |
+    | $\bm{s}_x \in \R^{n_b}$ | slack of the soft state bounds, one per bounded state |
+    | $\bm{\rho}_{x,1}, \bm{\rho}_{x,2} \in \R^{n_b}$ | L1 and L2 penalties of the slack |
+    | $n_h$, $n_{h,\mathrm{f}}$ | number of hard general and terminal constraints |
+    | $H_x \in \R^{n_h \times n}$, $H_u \in \R^{n_h \times m}$ | state and input matrices of the hard general constraints |
+    | $\bm{h}_{\min}, \bm{h}_{\max} \in \R^{n_h}$ | bounds of the hard general constraints |
+    | $H_{\mathrm{f}} \in \R^{n_{h,\mathrm{f}} \times n}$ | state matrix of the hard terminal constraints |
+    | $\bm{h}_{\mathrm{f},\min}, \bm{h}_{\mathrm{f},\max} \in \R^{n_{h,\mathrm{f}}}$ | bounds of the hard terminal constraints |
+    | $\breve{n}_h$, $\breve{n}_{h,\mathrm{f}}$ | number of soft general and terminal constraints (a breve marks the soft constraints' symbols) |
+    | $\breve{H}_x$, $\breve{H}_u$, $\breve{\bm{h}}_{\min}$, $\breve{\bm{h}}_{\max}$ | the same for the soft general constraints ($\breve{n}_h$ rows) |
+    | $\breve{H}_{\mathrm{f}}$, $\breve{\bm{h}}_{\mathrm{f},\min}$, $\breve{\bm{h}}_{\mathrm{f},\max}$ | the same for the soft terminal constraints ($\breve{n}_{h,\mathrm{f}}$ rows) |
+    | $\bm{s}_h \in \R^{\breve{n}_h}$, $\bm{s}_{\mathrm{f}} \in \R^{\breve{n}_{h,\mathrm{f}}}$ | slacks of the soft general and terminal constraints, one per soft constraint |
+    | $\bm{\rho}_{h,1}, \bm{\rho}_{h,2}$, $\bm{\rho}_{\mathrm{f},1}, \bm{\rho}_{\mathrm{f},2}$ | L1 and L2 penalties of those slacks |
 
 <!-- --8<-- [end:mpc-terms] -->
 

@@ -165,11 +165,19 @@ State constraints:
         other than Off). Empty (the default) bounds every state.
 
 General constraints:
-    num_general_constraints: Number of general linear constraints
+    num_general_constraints_hard: Number of hard general linear constraints
         h_min <= Hx x_k + Hu u_k <= h_max at every step k = 0, ..., T-1 (x_0 is
-        the measured state). Zero (the default) disables them.
-    num_terminal_constraints: Number of terminal constraints
-        hf_min <= Hf x_T <= hf_max. Zero (the default) disables them.
+        the measured state), set with setGeneralConstraintsHard(). Zero (the
+        default) disables them.
+    num_general_constraints_soft: Number of soft general constraints, each
+        with one slack shared over the horizon, set with
+        setGeneralConstraintsSoft(). Zero (the default) disables them.
+    num_terminal_constraints_hard: Number of hard terminal constraints
+        hf_min <= Hf x_T <= hf_max, set with setTerminalConstraintsHard(). Zero
+        (the default) disables them.
+    num_terminal_constraints_soft: Number of soft terminal constraints, each
+        with one slack, set with setTerminalConstraintsSoft(). Zero (the
+        default) disables them.
                           )doc");
 
   opt.def(py::init([](const ampc::InputCostMode input_cost,
@@ -180,8 +188,10 @@ General constraints:
                       const ampc::SlewBoundMode slew_bounds,
                       const ampc::StateBoundMode state_bounds,
                       const std::vector<int>& bounded_states,
-                      const int num_general_constraints,
-                      const int num_terminal_constraints) {
+                      const int num_general_constraints_hard,
+                      const int num_general_constraints_soft,
+                      const int num_terminal_constraints_hard,
+                      const int num_terminal_constraints_soft) {
             ampc::Options opts;
             opts.input_cost = input_cost;
             opts.use_input_rate_cost = use_input_rate_cost;
@@ -191,8 +201,10 @@ General constraints:
             opts.slew_bounds = slew_bounds;
             opts.state_bounds = state_bounds;
             opts.bounded_states = bounded_states;
-            opts.num_general_constraints = num_general_constraints;
-            opts.num_terminal_constraints = num_terminal_constraints;
+            opts.num_general_constraints_hard = num_general_constraints_hard;
+            opts.num_general_constraints_soft = num_general_constraints_soft;
+            opts.num_terminal_constraints_hard = num_terminal_constraints_hard;
+            opts.num_terminal_constraints_soft = num_terminal_constraints_soft;
             return opts;
           }),
           R"doc(
@@ -220,11 +232,19 @@ Args:
     state_bounds: StateBoundMode.Off (the default), Hard, or Soft state bounds.
     bounded_states: Indices of the states with limits (requires state_bounds
         other than Off). Empty (the default) bounds every state.
-    num_general_constraints: Number of general linear constraints
+    num_general_constraints_hard: Number of hard general linear constraints
         h_min <= Hx x_k + Hu u_k <= h_max at every step k = 0, ..., T-1 (x_0 is
-        the measured state). Zero (the default) disables them.
-    num_terminal_constraints: Number of terminal constraints
-        hf_min <= Hf x_T <= hf_max. Zero (the default) disables them.
+        the measured state), set with setGeneralConstraintsHard(). Zero (the
+        default) disables them.
+    num_general_constraints_soft: Number of soft general constraints, each
+        with one slack shared over the horizon, set with
+        setGeneralConstraintsSoft(). Zero (the default) disables them.
+    num_terminal_constraints_hard: Number of hard terminal constraints
+        hf_min <= Hf x_T <= hf_max, set with setTerminalConstraintsHard(). Zero
+        (the default) disables them.
+    num_terminal_constraints_soft: Number of soft terminal constraints, each
+        with one slack, set with setTerminalConstraintsSoft(). Zero (the
+        default) disables them.
       )doc",
           py::kw_only(), py::arg("input_cost") = ampc::InputCostMode::Off,
           py::arg("use_input_rate_cost") = false,
@@ -235,8 +255,10 @@ Args:
           py::arg("slew_bounds") = ampc::SlewBoundMode::Off,
           py::arg("state_bounds") = ampc::StateBoundMode::Off,
           py::arg("bounded_states") = std::vector<int>{},
-          py::arg("num_general_constraints") = 0,
-          py::arg("num_terminal_constraints") = 0);
+          py::arg("num_general_constraints_hard") = 0,
+          py::arg("num_general_constraints_soft") = 0,
+          py::arg("num_terminal_constraints_hard") = 0,
+          py::arg("num_terminal_constraints_soft") = 0);
 
   opt.def_readwrite("input_cost", &ampc::Options::input_cost);
   opt.def_readwrite("use_input_rate_cost", &ampc::Options::use_input_rate_cost);
@@ -248,10 +270,14 @@ Args:
   opt.def_readwrite("state_bounds", &ampc::Options::state_bounds);
   // assign a new list (a copy is returned, so appending to it has no effect)
   opt.def_readwrite("bounded_states", &ampc::Options::bounded_states);
-  opt.def_readwrite("num_general_constraints",
-                    &ampc::Options::num_general_constraints);
-  opt.def_readwrite("num_terminal_constraints",
-                    &ampc::Options::num_terminal_constraints);
+  opt.def_readwrite("num_general_constraints_hard",
+                    &ampc::Options::num_general_constraints_hard);
+  opt.def_readwrite("num_general_constraints_soft",
+                    &ampc::Options::num_general_constraints_soft);
+  opt.def_readwrite("num_terminal_constraints_hard",
+                    &ampc::Options::num_terminal_constraints_hard);
+  opt.def_readwrite("num_terminal_constraints_soft",
+                    &ampc::Options::num_terminal_constraints_soft);
 
   opt.def("__str__", [](const affine_mpc::Options& opts) {
     std::ostringstream oss;
@@ -310,8 +336,12 @@ Args:
         prev = true;
       }
     };
-    addCount(opts.num_general_constraints, "num_general_constraints");
-    addCount(opts.num_terminal_constraints, "num_terminal_constraints");
+    addCount(opts.num_general_constraints_hard, "num_general_constraints_hard");
+    addCount(opts.num_general_constraints_soft, "num_general_constraints_soft");
+    addCount(opts.num_terminal_constraints_hard,
+             "num_terminal_constraints_hard");
+    addCount(opts.num_terminal_constraints_soft,
+             "num_terminal_constraints_soft");
     oss << ")";
     return oss.str();
   });

@@ -121,21 +121,38 @@ QPBuilder::QPBuilder(const Formulation kind,
                          input_param.parameterization().horizon_steps,
                          opts.state_bounds == StateBoundMode::Soft)};
     constraint_blocks_.state_bounds = bounds.constraints();
+    slack_blocks_.state_bounds = bounds.slack();
     if (opts.state_bounds == StateBoundMode::Soft)
       add<SlackPenalty>(layout, bounds.slack(), &MPCData::x_soft_l1,
                         &MPCData::x_soft_l2);
   }
-  if (opts.num_general_constraints > 0)
+  const int T{input_param.parameterization().horizon_steps};
+  if (const int p{opts.num_general_constraints_hard}; p > 0)
     constraint_blocks_.general_constraints =
-        add<GeneralConstraints>(layout, input_param,
-                                opts.num_general_constraints, state_dim)
+        add<GeneralConstraints>(layout, input_param, &MPCData::general_hard, p,
+                                state_dim, false)
             .constraints();
-  if (opts.num_terminal_constraints > 0)
+  if (const int p{opts.num_general_constraints_soft}; p > 0) {
+    const GeneralConstraints& soft{add<GeneralConstraints>(
+        layout, input_param, &MPCData::general_soft, p, state_dim, true)};
+    constraint_blocks_.soft_general_constraints = soft.constraints();
+    slack_blocks_.general_constraints = soft.slack();
+    add<SlackPenalty>(layout, soft.slack(), &MPCData::h_soft_l1,
+                      &MPCData::h_soft_l2);
+  }
+  if (const int p{opts.num_terminal_constraints_hard}; p > 0)
     constraint_blocks_.terminal_constraints =
-        add<TerminalConstraints>(layout, opts.num_terminal_constraints,
-                                 state_dim,
-                                 input_param.parameterization().horizon_steps)
+        add<TerminalConstraints>(layout, &MPCData::terminal_hard, p, state_dim,
+                                 T, false)
             .constraints();
+  if (const int p{opts.num_terminal_constraints_soft}; p > 0) {
+    const TerminalConstraints& soft{add<TerminalConstraints>(
+        layout, &MPCData::terminal_soft, p, state_dim, T, true)};
+    constraint_blocks_.soft_terminal_constraints = soft.constraints();
+    slack_blocks_.terminal_constraints = soft.slack();
+    add<SlackPenalty>(layout, soft.slack(), &MPCData::hf_soft_l1,
+                      &MPCData::hf_soft_l2);
+  }
   num_constraints_ = layout.numConstraints();
   num_variables_ = layout.numVariables();
   // variables the terms declared (after the formulation's own)

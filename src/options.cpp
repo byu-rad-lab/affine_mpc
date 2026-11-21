@@ -28,9 +28,15 @@ print(std::ostream& os, const Options& opts, bool capitalize_bools)
      << ", state_bounds=" << opts.state_bounds << ", bounded_states=[";
   for (size_t i{0}; i < opts.bounded_states.size(); ++i)
     os << (i ? ", " : "") << opts.bounded_states[i];
-  os << "], num_general_constraints=" << opts.num_general_constraints
-     << ", num_terminal_constraints=" << opts.num_terminal_constraints << ')';
-  return os;
+  os << ']';
+  return os << ", num_general_constraints_hard="
+            << opts.num_general_constraints_hard
+            << ", num_general_constraints_soft="
+            << opts.num_general_constraints_soft
+            << ", num_terminal_constraints_hard="
+            << opts.num_terminal_constraints_hard
+            << ", num_terminal_constraints_soft="
+            << opts.num_terminal_constraints_soft << ')';
 }
 
 std::ostream& operator<<(std::ostream& os, const Options& opts)

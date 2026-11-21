@@ -648,20 +648,22 @@ public:
                               const Eigen::Ref<const Eigen::VectorXd>& l2);
 
   /**
-   * @brief Set the general linear constraints
+   * @brief Set the hard general linear constraints
    *   h_min <= Hx x_k + Hu u_k <= h_max, applied at every step k = 0, ..., T-1.
    *
-   *   This function can only be called if `num_general_constraints` is
-   *   positive. Must be called prior to `initializeSolver()`, but can also be
-   *   called after if the constraints change between solves. x_0 is the
-   *   measured state passed to solve(), so the k = 0 constraints act on u_0
-   *   given x_0; a constraint without an input part (a zero row of Hu) is
-   *   not applied at k = 0, since it could not change u_0, so like the state
-   *   limits it does not constrain x_0.
+   *   This function can only be called with hard general constraints
+   *   (`num_general_constraints_hard` positive). Must be called prior to
+   *   `initializeSolver()`, but can also be called after if the constraints
+   *   change between solves. x_0 is the measured state passed to solve(), so
+   *   the k = 0 constraints act on u_0 given x_0; a constraint without an
+   *   input part (a zero row of Hu) is not applied at k = 0, since it could
+   *   not change u_0, so like the state limits it does not constrain x_0.
    *   The predicted states x_1, ..., x_{T-1} are paired with the inputs
    *   u_1, ..., u_{T-1}; constrain the final state x_T with
-   *   setTerminalConstraints(). Pass `-inf` or `inf` for a side without a
-   *   bound.
+   *   setTerminalConstraintsHard(). Pass `-inf` or `inf` for a side without a
+   *   bound. Hard constraints make the QP infeasible when they can not be met;
+   *   setGeneralConstraintsSoft() sets constraints that may be violated at a
+   *   cost instead.
    *
    *   Changing Hx or Hu rebuilds QP matrices and makes the solver refactor
    * (like a model change), while changing only the bounds updates QP vectors:
@@ -670,44 +672,137 @@ public:
    *   that may become nonzero later must be nonzero when initializeSolver() is
    *   called, since that fixes the solver's sparsity pattern; the sparse
    *   formulation keeps every entry of Hx and Hu in its pattern.
-   * @param Hx State matrix (num_general_constraints x state_dim).
-   * @param Hu Input matrix (num_general_constraints x input_dim).
-   * @param h_min Lower bounds (size num_general_constraints).
-   * @param h_max Upper bounds (size num_general_constraints).
-   * @throws std::logic_error if `num_general_constraints` is zero.
+   * @param Hx State matrix (p x state_dim, p = num_general_constraints_hard).
+   * @param Hu Input matrix (p x input_dim).
+   * @param h_min Lower bounds (size p).
+   * @param h_max Upper bounds (size p).
+   * @throws std::logic_error if `num_general_constraints_hard` is zero.
    * @throws std::invalid_argument if a shape is wrong or h_min > h_max.
    * @note The QP is updated in the next prepare() or solve(), which report
    *   update failures.
    */
-  void setGeneralConstraints(const Eigen::Ref<const Eigen::MatrixXd>& Hx,
-                             const Eigen::Ref<const Eigen::MatrixXd>& Hu,
-                             const Eigen::Ref<const Eigen::VectorXd>& h_min,
-                             const Eigen::Ref<const Eigen::VectorXd>& h_max);
+  void
+  setGeneralConstraintsHard(const Eigen::Ref<const Eigen::MatrixXd>& Hx,
+                            const Eigen::Ref<const Eigen::MatrixXd>& Hu,
+                            const Eigen::Ref<const Eigen::VectorXd>& h_min,
+                            const Eigen::Ref<const Eigen::VectorXd>& h_max);
 
   /**
-   * @brief Set the terminal constraints hf_min <= Hf x_T <= hf_max on the
+   * @brief Set the soft general linear constraints
+   *   h_min <= Hx x_k + Hu u_k <= h_max, applied at every step k = 0, ..., T-1.
+   *
+   *   This function can only be called with soft general constraints
+   *   (`num_general_constraints_soft` positive). Constraint i has a slack
+   *   s_i >= 0, shared over the horizon, that may widen both of its bounds,
+   *   h_min,i - s_i <= (Hx x_k + Hu u_k)_i <= h_max,i + s_i, at the cost set
+   *   with setGeneralConstraintPenalties(), so the QP stays feasible when the
+   *   constraints can not be met. Otherwise the constraints are applied and
+   *   updated as in setGeneralConstraintsHard().
+   * @param Hx State matrix (p x state_dim, p = num_general_constraints_soft).
+   * @param Hu Input matrix (p x input_dim).
+   * @param h_min Lower bounds (size p).
+   * @param h_max Upper bounds (size p).
+   * @throws std::logic_error if `num_general_constraints_soft` is zero.
+   * @throws std::invalid_argument if a shape is wrong or h_min > h_max.
+   * @note The QP is updated in the next prepare() or solve(), which report
+   *   update failures.
+   */
+  void
+  setGeneralConstraintsSoft(const Eigen::Ref<const Eigen::MatrixXd>& Hx,
+                            const Eigen::Ref<const Eigen::MatrixXd>& Hu,
+                            const Eigen::Ref<const Eigen::VectorXd>& h_min,
+                            const Eigen::Ref<const Eigen::VectorXd>& h_max);
+
+  /**
+   * @brief Set the hard terminal constraints hf_min <= Hf x_T <= hf_max on the
    *   final predicted state.
    *
-   *   This function can only be called if `num_terminal_constraints` is
-   *   positive. Must be called prior to `initializeSolver()`, but can also be
-   *   called after if the constraints change between solves. Pass `-inf` or
-   *   `inf` for a side without a bound. As with setGeneralConstraints(),
-   *   changing Hf rebuilds QP matrices and makes the solver refactor, changing
-   * only the bounds updates QP vectors, and with the condensed formulation an
-   *   entry of Hf that may become nonzero later must be nonzero when
-   *   initializeSolver() is called (the sparse formulation keeps every entry
-   *   of Hf in its pattern).
-   * @param Hf State matrix (num_terminal_constraints x state_dim).
-   * @param hf_min Lower bounds (size num_terminal_constraints).
-   * @param hf_max Upper bounds (size num_terminal_constraints).
-   * @throws std::logic_error if `num_terminal_constraints` is zero.
+   *   This function can only be called with hard terminal constraints
+   *   (`num_terminal_constraints_hard` positive). Must be called prior to
+   *   `initializeSolver()`, but can also be called after if the constraints
+   *   change between solves. Pass `-inf` or `inf` for a side without a bound.
+   *   As with setGeneralConstraintsHard(), changing Hf rebuilds QP matrices and
+   *   makes the solver refactor, changing only the bounds updates QP vectors,
+   *   and with the condensed formulation an entry of Hf that may become
+   *   nonzero later must be nonzero when initializeSolver() is called (the
+   *   sparse formulation keeps every entry of Hf in its pattern).
+   * @param Hf State matrix (p x state_dim, p = num_terminal_constraints_hard).
+   * @param hf_min Lower bounds (size p).
+   * @param hf_max Upper bounds (size p).
+   * @throws std::logic_error if `num_terminal_constraints_hard` is zero.
    * @throws std::invalid_argument if a shape is wrong or hf_min > hf_max.
    * @note The QP is updated in the next prepare() or solve(), which report
    *   update failures.
    */
-  void setTerminalConstraints(const Eigen::Ref<const Eigen::MatrixXd>& Hf,
-                              const Eigen::Ref<const Eigen::VectorXd>& hf_min,
-                              const Eigen::Ref<const Eigen::VectorXd>& hf_max);
+  void
+  setTerminalConstraintsHard(const Eigen::Ref<const Eigen::MatrixXd>& Hf,
+                             const Eigen::Ref<const Eigen::VectorXd>& hf_min,
+                             const Eigen::Ref<const Eigen::VectorXd>& hf_max);
+
+  /**
+   * @brief Set the soft terminal constraints hf_min <= Hf x_T <= hf_max on the
+   *   final predicted state.
+   *
+   *   This function can only be called with soft terminal constraints
+   *   (`num_terminal_constraints_soft` positive). Constraint i has a slack
+   *   s_i >= 0 that may widen both of its bounds,
+   *   hf_min,i - s_i <= (Hf x_T)_i <= hf_max,i + s_i, at the cost set with
+   *   setTerminalConstraintPenalties(). Otherwise the constraints are applied
+   *   and updated as in setTerminalConstraintsHard().
+   * @param Hf State matrix (p x state_dim, p = num_terminal_constraints_soft).
+   * @param hf_min Lower bounds (size p).
+   * @param hf_max Upper bounds (size p).
+   * @throws std::logic_error if `num_terminal_constraints_soft` is zero.
+   * @throws std::invalid_argument if a shape is wrong or hf_min > hf_max.
+   * @note The QP is updated in the next prepare() or solve(), which report
+   *   update failures.
+   */
+  void
+  setTerminalConstraintsSoft(const Eigen::Ref<const Eigen::MatrixXd>& Hf,
+                             const Eigen::Ref<const Eigen::VectorXd>& hf_min,
+                             const Eigen::Ref<const Eigen::VectorXd>& hf_max);
+
+  /**
+   * @brief Set the penalties of the soft general constraints: the cost gains
+   *   l1^T s + s^T diag(l2) s, where s >= 0 holds one slack per soft
+   *   constraint (shared over the horizon) that may widen both of its bounds.
+   *
+   *   This function can only be called with soft general constraints
+   *   (`num_general_constraints_soft` positive), and must be called prior to
+   *   `initializeSolver()`. Entry i is the penalty of row i of
+   *   setGeneralConstraintsSoft(). The penalties act as for the soft state
+   * limits (see setStateBoundPenalties()): a large enough L1 penalty keeps the
+   * constraints exact while they can be met, and an L2 penalty on the scale of
+   * the state weights or larger helps OSQP converge.
+   * @param l1 Linear penalties, one per soft constraint (non-negative).
+   * @param l2 Quadratic penalties, one per soft constraint (non-negative).
+   * @throws std::logic_error if `num_general_constraints_soft` is zero.
+   * @throws std::invalid_argument if a size is not
+   *   `num_general_constraints_soft` or a penalty is negative.
+   */
+  void
+  setGeneralConstraintPenalties(const Eigen::Ref<const Eigen::VectorXd>& l1,
+                                const Eigen::Ref<const Eigen::VectorXd>& l2);
+
+  /**
+   * @brief Set the penalties of the soft terminal constraints: the cost gains
+   *   l1^T s + s^T diag(l2) s, where s >= 0 holds one slack per soft
+   *   constraint that may widen both of its bounds.
+   *
+   *   This function can only be called with soft terminal constraints
+   *   (`num_terminal_constraints_soft` positive), and must be called prior to
+   *   `initializeSolver()`. Entry i is the penalty of row i of
+   *   setTerminalConstraintsSoft(). The penalties act as for the soft state
+   * limits (see setStateBoundPenalties()).
+   * @param l1 Linear penalties, one per soft constraint (non-negative).
+   * @param l2 Quadratic penalties, one per soft constraint (non-negative).
+   * @throws std::logic_error if `num_terminal_constraints_soft` is zero.
+   * @throws std::invalid_argument if a size is not
+   *   `num_terminal_constraints_soft` or a penalty is negative.
+   */
+  void
+  setTerminalConstraintPenalties(const Eigen::Ref<const Eigen::VectorXd>& l1,
+                                 const Eigen::Ref<const Eigen::VectorXd>& l2);
 
   /**
    * @brief Set the slew-rate limits |u_k - u_{k-1}| <= slew_rate for
@@ -858,53 +953,130 @@ public:
   const Eigen::VectorXd& getStateBoundL2Penalties() const;
 
   /**
-   * @brief Get the state matrix Hx of the general constraints (zero until
-   *   setGeneralConstraints()).
-   * @throws std::logic_error if `num_general_constraints` is zero.
+   * @brief Get the state matrix Hx of the hard general constraints (zero until
+   *   setGeneralConstraintsHard()).
+   * @throws std::logic_error if `num_general_constraints_hard` is zero.
    */
-  const Eigen::MatrixXd& getGeneralConstraintStateMatrix() const;
+  const Eigen::MatrixXd& getGeneralConstraintStateMatrixHard() const;
 
   /**
-   * @brief Get the input matrix Hu of the general constraints (zero until
-   *   setGeneralConstraints()).
-   * @throws std::logic_error if `num_general_constraints` is zero.
+   * @brief Get the state matrix Hx of the soft general constraints (zero until
+   *   setGeneralConstraintsSoft()).
+   * @throws std::logic_error if `num_general_constraints_soft` is zero.
    */
-  const Eigen::MatrixXd& getGeneralConstraintInputMatrix() const;
+  const Eigen::MatrixXd& getGeneralConstraintStateMatrixSoft() const;
 
   /**
-   * @brief Get the lower bounds of the general constraints (-inf until
-   *   setGeneralConstraints()).
-   * @throws std::logic_error if `num_general_constraints` is zero.
+   * @brief Get the input matrix Hu of the hard general constraints (zero until
+   *   setGeneralConstraintsHard()).
+   * @throws std::logic_error if `num_general_constraints_hard` is zero.
    */
-  const Eigen::VectorXd& getGeneralConstraintMin() const;
+  const Eigen::MatrixXd& getGeneralConstraintInputMatrixHard() const;
 
   /**
-   * @brief Get the upper bounds of the general constraints (+inf until
-   *   setGeneralConstraints()).
-   * @throws std::logic_error if `num_general_constraints` is zero.
+   * @brief Get the input matrix Hu of the soft general constraints (zero until
+   *   setGeneralConstraintsSoft()).
+   * @throws std::logic_error if `num_general_constraints_soft` is zero.
    */
-  const Eigen::VectorXd& getGeneralConstraintMax() const;
+  const Eigen::MatrixXd& getGeneralConstraintInputMatrixSoft() const;
 
   /**
-   * @brief Get the state matrix Hf of the terminal constraints (zero until
-   *   setTerminalConstraints()).
-   * @throws std::logic_error if `num_terminal_constraints` is zero.
+   * @brief Get the lower bounds of the hard general constraints (-inf until
+   *   setGeneralConstraintsHard()).
+   * @throws std::logic_error if `num_general_constraints_hard` is zero.
    */
-  const Eigen::MatrixXd& getTerminalConstraintMatrix() const;
+  const Eigen::VectorXd& getGeneralConstraintMinHard() const;
 
   /**
-   * @brief Get the lower bounds of the terminal constraints (-inf until
-   *   setTerminalConstraints()).
-   * @throws std::logic_error if `num_terminal_constraints` is zero.
+   * @brief Get the lower bounds of the soft general constraints (-inf until
+   *   setGeneralConstraintsSoft()).
+   * @throws std::logic_error if `num_general_constraints_soft` is zero.
    */
-  const Eigen::VectorXd& getTerminalConstraintMin() const;
+  const Eigen::VectorXd& getGeneralConstraintMinSoft() const;
 
   /**
-   * @brief Get the upper bounds of the terminal constraints (+inf until
-   *   setTerminalConstraints()).
-   * @throws std::logic_error if `num_terminal_constraints` is zero.
+   * @brief Get the upper bounds of the hard general constraints (+inf until
+   *   setGeneralConstraintsHard()).
+   * @throws std::logic_error if `num_general_constraints_hard` is zero.
    */
-  const Eigen::VectorXd& getTerminalConstraintMax() const;
+  const Eigen::VectorXd& getGeneralConstraintMaxHard() const;
+
+  /**
+   * @brief Get the upper bounds of the soft general constraints (+inf until
+   *   setGeneralConstraintsSoft()).
+   * @throws std::logic_error if `num_general_constraints_soft` is zero.
+   */
+  const Eigen::VectorXd& getGeneralConstraintMaxSoft() const;
+
+  /**
+   * @brief Get the L1 penalties of the soft general constraints (zero until
+   *   setGeneralConstraintPenalties()).
+   * @throws std::logic_error if `num_general_constraints_soft` is zero.
+   */
+  const Eigen::VectorXd& getGeneralConstraintL1Penalties() const;
+
+  /**
+   * @brief Get the L2 penalties of the soft general constraints (zero until
+   *   setGeneralConstraintPenalties()).
+   * @throws std::logic_error if `num_general_constraints_soft` is zero.
+   */
+  const Eigen::VectorXd& getGeneralConstraintL2Penalties() const;
+
+  /**
+   * @brief Get the state matrix Hf of the hard terminal constraints (zero until
+   *   setTerminalConstraintsHard()).
+   * @throws std::logic_error if `num_terminal_constraints_hard` is zero.
+   */
+  const Eigen::MatrixXd& getTerminalConstraintMatrixHard() const;
+
+  /**
+   * @brief Get the state matrix Hf of the soft terminal constraints (zero until
+   *   setTerminalConstraintsSoft()).
+   * @throws std::logic_error if `num_terminal_constraints_soft` is zero.
+   */
+  const Eigen::MatrixXd& getTerminalConstraintMatrixSoft() const;
+
+  /**
+   * @brief Get the lower bounds of the hard terminal constraints (-inf until
+   *   setTerminalConstraintsHard()).
+   * @throws std::logic_error if `num_terminal_constraints_hard` is zero.
+   */
+  const Eigen::VectorXd& getTerminalConstraintMinHard() const;
+
+  /**
+   * @brief Get the lower bounds of the soft terminal constraints (-inf until
+   *   setTerminalConstraintsSoft()).
+   * @throws std::logic_error if `num_terminal_constraints_soft` is zero.
+   */
+  const Eigen::VectorXd& getTerminalConstraintMinSoft() const;
+
+  /**
+   * @brief Get the upper bounds of the hard terminal constraints (+inf until
+   *   setTerminalConstraintsHard()).
+   * @throws std::logic_error if `num_terminal_constraints_hard` is zero.
+   */
+  const Eigen::VectorXd& getTerminalConstraintMaxHard() const;
+
+  /**
+   * @brief Get the upper bounds of the soft terminal constraints (+inf until
+   *   setTerminalConstraintsSoft()).
+   * @throws std::logic_error if `num_terminal_constraints_soft` is zero.
+   */
+  const Eigen::VectorXd& getTerminalConstraintMaxSoft() const;
+
+  /**
+   * @brief Get the L1 penalties of the soft terminal constraints (zero until
+   *   setTerminalConstraintPenalties()).
+   * @throws std::logic_error if `num_terminal_constraints_soft` is zero.
+   */
+  const Eigen::VectorXd& getTerminalConstraintL1Penalties() const;
+
+  /**
+   * @brief Get the L2 penalties of the soft terminal constraints (zero until
+   *   setTerminalConstraintPenalties()).
+   * @throws std::logic_error if `num_terminal_constraints_soft` is zero.
+   */
+  const Eigen::VectorXd& getTerminalConstraintL2Penalties() const;
 
   /**
    * @brief Get the slew-rate limit per sample step (+inf until
@@ -1089,10 +1261,11 @@ public:
   /**
    * @brief The blocks of QP variables z, in order: "control_points" (input
    *   coefficients, the input_param layout), then for the sparse
-   *   formulation "states" (x_1, ..., x_T, state_dim each), then with soft
-   * state bounds "state_slacks" (one per bounded state). Together they cover
-   * every variable. For analysis; allocates the list, so not intended for the
-   *   control loop.
+   *   formulation "states" (x_1, ..., x_T, state_dim each), then the slacks
+   *   of the soft constraints: "state_slacks" (one per bounded state),
+   *   "general_slacks", and "terminal_slacks" (one per soft constraint).
+   * Together they cover every variable. For analysis; allocates the list, so
+   * not intended for the control loop.
    */
   std::vector<QPBlock> getQPVariableBlocks() const;
 
@@ -1100,11 +1273,12 @@ public:
    * @brief The blocks of constraint rows of A, in order, listing only the
    *   blocks the options enable: "dynamics" (the sparse formulation's
    *   model rows),
-   *   "input_bounds", "initial_slew", "slew_bounds", "state_bounds"
-   *   (soft: the upper rows, the lower rows, then the slack rows s >= 0),
-   *   "general_constraints" (rows per step, steps in order), and
-   *   "terminal_constraints". Together they cover every row. For analysis;
-   *   allocates the list, so not intended for the control loop.
+   *   "input_bounds", "initial_slew", "slew_bounds", "state_bounds",
+   *   "general_constraints" (the hard ones, rows per step, steps in order),
+   *   "soft_general_constraints", "terminal_constraints" (the hard ones), and
+   *   "soft_terminal_constraints". A soft block holds the upper rows, the
+   *   lower rows, then the slack rows s >= 0. Together they cover every row.
+   *   For analysis; allocates the list, so not intended for the control loop.
    */
   std::vector<QPBlock> getQPConstraintBlocks() const;
 
@@ -1187,7 +1361,9 @@ private:
   DataChangeSet
       pending_; // categories changed since they were applied to the QP
   bool model_set_, model_from_continuous_, u_lims_set_, x_lims_set_;
-  bool x_penalties_set_, general_set_, terminal_set_;
+  bool x_penalties_set_, general_hard_set_, general_soft_set_;
+  bool terminal_hard_set_, terminal_soft_set_;
+  bool general_penalties_set_, terminal_penalties_set_;
   bool slew0_rate_set_, slew_rate_set_;
   bool solver_initialized_;
   ModelSparsity model_sparsity_; // passed to initializeSolver()

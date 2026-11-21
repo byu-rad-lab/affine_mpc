@@ -137,10 +137,20 @@ void checkNoAllocationsAfterInitialize(const ampc::Parameterization& param,
   const VectorXd Hu{VectorXd::Constant(1, 0.5)};
   const VectorXd h_min{VectorXd::Constant(1, -5.0)};
   const VectorXd h_max{VectorXd::Constant(1, 5.0)};
-  if (opts.num_general_constraints > 0)
-    mpc.setGeneralConstraints(Hx, Hu, h_min, h_max);
-  if (opts.num_terminal_constraints > 0)
-    mpc.setTerminalConstraints(Hf, h_min, h_max);
+  if (opts.num_general_constraints_hard > 0)
+    mpc.setGeneralConstraintsHard(Hx, Hu, h_min, h_max);
+  if (opts.num_general_constraints_soft > 0)
+    mpc.setGeneralConstraintsSoft(Hx, Hu, h_min, h_max);
+  if (opts.num_terminal_constraints_hard > 0)
+    mpc.setTerminalConstraintsHard(Hf, h_min, h_max);
+  if (opts.num_terminal_constraints_soft > 0)
+    mpc.setTerminalConstraintsSoft(Hf, h_min, h_max);
+  if (opts.num_general_constraints_soft > 0)
+    mpc.setGeneralConstraintPenalties(VectorXd::Constant(1, 10.0),
+                                      VectorXd::Constant(1, 100.0));
+  if (opts.num_terminal_constraints_soft > 0)
+    mpc.setTerminalConstraintPenalties(VectorXd::Constant(1, 10.0),
+                                       VectorXd::Constant(1, 100.0));
   if (use_daqp) {
 #ifdef AFFINE_MPC_WITH_DAQP
     ASSERT_TRUE(mpc.initializeSolver(std::make_unique<ampc::DAQPSolver>()));
@@ -222,15 +232,25 @@ void checkNoAllocationsAfterInitialize(const ampc::Parameterization& param,
     mpc.setSlewRate(VectorXd::Constant(m, 0.8));
     EXPECT_EQ(countAllocations([&] { status = solve(); }), 0u) << "slew rate";
   }
-  if (opts.num_general_constraints > 0) {
-    mpc.setGeneralConstraints(1.1 * Hx, Hu, h_min, h_max);
+  if (opts.num_general_constraints_hard > 0) {
+    mpc.setGeneralConstraintsHard(1.1 * Hx, Hu, h_min, h_max);
     EXPECT_EQ(countAllocations([&] { status = solve(); }), 0u)
-        << "constraint matrices";
+        << "hard constraint matrices";
   }
-  if (opts.num_terminal_constraints > 0) {
-    mpc.setTerminalConstraints(Hf, 2.0 * h_min, 2.0 * h_max);
+  if (opts.num_general_constraints_soft > 0) {
+    mpc.setGeneralConstraintsSoft(1.1 * Hx, Hu, h_min, h_max);
     EXPECT_EQ(countAllocations([&] { status = solve(); }), 0u)
-        << "constraint limits";
+        << "soft constraint matrices";
+  }
+  if (opts.num_terminal_constraints_hard > 0) {
+    mpc.setTerminalConstraintsHard(Hf, 2.0 * h_min, 2.0 * h_max);
+    EXPECT_EQ(countAllocations([&] { status = solve(); }), 0u)
+        << "hard constraint limits";
+  }
+  if (opts.num_terminal_constraints_soft > 0) {
+    mpc.setTerminalConstraintsSoft(Hf, 2.0 * h_min, 2.0 * h_max);
+    EXPECT_EQ(countAllocations([&] { status = solve(); }), 0u)
+        << "soft constraint limits";
   }
   ASSERT_EQ(status, ampc::SolveStatus::Success);
 }
@@ -262,8 +282,12 @@ std::vector<AllocationCase> allocationCases()
                            .bounded_states = {0}};
   const ampc::Options constraints{.input_cost =
                                       ampc::InputCostMode::ControlPoints,
-                                  .num_general_constraints = 1,
-                                  .num_terminal_constraints = 1};
+                                  .num_general_constraints_hard = 1,
+                                  .num_terminal_constraints_hard = 1};
+  const ampc::Options soft_constraints{.input_cost =
+                                           ampc::InputCostMode::ControlPoints,
+                                       .num_general_constraints_soft = 1,
+                                       .num_terminal_constraints_soft = 1};
   const ampc::Options slew_exact{.input_cost = ampc::InputCostMode::Trajectory,
                                  .slew_initial_input = true,
                                  .slew_bounds =
@@ -290,6 +314,8 @@ std::vector<AllocationCase> allocationCases()
       {"softPosition", ampc::Parameterization::bspline(10, 2, 5), soft},
       {"generalConstraints", ampc::Parameterization::bspline(10, 2, 5),
        constraints},
+      {"softConstraints", ampc::Parameterization::bspline(10, 2, 5),
+       soft_constraints},
       // large enough that the condensed state cost uses one matrix-vector
       // product per column (the cases above use dot products)
       {"longHorizon", ampc::Parameterization::bspline(100, 2, 30), {}},

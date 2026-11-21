@@ -144,9 +144,9 @@ $$
 \begin{gather}
 \underbrace{\bm{x}_{\min} \leq \bm{x}_k \leq \bm{x}_{\max}}_{\text{hard}}
 \quad \text{OR} \quad
-\underbrace{\bm{x}_{\min} - \bm{s} \leq \bm{x}_k \leq \bm{x}_{\max} + \bm{s}, \quad \bm{s} \geq \mathbf{0}}_{\text{soft}}
+\underbrace{\bm{x}_{\min} - \bm{s}_x \leq \bm{x}_k \leq \bm{x}_{\max} + \bm{s}_x, \quad \bm{s}_x \geq \mathbf{0}}_{\text{soft}}
 \quad k=1,\dots,T \\
-J_s = \bm{\rho}_1^\T \bm{s} + \left\lVert \bm{s} \right\rVert^2_{\diag(\bm{\rho}_2)} \quad \text{(soft only)}
+J_s = \bm{\rho}_{x,1}^\T \bm{s}_x + \left\lVert \bm{s}_x \right\rVert^2_{\diag(\bm{\rho}_{x,2})} \quad \text{(soft only)}
 \end{gather}
 $$
 
@@ -176,8 +176,8 @@ Every bounded state adds one constraint per horizon step, and with the condensed
 One slack per bounded state, shared over the horizon, may widen both of its limits at the cost $J_s$, set with `setStateBoundPenalties(l1, l2)` (there is no default).
 The slack is the largest violation of its state over the horizon.
 
-- The L1 penalty $\bm{\rho}_1$ is exact: when it exceeds the bound's Lagrange multiplier, the solution equals the hard-bound solution whenever the limits can be met, and the limits are only violated when they can not.
-- The L2 penalty $\bm{\rho}_2$ alone always allows a small violation of an active limit (smaller for a larger penalty).
+- The L1 penalty $\bm{\rho}_{x,1}$ is exact: when it exceeds the bound's Lagrange multiplier, the solution equals the hard-bound solution whenever the limits can be met, and the limits are only violated when they can not.
+- The L2 penalty $\bm{\rho}_{x,2}$ alone always allows a small violation of an active limit (smaller for a larger penalty).
   With the L1 penalty it does not change the solution while the limits can be met.
 - OSQP converges much faster with an L2 penalty on the scale of the state weights or larger: in one condensed example, an L1 penalty of 10 with an L2 penalty of 0.01 took about 1750 iterations, and with an L2 penalty of 100 it took about 500, against about 400 with hard bounds.
   A very large L1 penalty also slows OSQP.
@@ -247,12 +247,30 @@ $$
 \bm{h}_{\mathrm{f},\min} \leq H_{\mathrm{f}} \bm{x}_T \leq \bm{h}_{\mathrm{f},\max}
 $$
 
-Set `num_general_constraints` ($n_h$) to constrain linear combinations of the state and input at every step, with `setGeneralConstraints(Hx, Hu, h_min, h_max)`, and `num_terminal_constraints` ($n_{h,\mathrm{f}}$) to constrain the final predicted state, with `setTerminalConstraints(Hf, hf_min, hf_max)`.
+Set `num_general_constraints_hard` and `num_general_constraints_soft` to constrain linear combinations of the state and input at every step, with `setGeneralConstraintsHard(Hx, Hu, h_min, h_max)` and `setGeneralConstraintsSoft(Hx, Hu, h_min, h_max)`, and `num_terminal_constraints_hard` and `num_terminal_constraints_soft` to constrain the final predicted state, with `setTerminalConstraintsHard(Hf, hf_min, hf_max)` and `setTerminalConstraintsSoft(Hf, hf_min, hf_max)`.
 This is the usual stage and terminal split: $\bm{x}_0$ is the measured state passed to `solve()`, so the $k = 0$ constraints limit $\bm{u}_0$ given $\bm{x}_0$, each predicted state $\bm{x}_k$ with $k \geq 1$ is paired with $\bm{u}_k$, and $\bm{x}_T$ (which has no input) is covered by the terminal constraints.
 Pass `-inf` or `inf` for a side without a bound.
 Rows of the identity in $H_x$ with $H_u = 0$ (plus the same terminal rows) give state limits, and $H_x = 0$, $H_u = I$ limits every sampled input.
 
-Changing $H_x$, $H_u$, or $H_{\mathrm{f}}$ rebuilds QP matrices and makes OSQP refactor, like a model change; changing only the bounds is cheap.
+The soft constraints are softened as `StateBoundMode::Soft` softens the state bounds.
+The soft constraints have their own matrices and bounds, marked with a breve: $\breve{H}_x$, $\breve{H}_u$, $\breve{\bm{h}}_{\min}$, $\breve{\bm{h}}_{\max}$, $\breve{H}_{\mathrm{f}}$, $\breve{\bm{h}}_{\mathrm{f},\min}$, and $\breve{\bm{h}}_{\mathrm{f},\max}$, and are used alongside the hard ones.
+Each soft constraint $i$ has a slack, $s_{h,i}$ shared over the horizon or $s_{\mathrm{f},i}$, that may widen both of its bounds,
+
+$$
+\breve{h}_{\min,i} - s_{h,i} \leq (\breve{H}_x \bm{x}_k + \breve{H}_u \bm{u}_k)_i \leq \breve{h}_{\max,i} + s_{h,i},
+\qquad
+\breve{h}_{\mathrm{f},\min,i} - s_{\mathrm{f},i} \leq (\breve{H}_{\mathrm{f}} \bm{x}_T)_i \leq \breve{h}_{\mathrm{f},\max,i} + s_{\mathrm{f},i},
+\qquad
+s_{h,i}, s_{\mathrm{f},i} \geq 0,
+$$
+
+at the cost $\bm{\rho}_{h,1}^\T \bm{s}_h + \lVert \bm{s}_h \rVert^2_{\diag(\bm{\rho}_{h,2})}$ over the soft general constraints, and likewise for $\bm{s}_{\mathrm{f}}$.
+Set the penalties with `setGeneralConstraintPenalties(l1, l2)` and `setTerminalConstraintPenalties(l1, l2)`, one entry per soft constraint (there is no default).
+They act as for the [soft state bounds](#soft): a large enough L1 penalty keeps the constraints exact while they can be met, and an L2 penalty helps OSQP converge.
+Both counts default to zero, so constraints are hard unless you choose otherwise.
+Soften the constraints that involve the states and can become impossible to meet; a constraint on the inputs only can always be met, so softening it only adds rows.
+
+Changing a constraint matrix ($H_x$, $H_u$, $H_{\mathrm{f}}$, or their soft counterparts) rebuilds QP matrices and makes OSQP refactor, like a model change; changing only the bounds is cheap.
 With the condensed formulation, as with the model, an entry of these matrices that may become nonzero later must be nonzero when the solver is initialized; the sparse formulation keeps every entry in its sparsity pattern (see [Runtime Updates](runtime-updates.md)).
 
 **When you may want to use it:**
@@ -260,11 +278,13 @@ With the condensed formulation, as with the model, an entry of these matrices th
 - Limits on outputs or combinations of states, e.g. $y = C\bm{x}$ within bounds
 - Constraints that couple states and inputs, e.g. a power or friction-cone limit linearized at the operating point
 - Terminal constraints, e.g. reaching a target set at the end of the horizon
+- Soft constraints, when disturbances or model error can make a hard constraint impossible to meet (terminal constraints are the most exposed, since they must hold after the whole horizon)
 
 !!! danger
 
     A constraint without an input part (a zero row of $H_u$) is not applied at $k = 0$, so it does not constrain the measured state $\bm{x}_0$,
     but it applies to $\bm{x}_1$, which $\bm{u}_0$ may not be able to bring within its limits, as with hard state bounds.
+    Softening it avoids this.
     OSQP can also need many iterations when more constraints are active than there are control points.
 
 ### Terminal Cost

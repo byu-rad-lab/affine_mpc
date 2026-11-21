@@ -52,7 +52,7 @@ It fixes one structural choice at initialization instead: rows of $A_\mathrm{qp}
 The QP matrices $P$ and $A_\mathrm{qp}$ are affected by:
 
 - model matrices: $A$, $B$
-- weights: $Q$, $Q_{\mathrm{f}}$, $R$, $R_\Delta$, $\bm{\rho}_2$
+- weights: $Q$, $Q_{\mathrm{f}}$, $R$, $R_\Delta$, $\bm{\rho}_{x,2}$
 - enabled options and constraint structure
 - parameterization structure through the chosen `Parameterization`
 
@@ -180,13 +180,15 @@ Entries related to optional constraints assume the corresponding constraint fami
 | $Q$, $Q_{\mathrm{f}}$                                | `setWeights()`, `setStateWeights()`, `setStateWeightsTerminal()` |
 | $R$                                                  | `setWeights()`, `setInputWeights()`                       |
 | $R_\Delta$                                           | `setInputRateWeights()`                                   |
-| $\bm{\rho}_1$, $\bm{\rho}_2$          | `setStateBoundPenalties()`                                |
+| $\bm{\rho}_{x,1}$, $\bm{\rho}_{x,2}$          | `setStateBoundPenalties()`                                |
+| $\bm{\rho}_{h,1}$, $\bm{\rho}_{h,2}$ | `setGeneralConstraintPenalties()`                         |
+| $\bm{\rho}_{\mathrm{f},1}$, $\bm{\rho}_{\mathrm{f},2}$ | `setTerminalConstraintPenalties()`  |
 | $\bm{x}_\mathrm{min}$, $\bm{x}_\mathrm{max}$ | `setStateLimits()`                                        |
 | $\bm{u}_\mathrm{min}$, $\bm{u}_\mathrm{max}$ | `setInputLimits()`                                        |
 | $\bm{u}_{0,\mathrm{slew}}$                       | `setSlewRateInitial()`                                    |
 | $\bm{u}_\mathrm{slew}$                           | `setSlewRate()`                                           |
-| $H_x$, $H_u$, $\bm{h}_\mathrm{min}$, $\bm{h}_\mathrm{max}$ | `setGeneralConstraints()`                       |
-| $H_\mathrm{f}$, $\bm{h}_{\mathrm{f},\mathrm{min}}$, $\bm{h}_{\mathrm{f},\mathrm{max}}$ | `setTerminalConstraints()`  |
+| $H_x$, $H_u$, $\bm{h}_\mathrm{min}$, $\bm{h}_\mathrm{max}$ | `setGeneralConstraintsHard()`, `setGeneralConstraintsSoft()` |
+| $H_\mathrm{f}$, $\bm{h}_{\mathrm{f},\mathrm{min}}$, $\bm{h}_{\mathrm{f},\mathrm{max}}$ | `setTerminalConstraintsHard()`, `setTerminalConstraintsSoft()` |
 | $\bm{u}_{-1}$                                     | `setPreviousInput()` (also set by each successful solve)  |
 
 ## When Updates Reach the QP
@@ -202,10 +204,10 @@ The categories differ in cost:
 | Initial state $\bm{x}_0$ | `solve()` | $\bm{v}$, $q$, state-limit and constraint bounds | first dynamics-row bounds, general constraint bounds | No |
 | Model offset $\bm{w}$ | `setModelOffset*()` | $\bm{v}$, $q$, state-limit and constraint bounds | dynamics-row bounds | No |
 | Model $A$, $B$ | `setModelDiscrete()`, `setModelContinuous2Discrete()` | $S$, $P$, state-bound and constraint rows of $A_\mathrm{qp}$ | dynamics blocks of $A_\mathrm{qp}$ | Yes |
-| Weights | `setWeights()`, `setStateWeights()`, `setStateWeightsTerminal()`, `setInputWeights()`, `setInputRateWeights()`, `setStateBoundPenalties()` | $P$, $q$ | weight blocks of $P$, $q$ | Yes |
+| Weights | `setWeights()`, `setStateWeights()`, `setStateWeightsTerminal()`, `setInputWeights()`, `setInputRateWeights()`, `setStateBoundPenalties()`, `setGeneralConstraintPenalties()`, `setTerminalConstraintPenalties()` | $P$, $q$ | weight blocks of $P$, $q$ | Yes |
 | References | `setReference*()` | $q$ | $q$ | No |
 | Limits and slew rates | `setInputLimits()`, `setStateLimits()`, `setSlewRate()`, `setSlewRateInitial()`, constraint bounds | $\bm{\ell}$, $\bm{\upsilon}$ | $\bm{\ell}$, $\bm{\upsilon}$ | No |
-| Constraint matrices $H_x$, $H_u$, $H_\mathrm{f}$ | `setGeneralConstraints()`, `setTerminalConstraints()` | constraint rows of $A_\mathrm{qp}$ (with $S$) and their bounds | constraint rows of $A_\mathrm{qp}$, general constraint bounds | Yes |
+| Constraint matrices $H_x$, $H_u$, $H_\mathrm{f}$ | `setGeneralConstraints*()`, `setTerminalConstraints*()` | constraint rows of $A_\mathrm{qp}$ (with $S$) and their bounds | constraint rows of $A_\mathrm{qp}$, general constraint bounds | Yes |
 | Previous input | `setPreviousInput()` | initial-slew bounds, $q$ (rate cost) | initial-slew bounds, $q$ (rate cost) | No |
 
 The model setters also set $\bm{w}$, so they mark both model categories.
@@ -284,7 +286,7 @@ but the actual cost depends on the formulation and problem structure.
 | $\bm{w}$          |     |                 | ✓   | xsat, gen, term     | xsat, gen, term         |
 | $Q$, $Q_{\mathrm{f}}$ | ✓   |                 | ✓   |                     |                         |
 | $R$                   | ✓   |                 | ✓   |                     |                         |
-| $H_x$, $H_{\mathrm{f}}$ |   | ✓               |     | ✓                   | ✓                       |
+| $H_x$, $H_{\mathrm{f}}$, $\breve{H}_x$, $\breve{H}_{\mathrm{f}}$ |   | ✓               |     | ✓                   | ✓                       |
 
 !!! note
 
@@ -302,17 +304,17 @@ but the actual cost depends on the formulation and problem structure.
 | $\bm{c}_{\mathrm{ref}}$    |     |                 | ✓   |                     |                         |
 | $\bm{u}_{\mathrm{ref}}$    |     |                 | ✓   |                     |                         |
 | $R_\Delta$                     | ✓   |                 | ✓   |                     |                         |
-| $\bm{\rho}_1$          |     |                 | ✓   |                     |                         |
-| $\bm{\rho}_2$          | ✓   |                 |     |                     |                         |
-| $H_u$                          |     | ✓               |     |                     |                         |
+| $\bm{\rho}_{x,1}$, $\bm{\rho}_{h,1}$, $\bm{\rho}_{\mathrm{f},1}$ |     |                 | ✓   |                     |                         |
+| $\bm{\rho}_{x,2}$, $\bm{\rho}_{h,2}$, $\bm{\rho}_{\mathrm{f},2}$ | ✓   |                 |     |                     |                         |
+| $H_u$, $\breve{H}_u$          |     | ✓               |     |                     |                         |
 | $\bm{x}_\mathrm{min}$      |     |                 |     | ✓                   | ✓                       |
 | $\bm{x}_\mathrm{max}$      |     |                 |     | ✓                   | ✓                       |
 | $\bm{u}_\mathrm{min}$      |     |                 |     | ✓                   | ✓                       |
 | $\bm{u}_\mathrm{max}$      |     |                 |     | ✓                   | ✓                       |
 | $\bm{u}_{0,\mathrm{slew}}$ |     |                 |     | ✓                   | ✓                       |
 | $\bm{u}_\mathrm{slew}$     |     |                 |     | ✓                   | ✓                       |
-| $\bm{h}_\mathrm{min}$, $\bm{h}_\mathrm{max}$ | | |     | ✓                   | ✓                       |
-| $\bm{h}_{\mathrm{f},\mathrm{min}}$, $\bm{h}_{\mathrm{f},\mathrm{max}}$ | | | | ✓          | ✓                       |
+| $\bm{h}_\mathrm{min}$, $\bm{h}_\mathrm{max}$, $\breve{\bm{h}}_\mathrm{min}$, $\breve{\bm{h}}_\mathrm{max}$ | | |     | ✓                   | ✓                       |
+| $\bm{h}_{\mathrm{f},\mathrm{min}}$, $\bm{h}_{\mathrm{f},\mathrm{max}}$, $\breve{\bm{h}}_{\mathrm{f},\mathrm{min}}$, $\breve{\bm{h}}_{\mathrm{f},\mathrm{max}}$ | | | | ✓          | ✓                       |
 | $\bm{u}_{-1}$              |     |                 | ✓   | ✓                   | ✓                       |
 
 ## Related Topics

@@ -33,7 +33,7 @@ constexpr int kLogFormatVersion{2};
 // Every key the logger writes itself, whether or not the options log it.
 // addMetadata() rejects them, so load_log() can tell built-in values from user
 // metadata.
-constexpr std::array<std::string_view, 31> kBuiltinKeys{
+constexpr std::array<std::string_view, 33> kBuiltinKeys{
     "log_format_version",
     "t_pred_offsets",
     "ts",
@@ -56,8 +56,10 @@ constexpr std::array<std::string_view, 31> kBuiltinKeys{
     "opt_input_bounds",
     "opt_min_refined_intervals",
     "opt_state_bounds",
-    "opt_num_general_constraints",
-    "opt_num_terminal_constraints",
+    "opt_num_general_constraints_hard",
+    "opt_num_general_constraints_soft",
+    "opt_num_terminal_constraints_hard",
+    "opt_num_terminal_constraints_soft",
     "u_min",
     "u_max",
     "u0_slew",
@@ -307,10 +309,14 @@ void MPCLogger::captureMPCSnapshot()
   setBuiltinMetadata("opt_input_bounds", enumName(opts.input_bounds));
   setBuiltinMetadata("opt_min_refined_intervals", opts.min_refined_intervals);
   setBuiltinMetadata("opt_state_bounds", enumName(opts.state_bounds));
-  setBuiltinMetadata("opt_num_general_constraints",
-                     opts.num_general_constraints);
-  setBuiltinMetadata("opt_num_terminal_constraints",
-                     opts.num_terminal_constraints);
+  setBuiltinMetadata("opt_num_general_constraints_hard",
+                     opts.num_general_constraints_hard);
+  setBuiltinMetadata("opt_num_general_constraints_soft",
+                     opts.num_general_constraints_soft);
+  setBuiltinMetadata("opt_num_terminal_constraints_hard",
+                     opts.num_terminal_constraints_hard);
+  setBuiltinMetadata("opt_num_terminal_constraints_soft",
+                     opts.num_terminal_constraints_soft);
 
   // the limits, to plot alongside the trajectories; weights and constraint
   // matrices are left to addMetadata(), since they may change during a run

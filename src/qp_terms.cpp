@@ -531,11 +531,15 @@ void StateBounds::updateVector(const MPCData& d, FormulationImpl& f, QP& qp)
 
 GeneralConstraints::GeneralConstraints(
     const VectorParameterization& input_param,
+    GeneralConstraintData MPCData::* const data,
     const int num_constraints,
-    const int state_dim) :
+    const int state_dim,
+    const bool soft) :
     input_param_{input_param},
+    data_{data},
     p_{num_constraints},
     T_{input_param.parameterization().horizon_steps},
+    is_soft_{soft},
     Hx_{StateRowMap::general(num_constraints, state_dim)},
     Hx0_{num_constraints},
     u0_has_basis_{
@@ -545,35 +549,85 @@ GeneralConstraints::GeneralConstraints(
 
 void GeneralConstraints::declare(QPLayout& layout, FormulationImpl& f)
 {
-  constraints_ = layout.addConstraints(p_ * T_);
-  state_constraints_ = f.declareStateConstraints(
-      layout, {constraints_.offset + p_, p_ * (T_ - 1)}, Hx_, 1, T_ - 1);
+  // the rows Hx x_k (k >= 1) of a block of p T rows from `first`
+  const auto declareStateConstraintsFrom{[&](const int first) {
+    return f.declareStateConstraints(layout, {first + p_, p_ * (T_ - 1)}, Hx_,
+                                     1, T_ - 1);
+  }};
   const Parameterization& param{input_param_.parameterization()};
   const int m{input_param_.inputDim()};
-  Hu_.reserve(static_cast<std::size_t>(T_ * param.band_width * p_ * m));
-  for (int k{0}; k < T_; ++k) {
-    for (int i{0}; i < param.band_width; ++i) {
-      const int col{input_param_.coefficientIndex(0, param.band_start(k) + i)};
-      Hu_.declareBlock(constraints_.offset + k * p_, col, p_, m);
-    }
+  const int blocks{is_soft_ ? 2 : 1};
+  Hu_.reserve(
+      static_cast<std::size_t>(blocks * T_ * param.band_width * p_ * m));
+  if (!is_soft_) {
+    constraints_ = layout.addConstraints(p_ * T_);
+    state_constraints_ = declareStateConstraintsFrom(constraints_.offset);
+    declareInputPart(constraints_.offset);
+  } else {
+    soft_.declare(layout, p_, p_ * T_);
+    constraints_ = soft_.constraints();
+    state_constraints_ = declareStateConstraintsFrom(soft_.upper().offset);
+    lower_state_constraints_ =
+        declareStateConstraintsFrom(soft_.lower().offset);
+    declareInputPart(soft_.upper().offset);
+    declareInputPart(soft_.lower().offset);
   }
   layout.declareA(Hu_);
 }
 
+void GeneralConstraints::declareInputPart(const int qp_row)
+{
+  const Parameterization& param{input_param_.parameterization()};
+  const int m{input_param_.inputDim()};
+  for (int k{0}; k < T_; ++k) {
+    for (int i{0}; i < param.band_width; ++i) {
+      const int col{input_param_.coefficientIndex(0, param.band_start(k) + i)};
+      Hu_.declareBlock(qp_row + k * p_, col, p_, m);
+    }
+  }
+}
+
 void GeneralConstraints::updateMatrix(const MPCData& d, FormulationImpl& f, QP&)
 {
-  Hx_.assign(d.Hx);
+  const GeneralConstraintData& c{d.*data_};
+  Hx_.assign(c.Hx);
+  const Eigen::MatrixXd& Hu{c.Hu};
   // k = 0: Hu u_0 only (x_0 is not a QP variable in any formulation). k >= 1:
   // Hx x_k by the formulation, which may assign over the zeroed Hu entries,
   // then Hu u_k added.
   Hu_.setZero();
   f.setStateConstraintMatrix(state_constraints_, Hx_);
+  if (is_soft_)
+    f.setStateConstraintMatrix(lower_state_constraints_, Hx_);
   const Parameterization& param{input_param_.parameterization()};
-  const Index block{d.Hu.size()};
+  const Index block{Hu.size()};
   Index first{0};
-  for (int k{0}; k < T_; ++k) {
-    for (int i{0}; i < param.band_width; ++i, first += block)
-      Hu_.addBlock(first, param.band_weights(i, k), d.Hu);
+  for (int b{0}; b < (is_soft_ ? 2 : 1); ++b) {
+    for (int k{0}; k < T_; ++k) {
+      for (int i{0}; i < param.band_width; ++i, first += block)
+        Hu_.addBlock(first, param.band_weights(i, k), Hu);
+    }
+  }
+  if (is_soft_)
+    soft_.writeMatrix();
+}
+
+void GeneralConstraints::setInitialBounds(const MPCData& d,
+                                          QP& qp,
+                                          const int qp_row,
+                                          const bool lower,
+                                          const bool upper) const
+{
+  // k = 0: h - Hx x_0 on Hu u_0. A row without an input part at k = 0 (a zero
+  // row of Hu, or u_0 = 0 in the basis) can not change the solution and would
+  // only make the QP infeasible when x_0 violates it, so it is left unbounded,
+  // as the state limits leave x_0
+  const GeneralConstraintData& c{d.*data_};
+  for (int i{0}; i < p_; ++i) {
+    const bool has_input{u0_has_basis_ && (c.Hu.row(i).array() != 0.0).any()};
+    qp.l(qp_row + i) =
+        has_input && lower ? c.h_min(i) - Hx0_(i) : -MPCData::inf;
+    qp.u(qp_row + i) = has_input && upper ? c.h_max(i) - Hx0_(i) : MPCData::inf;
   }
 }
 
@@ -581,41 +635,80 @@ void GeneralConstraints::updateVector(const MPCData& d,
                                       FormulationImpl& f,
                                       QP& qp)
 {
+  const GeneralConstraintData& c{d.*data_};
   // Hx_ was refreshed by updateMatrix(), which runs first on every change of
   // Hx (ConstraintMatrices is in both parts' dependencies)
-  assert(Hx_.matches(d.Hx));
-  // k = 0: h - Hx x_0 on Hu u_0. A row without an input part at k = 0 (a zero
-  // row of Hu, or u_0 = 0 in the basis) can not change the solution and would
-  // only make the QP infeasible when x_0 violates it, so it is left unbounded,
-  // as the state limits leave x_0
-  Hx0_.noalias() = d.Hx * d.x0;
-  for (int i{0}; i < p_; ++i) {
-    const bool has_input{u0_has_basis_ && (d.Hu.row(i).array() != 0.0).any()};
-    qp.l(constraints_.offset + i) =
-        has_input ? d.h_min(i) - Hx0_(i) : -MPCData::inf;
-    qp.u(constraints_.offset + i) =
-        has_input ? d.h_max(i) - Hx0_(i) : MPCData::inf;
+  assert(Hx_.matches(c.Hx));
+  Hx0_.noalias() = c.Hx * d.x0;
+  if (!is_soft_) {
+    setInitialBounds(d, qp, constraints_.offset, true, true);
+    f.setStateBounds(state_constraints_, Hx_, c.h_min, c.h_max);
+    return;
   }
-  f.setStateBounds(state_constraints_, Hx_, d.h_min, d.h_max);
+  setInitialBounds(d, qp, soft_.upper().offset, false, true);
+  setInitialBounds(d, qp, soft_.lower().offset, true, false);
+  f.setStateBounds(state_constraints_, Hx_, soft_.minusInf(), c.h_max);
+  f.setStateBounds(lower_state_constraints_, Hx_, c.h_min, soft_.plusInf());
+  soft_.writeSlackBounds(qp);
 }
 
 // ---- TerminalConstraints ----------------------------------------------------
+
+TerminalConstraints::TerminalConstraints(
+    TerminalConstraintData MPCData::* const data,
+    const int num_constraints,
+    const int state_dim,
+    const int horizon_steps,
+    const bool soft) :
+    data_{data},
+    T_{horizon_steps},
+    is_soft_{soft},
+    Hf_{StateRowMap::general(num_constraints, state_dim)}
+{}
+
+void TerminalConstraints::declare(QPLayout& layout, FormulationImpl& f)
+{
+  const int p{Hf_.rows()};
+  if (!is_soft_) {
+    constraints_ = layout.addConstraints(p);
+    state_constraints_ =
+        f.declareStateConstraints(layout, constraints_, Hf_, T_, 1);
+    return;
+  }
+  soft_.declare(layout, p, p);
+  constraints_ = soft_.constraints();
+  state_constraints_ =
+      f.declareStateConstraints(layout, soft_.upper(), Hf_, T_, 1);
+  lower_state_constraints_ =
+      f.declareStateConstraints(layout, soft_.lower(), Hf_, T_, 1);
+}
 
 void TerminalConstraints::updateMatrix(const MPCData& d,
                                        FormulationImpl& f,
                                        QP&)
 {
-  Hf_.assign(d.Hf);
+  Hf_.assign((d.*data_).Hf);
   f.setStateConstraintMatrix(state_constraints_, Hf_);
+  if (!is_soft_)
+    return;
+  f.setStateConstraintMatrix(lower_state_constraints_, Hf_);
+  soft_.writeMatrix();
 }
 
 void TerminalConstraints::updateVector(const MPCData& d,
                                        FormulationImpl& f,
-                                       QP&)
+                                       QP& qp)
 {
-  assert(Hf_.matches(
-      d.Hf)); // refreshed by updateMatrix(), as for the general rows
-  f.setStateBounds(state_constraints_, Hf_, d.hf_min, d.hf_max);
+  const TerminalConstraintData& c{d.*data_};
+  // refreshed by updateMatrix(), as for the general rows
+  assert(Hf_.matches(c.Hf));
+  if (!is_soft_) {
+    f.setStateBounds(state_constraints_, Hf_, c.hf_min, c.hf_max);
+    return;
+  }
+  f.setStateBounds(state_constraints_, Hf_, soft_.minusInf(), c.hf_max);
+  f.setStateBounds(lower_state_constraints_, Hf_, c.hf_min, soft_.plusInf());
+  soft_.writeSlackBounds(qp);
 }
 
 // ---- SlackPenalty -----------------------------------------------------------

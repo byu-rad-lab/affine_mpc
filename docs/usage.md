@@ -96,7 +96,7 @@ See [Input Parameterization](concepts/input-parameterization.md#provided-factory
     opts.state_bounds = affine_mpc::StateBoundMode::Off;
     ```
 
-The options are grouped into costs (`input_cost`, `use_input_rate_cost`), input constraints (`input_bounds`, `min_refined_intervals`, `slew_initial_input`, `slew_bounds`), state constraints (`state_bounds`, `bounded_states`), and general constraints (`num_general_constraints`, `num_terminal_constraints`), in this order.
+The options are grouped into costs (`input_cost`, `use_input_rate_cost`), input constraints (`input_bounds`, `min_refined_intervals`, `slew_initial_input`, `slew_bounds`), state constraints (`state_bounds`, `bounded_states`), and general constraints (`num_general_constraints_hard`, `num_general_constraints_soft`, `num_terminal_constraints_hard`, `num_terminal_constraints_soft`), in this order.
 In Python they are keyword arguments; in C++20, designated initializers must follow this order.
 `input_bounds` chooses how the input limits are enforced: on the control points (`ControlPoints`, the default), on the sampled inputs (`Trajectory`), or on the control points after knot insertion (`Refined`, with at least `min_refined_intervals` refined knot intervals across the horizon); see [Input Bounds](concepts/input-parameterization.md#input-bounds).
 See [Concepts](concepts/index.md) for more details on options.
@@ -231,10 +231,18 @@ The same discretization is available on its own as `Discretizer`, e.g. to simula
         mpc.setStateLimits(x_min, x_max)  # one entry per bounded state
     if opts.state_bounds == affine_mpc.StateBoundMode.Soft:
         mpc.setStateBoundPenalties(l1, l2)  # one entry per bounded state
-    if opts.num_general_constraints > 0:
-        mpc.setGeneralConstraints(Hx, Hu, h_min, h_max)  # h_min <= Hx x_k + Hu u_k <= h_max
-    if opts.num_terminal_constraints > 0:
-        mpc.setTerminalConstraints(Hf, hf_min, hf_max)  # hf_min <= Hf x_T <= hf_max
+    if opts.num_general_constraints_hard > 0:
+        # h_min <= Hx x_k + Hu u_k <= h_max
+        mpc.setGeneralConstraintsHard(Hx, Hu, h_min, h_max)
+    if opts.num_general_constraints_soft > 0:
+        mpc.setGeneralConstraintsSoft(Hx_s, Hu_s, h_min_s, h_max_s)
+        mpc.setGeneralConstraintPenalties(l1_h, l2_h)  # one entry per soft constraint
+    if opts.num_terminal_constraints_hard > 0:
+        # hf_min <= Hf x_T <= hf_max
+        mpc.setTerminalConstraintsHard(Hf, hf_min, hf_max)
+    if opts.num_terminal_constraints_soft > 0:
+        mpc.setTerminalConstraintsSoft(Hf_s, hf_min_s, hf_max_s)
+        mpc.setTerminalConstraintPenalties(l1_hf, l2_hf)  # one entry per soft constraint
     ```
 
 === "C++"
@@ -255,18 +263,28 @@ The same discretization is available on its own as `Discretizer`, e.g. to simula
     if (opts.state_bounds == affine_mpc::StateBoundMode::Soft) {
       mpc.setStateBoundPenalties(l1, l2); // one entry per bounded state
     }
-    if (opts.num_general_constraints > 0) {
+    if (opts.num_general_constraints_hard > 0) {
       // h_min <= Hx x_k + Hu u_k <= h_max
-      mpc.setGeneralConstraints(Hx, Hu, h_min, h_max);
+      mpc.setGeneralConstraintsHard(Hx, Hu, h_min, h_max);
     }
-    if (opts.num_terminal_constraints > 0) {
-      mpc.setTerminalConstraints(Hf, hf_min, hf_max); // hf_min <= Hf x_T <= hf_max
+    if (opts.num_general_constraints_soft > 0) {
+      mpc.setGeneralConstraintsSoft(Hx_s, Hu_s, h_min_s, h_max_s);
+      mpc.setGeneralConstraintPenalties(l1_h, l2_h); // one entry per soft constraint
+    }
+    if (opts.num_terminal_constraints_hard > 0) {
+      // hf_min <= Hf x_T <= hf_max
+      mpc.setTerminalConstraintsHard(Hf, hf_min, hf_max);
+    }
+    if (opts.num_terminal_constraints_soft > 0) {
+      mpc.setTerminalConstraintsSoft(Hf_s, hf_min_s, hf_max_s);
+      mpc.setTerminalConstraintPenalties(l1_hf, l2_hf); // one entry per soft constraint
     }
     ```
 
 To limit only some states, list them in the options, e.g. `bounded_states=[3, 4]` in Python or `opts.bounded_states = {3, 4};` in C++ (see [State Saturation](concepts/problem-formulation.md#state-saturation-constraint)).
 
-For linear constraints on combinations of states and inputs, set the number of constraints in the options, e.g. `num_general_constraints=2` in Python or `opts.num_general_constraints = 2;` in C++, and pass $H_x$ ($2 \times n$) and $H_u$ ($2 \times m$) to `setGeneralConstraints()` (see [General Linear Constraints](concepts/problem-formulation.md#general-linear-constraints)).
+For linear constraints on combinations of states and inputs, set the numbers of hard and soft constraints in the options, e.g. `num_general_constraints_hard=2` in Python or `opts.num_general_constraints_hard = 2;` in C++, and pass $H_x$ ($2 \times n$) and $H_u$ ($2 \times m$) to `setGeneralConstraintsHard()` (see [General Linear Constraints](concepts/problem-formulation.md#general-linear-constraints)).
+Soft constraints, e.g. `num_general_constraints_soft=1`, have their own matrices and bounds ($1 \times n$ and $1 \times m$ here), set with `setGeneralConstraintsSoft()`, and each one gets a slack priced by `setGeneralConstraintPenalties()`; the terminal constraints work the same way with `setTerminalConstraintsHard()`, `setTerminalConstraintsSoft()`, and `setTerminalConstraintPenalties()`.
 
 #### Set weights
 
@@ -487,7 +505,7 @@ In our measurements on this library's mass-spring-damper example (`examples/sim.
 DAQP's work grows with the cube of the number of QP variables (control points and slacks) and with the number of active constraints, so OSQP, or the sparse formulation, remains the choice for long horizons with many control points.
 
 DAQP needs a positive definite cost matrix `P` for its standard iterations.
-When `P` is only positive semidefinite (for example with `InputCostMode::Off` and some states unweighted, or soft state bounds with only an L1 penalty), DAQP detects this while factorizing `P` and switches to proximal-point iterations, which still find a minimizer.
+When `P` is only positive semidefinite (for example with `InputCostMode::Off` and some states unweighted, or soft state bounds or constraints with only an L1 penalty), DAQP detects this while factorizing `P` and switches to proximal-point iterations, which still find a minimizer.
 `DAQPSettings::eps_prox` controls this: negative (the default) uses them only when needed, positive always, and zero never, in which case a singular `P` makes `initializeSolver()` return false (or `solve()` return `UpdateFailed` after a weight or model change).
 
 `resetWarmStart()` empties DAQP's working set (the constraints it starts from), and `SolveInfo::qp_solve_time` is DAQP's own solve time, which excludes factorizing `P` after a weight or model change.
