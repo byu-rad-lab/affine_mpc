@@ -42,6 +42,10 @@ $$
         }_{ \textcolor{red}{\text{input rate cost}} } \\
     &\qquad\quad + \:
         \underbrace{
+            \sum_{k=0}^{T-1} \lVert \bm{y}_{\mathrm{ref},k} - (C \bm{x}_k + D \bm{u}_k) \rVert^2_W
+        }_{ \textcolor{red}{\text{output cost}} } \\
+    &\qquad\quad + \:
+        \underbrace{
             \sum_{k=1}^{T} \bm{q}_{x,k}^\T \bm{x}_k + \sum_{k=0}^{T-1} \bm{q}_{u,k}^\T \bm{u}_k
         }_{ \textcolor{red}{\text{linear cost}} } \\
     &\qquad\quad + \:
@@ -130,6 +134,8 @@ A breve marks the matrices and bounds of the soft constraints ($\breve{H}_x$ is 
     | `input_cost`                    | `InputCostMode`  | `Off` (default)<br>`ControlPoints` → $\textcolor{red}{\text{control point cost}}$<br>`Trajectory` → $\textcolor{red}{\text{input trajectory cost}}$         |
     | `use_input_rate_cost`           | `bool`           | `false` (default)<br>`true` → $\textcolor{red}{\text{input rate cost}}$                                                                                     |
     | `use_linear_cost`               | `bool`           | `false` (default)<br>`true` → $\textcolor{red}{\text{linear cost}}$                                                                                         |
+    | `output_cost`                   | `OutputCostMode` | `Off` (default)<br>`States` → $\textcolor{red}{\text{output cost}}$ with $D = 0$<br>`StatesAndInputs` → $\textcolor{red}{\text{output cost}}$             |
+    | `num_outputs`                   | `int`            | `0` (default), positive exactly when `output_cost` is not `Off`                                                                                             |
     | `input_bounds`                  | `InputBoundMode` | `ControlPoints` (default)<br>`Refined` → $\textcolor{red}{\text{refined input bounds}}$<br>`Trajectory` → $\textcolor{red}{\text{trajectory input bounds}}$ |
     | `slew_initial_input`            | `bool`           | `false` (default)<br>`true` → $\textcolor{red}{\text{initial slew rate}}$                                                                                   |
     | `slew_bounds`                   | `SlewBoundMode`  | `Off` (default)<br>`ControlPoints` → $\textcolor{red}{\text{control point slew bounds}}$<br>`Trajectory` → $\textcolor{red}{\text{trajectory slew bounds}}$ |

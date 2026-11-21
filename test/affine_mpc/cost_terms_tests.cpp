@@ -238,3 +238,328 @@ TEST(LinearCostTester, givenInvalidUse_Throws)
   mpc.setLinearCostInput(Vector2d{1.0, 2.0});
   EXPECT_DOUBLE_EQ(mpc.getLinearCostInputTrajectory()(m + 1), 2.0);
 }
+
+// ---- output cost ------------------------------------------------------------
+
+// C = I, D = 0, W = Q, and y_ref = x_ref give the state cost: the k = 0 term
+// C x_0 is constant, and x_T keeps the terminal weight
+TEST(OutputCostTester, givenIdentityOutputs_MatchesStateCost)
+{
+  const Vector3d Q{1.0, 2.0, 0.5};
+  for (const ampc::Parameterization& param : parameterizations())
+    for (const ampc::Formulation f : formulations) {
+      SCOPED_TRACE(name(f) + ", T = " + std::to_string(param.horizon_steps));
+      const int T{param.horizon_steps};
+      const VectorXd x_ref{VectorXd::LinSpaced(n * T, -1.0, 1.0)};
+      ampc::MPC states{n, m, param, ampc::Options{}, f};
+      ampc::MPC outputs{
+          n, m, param,
+          ampc::Options{.state_cost = ampc::StateCostMode::Off,
+                        .output_cost = ampc::OutputCostMode::States,
+                        .num_outputs = n},
+          f};
+      for (ampc::MPC* mpc : {&states, &outputs}) {
+        setModel(*mpc);
+        mpc->setReferenceStateTrajectory(x_ref);
+        mpc->setStateWeightsTerminal(Q);
+      }
+      states.setStateWeights(Q, Q);
+      outputs.setOutputMatrices(Matrix3d::Identity());
+      outputs.setOutputWeights(Q);
+      // y_ref,k = x_ref,k for k >= 1 (x_ref is x_1, ..., x_T); y_ref,0 only
+      // enters a constant
+      VectorXd y_ref{VectorXd::Zero(n * T)};
+      y_ref.tail(n * (T - 1)) = x_ref.head(n * (T - 1));
+      outputs.setReferenceOutputTrajectory(y_ref);
+      expectSameCost(states, outputs, 1e-10);
+    }
+}
+
+// C = 0, D = I, W = R, and y_ref = u_ref give the input cost on the sampled
+// inputs (k = 0 included): the D path alone
+TEST(OutputCostTester, givenInputOutputs_MatchesInputTrajectoryCost)
+{
+  const Vector2d R{0.3, 2.0};
+  for (const ampc::Parameterization& param : parameterizations())
+    for (const ampc::Formulation f : formulations) {
+      SCOPED_TRACE(name(f) + ", T = " + std::to_string(param.horizon_steps));
+      const int T{param.horizon_steps};
+      const VectorXd u_ref{VectorXd::LinSpaced(m * T, 0.5, -1.0)};
+      ampc::MPC inputs{
+          n, m, param,
+          ampc::Options{.input_cost = ampc::InputCostMode::Trajectory}, f};
+      ampc::MPC outputs{
+          n, m, param,
+          ampc::Options{.output_cost = ampc::OutputCostMode::StatesAndInputs,
+                        .num_outputs = m},
+          f};
+      for (ampc::MPC* mpc : {&inputs, &outputs})
+        setModel(*mpc);
+      inputs.setInputWeights(R);
+      inputs.setReferenceInputTrajectory(u_ref);
+      outputs.setOutputMatrices(MatrixXd::Zero(m, n), Matrix2d::Identity());
+      outputs.setOutputWeights(R);
+      outputs.setReferenceOutputTrajectory(u_ref);
+      expectSameCost(inputs, outputs, 1e-10);
+    }
+}
+
+// y_k = Ad x_k + Bd u_k is x_{k+1} (no offset), so outputs with C = Ad,
+// D = Bd, and y_ref,k = x_ref,k+1 for k = 0, ..., T-1 give the state cost on
+// x_1, ..., x_T with Q = Qf = W: the cross terms and both parts together. The
+// condensed QPs are equal; the sparse ones differ off the dynamics, so their
+// solutions are compared.
+TEST(OutputCostTester, givenNextStateOutputs_MatchesStateCost)
+{
+  Matrix3d Ad;
+  Ad << 0.9, 0.1, 0.0, -0.2, 0.8, 0.1, 0.05, 0.0, 0.95;
+  Matrix<double, 3, 2> Bd;
+  Bd << 0.1, 0.0, 0.05, 0.2, 0.0, 0.1;
+  const Vector3d W{1.0, 2.0, 0.5};
+  for (const ampc::Parameterization& param : parameterizations())
+    for (const ampc::Formulation f : formulations) {
+      SCOPED_TRACE(name(f) + ", T = " + std::to_string(param.horizon_steps));
+      const int T{param.horizon_steps};
+      const VectorXd x_ref{VectorXd::LinSpaced(n * T, -1.0, 1.0)};
+      ampc::MPC states{n, m, param, ampc::Options{}, f};
+      ampc::MPC outputs{
+          n, m, param,
+          ampc::Options{.state_cost = ampc::StateCostMode::Off,
+                        .output_cost = ampc::OutputCostMode::StatesAndInputs,
+                        .num_outputs = n},
+          f};
+      for (ampc::MPC* mpc : {&states, &outputs})
+        setModel(*mpc);
+      states.setStateWeights(W, W);
+      states.setReferenceStateTrajectory(x_ref);
+      outputs.setOutputMatrices(Ad, Bd);
+      outputs.setOutputWeights(W);
+      outputs.setReferenceOutputTrajectory(x_ref);
+      if (f == ampc::Formulation::Condensed)
+        expectSameCost(states, outputs, 1e-10);
+      EXPECT_TRUE(expectEigenNear(solveControlPoints(states),
+                                  solveControlPoints(outputs), 1e-6));
+    }
+}
+
+// The output cost adds to the state cost, and both formulations agree with
+// every cost and a general output
+TEST(OutputCostTester, givenEveryCost_FormulationsAgree)
+{
+  Matrix<double, 2, 3> C;
+  C << 1.0, 0.5, 0.0, 0.0, -0.3, 1.0;
+  Matrix2d D;
+  D << 0.2, 0.0, 0.1, -0.4;
+  for (const ampc::Parameterization& param : parameterizations()) {
+    SCOPED_TRACE("T = " + std::to_string(param.horizon_steps));
+    std::vector<VectorXd> solutions;
+    for (const ampc::Formulation f : formulations) {
+      ampc::MPC mpc{
+          n, m, param,
+          ampc::Options{.input_cost = ampc::InputCostMode::Trajectory,
+                        .use_input_rate_cost = true,
+                        .use_linear_cost = true,
+                        .output_cost = ampc::OutputCostMode::StatesAndInputs,
+                        .num_outputs = 2},
+          f};
+      setModel(mpc);
+      mpc.setReferenceState(Vector3d{0.5, 0.0, -0.5});
+      mpc.setOutputMatrices(C, D);
+      mpc.setOutputWeights(Vector2d{3.0, 0.5});
+      mpc.setReferenceOutput(Vector2d{1.0, -0.4});
+      mpc.setLinearCostInput(Vector2d{0.1, 0.0});
+      solutions.push_back(solveControlPoints(mpc));
+    }
+    EXPECT_TRUE(expectEigenNear(solutions[0], solutions[1], 1e-6));
+  }
+}
+
+// New output matrices and references applied after a solve give the QP of a
+// freshly built MPC (the sparse blocks are reassigned, not added twice)
+TEST(OutputCostTester, givenChanges_MatchFreshMPC)
+{
+  const auto param{ampc::Parameterization::bspline(12, 2, 5)};
+  Matrix<double, 2, 3> C;
+  C << 1.0, 0.5, 0.0, 0.0, -0.3, 1.0;
+  Matrix2d D;
+  D << 0.2, 0.0, 0.1, -0.4;
+  const ampc::Options opts{.use_linear_cost = true,
+                           .output_cost = ampc::OutputCostMode::StatesAndInputs,
+                           .num_outputs = 2};
+  auto set = [&](ampc::MPC& mpc, double s) {
+    setModel(mpc);
+    mpc.setOutputMatrices(s * C, s * D);
+    mpc.setOutputWeights(Vector2d{s, 2.0 * s});
+    mpc.setReferenceOutput(Vector2d{s, -s});
+    mpc.setLinearCostState(Vector3d::Constant(0.1 * s));
+  };
+  for (const ampc::Formulation f : formulations) {
+    SCOPED_TRACE(name(f));
+    ampc::MPC changed{n, m, param, opts, f};
+    set(changed, 1.0);
+    ASSERT_TRUE(changed.initializeSolver(tightSettings()));
+    ASSERT_EQ(changed.solve(x0), ampc::SolveStatus::Success);
+    set(changed, 1.3);
+    ASSERT_EQ(changed.solve(x0), ampc::SolveStatus::Success);
+    EXPECT_TRUE(changed.isWithinSparsityPattern());
+    ampc::MPC fresh{n, m, param, opts, f};
+    set(fresh, 1.3);
+    ASSERT_TRUE(fresh.initializeSolver(tightSettings()));
+    ASSERT_EQ(fresh.solve(x0), ampc::SolveStatus::Success);
+    const ampc::QuadraticProgram a{changed.getQP()}, b{fresh.getQP()};
+    EXPECT_TRUE(expectEigenNear(MatrixXd(a.P), MatrixXd(b.P), 1e-12));
+    EXPECT_TRUE(expectEigenNear(a.q, b.q, 1e-12));
+  }
+}
+
+TEST(OutputCostTester, givenReferenceChange_OnlyReferencesPending)
+{
+  const auto param{ampc::Parameterization::bspline(12, 2, 5)};
+  CostInspector mpc{n, m, param,
+                    ampc::Options{.output_cost = ampc::OutputCostMode::States,
+                                  .num_outputs = 1}};
+  setModel(mpc);
+  mpc.setOutputMatrices(RowVector3d{1.0, 0.0, 0.5});
+  mpc.assemble(x0);
+  ASSERT_TRUE(mpc.pending().empty());
+  mpc.setReferenceOutput(VectorXd::Ones(1));
+  EXPECT_EQ(mpc.pending(), ampc::detail::DataChange::References);
+  mpc.setOutputWeights(VectorXd::Constant(1, 2.0));
+  EXPECT_TRUE(mpc.pending().has(ampc::detail::DataChange::Weights));
+}
+
+TEST(OutputCostTester, givenInvalidUse_Throws)
+{
+  const auto param{ampc::Parameterization::bspline(12, 2, 5)};
+  EXPECT_THROW(
+      (ampc::MPC{n, m, param,
+                 ampc::Options{.output_cost = ampc::OutputCostMode::States,
+                               .num_outputs = -1}}),
+      std::invalid_argument);
+  // num_outputs is positive exactly when output_cost is not Off
+  EXPECT_THROW((ampc::MPC{n, m, param, ampc::Options{.num_outputs = 1}}),
+               std::invalid_argument);
+  EXPECT_THROW(
+      (ampc::MPC{n, m, param,
+                 ampc::Options{.output_cost = ampc::OutputCostMode::States}}),
+      std::invalid_argument);
+  ampc::MPC plain{n, m, param};
+  EXPECT_THROW(plain.setOutputMatrices(RowVector3d::Ones()), std::logic_error);
+  EXPECT_THROW(plain.setReferenceOutput(VectorXd::Ones(1)), std::logic_error);
+  EXPECT_THROW((void)plain.getOutputWeights(), std::logic_error);
+
+  // without inputs, D can not be set or read
+  ampc::MPC states{n, m, param,
+                   ampc::Options{.output_cost = ampc::OutputCostMode::States,
+                                 .num_outputs = 1}};
+  EXPECT_THROW(
+      states.setOutputMatrices(RowVector3d::Ones(), RowVector2d::Ones()),
+      std::logic_error);
+  EXPECT_THROW((void)states.getOutputInputMatrix(), std::logic_error);
+
+  ampc::MPC mpc{
+      n, m, param,
+      ampc::Options{.output_cost = ampc::OutputCostMode::StatesAndInputs,
+                    .num_outputs = 1}};
+  setModel(mpc);
+  EXPECT_THROW(mpc.setOutputMatrices(Matrix3d::Identity()),
+               std::invalid_argument);
+  EXPECT_THROW(mpc.setOutputMatrices(RowVector3d::Ones(), RowVector3d::Ones()),
+               std::invalid_argument);
+  EXPECT_THROW(mpc.setOutputWeights(VectorXd::Constant(1, -1.0)),
+               std::invalid_argument);
+  EXPECT_THROW(mpc.setReferenceOutputTrajectory(VectorXd::Ones(2)),
+               std::invalid_argument);
+  // the output matrices are required before initializeSolver()
+  EXPECT_THROW((void)mpc.initializeSolver(), std::logic_error);
+  mpc.setOutputMatrices(RowVector3d{1.0, 0.0, 0.0});
+  EXPECT_TRUE(mpc.initializeSolver());
+  EXPECT_TRUE(expectEigenNear(mpc.getOutputInputMatrix(),
+                              MatrixXd::Zero(1, m).eval(), 0.0));
+}
+
+// With ModelSparsity::InitialNonzeros (the default), the sparse output blocks
+// track only what the nonzero entries of C and D at initialization can reach,
+// like the model: the stretch x_1 - x_2 of three states has a 2 x 2 block per
+// step instead of 3 x 3, and no input blocks without D. The solution matches
+// tracking every entry, and an entry outside the pattern is reported.
+TEST(OutputCostTester, givenInitialNonzeros_SparseTracksOutputStructure)
+{
+  const auto param{ampc::Parameterization::bspline(12, 2, 5)};
+  const int T{param.horizon_steps};
+  const ampc::Options opts{.output_cost = ampc::OutputCostMode::StatesAndInputs,
+                           .num_outputs = 1};
+  const RowVector3d stretch{1.0, -1.0, 0.0};
+  CostInspector tracked{n, m, param, opts, ampc::Formulation::Sparse};
+  CostInspector full{n, m, param, opts, ampc::Formulation::Sparse};
+  CostInspector plain{n, m, param, {}, ampc::Formulation::Sparse};
+  setModel(plain);
+  for (ampc::MPC* mpc : {&tracked, &full}) {
+    setModel(*mpc);
+    mpc->setOutputMatrices(stretch);
+    mpc->setOutputWeights(VectorXd::Constant(1, 5.0));
+    mpc->setReferenceOutput(VectorXd::Constant(1, 0.2));
+  }
+  ASSERT_TRUE(plain.initializeSolver());
+  ASSERT_TRUE(tracked.initializeSolver(tightSettings()));
+  ASSERT_TRUE(
+      full.initializeSolver(tightSettings(), ampc::ModelSparsity::Full));
+  // the stretch adds one entry per step k = 1, ..., T-1, (x_1, x_2), to the
+  // diagonal the state cost tracks; every entry adds the whole x_k blocks
+  // and the input blocks
+  EXPECT_EQ(tracked.patternP() - plain.patternP(), T - 1);
+  EXPECT_GT(full.patternP(), tracked.patternP() + (T - 1) * n * m);
+  ASSERT_EQ(tracked.solve(x0), ampc::SolveStatus::Success);
+  ASSERT_EQ(full.solve(x0), ampc::SolveStatus::Success);
+  VectorXd c_tracked{m * param.num_control_points}, c_full{c_tracked.size()};
+  tracked.getInputControlPoints(c_tracked);
+  full.getInputControlPoints(c_full);
+  EXPECT_TRUE(expectEigenNear(c_tracked, c_full, 1e-6));
+  EXPECT_TRUE(tracked.isWithinSparsityPattern());
+#ifdef NDEBUG
+  // a D that was zero at initialization (Debug builds assert in the setter)
+  tracked.setOutputMatrices(stretch, RowVector2d{0.5, 0.0});
+  EXPECT_FALSE(tracked.isWithinSparsityPattern());
+#endif
+}
+
+// Without inputs (OutputCostMode::States), ModelSparsity::Full tracks no
+// input entries for the output cost: only the upper triangle of each x_k
+// block, k = 1, ..., T-1, beyond the diagonal the state cost tracks. With
+// inputs, a D of zeros is still tracked. Both give the same solution.
+TEST(OutputCostTester, givenStatesOnly_FullTracksNoInputEntries)
+{
+  const auto param{ampc::Parameterization::bspline(12, 2, 5)};
+  const int T{param.horizon_steps};
+  const RowVector3d stretch{1.0, -1.0, 0.0};
+  CostInspector plain{n, m, param, {}, ampc::Formulation::Sparse};
+  CostInspector states{
+      n, m, param,
+      ampc::Options{.output_cost = ampc::OutputCostMode::States,
+                    .num_outputs = 1},
+      ampc::Formulation::Sparse};
+  CostInspector inputs{
+      n, m, param,
+      ampc::Options{.output_cost = ampc::OutputCostMode::StatesAndInputs,
+                    .num_outputs = 1},
+      ampc::Formulation::Sparse};
+  setModel(plain);
+  for (ampc::MPC* mpc : {&states, &inputs}) {
+    setModel(*mpc);
+    mpc->setOutputMatrices(stretch);
+    mpc->setOutputWeights(VectorXd::Constant(1, 5.0));
+    mpc->setReferenceOutput(VectorXd::Constant(1, 0.2));
+  }
+  for (ampc::MPC* mpc : {&plain, &states, &inputs})
+    ASSERT_TRUE(
+        mpc->initializeSolver(tightSettings(), ampc::ModelSparsity::Full));
+  EXPECT_EQ(states.patternP() - plain.patternP(), (T - 1) * n * (n - 1) / 2);
+  EXPECT_GT(inputs.patternP(), states.patternP() + (T - 1) * n * m);
+  ASSERT_EQ(states.solve(x0), ampc::SolveStatus::Success);
+  ASSERT_EQ(inputs.solve(x0), ampc::SolveStatus::Success);
+  VectorXd c_states{m * param.num_control_points}, c_inputs{c_states.size()};
+  states.getInputControlPoints(c_states);
+  inputs.getInputControlPoints(c_inputs);
+  EXPECT_TRUE(expectEigenNear(c_states, c_inputs, 1e-6));
+  EXPECT_TRUE(states.isWithinSparsityPattern());
+}

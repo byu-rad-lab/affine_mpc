@@ -248,7 +248,7 @@ must be called beforehand.
 
 Initialization fixes the solver's sparsity pattern; later updates only change
 the values of the entries it tracks. `model_sparsity` chooses the tracked
-entries of Ad and Bd: with the default ModelSparsity.InitialNonzeros, the
+entries of Ad, Bd, and the output matrices C, D: with the default ModelSparsity.InitialNonzeros, the
 entries nonzero in the model set at this call, so an entry that may become
 nonzero later must be nonzero now (set a representative model before this call
 and the actual model after it), and every later model must be zero outside them
@@ -259,7 +259,7 @@ ModelSparsity.InitialNonzeros for now.
 
 Args:
     solver_settings: OSQP solver settings. Defaults to recommended settings.
-    model_sparsity: Which entries of Ad and Bd the solver tracks.
+    model_sparsity: Which entries of Ad, Bd, C, and D the solver tracks.
 
 Returns:
     success: True if initialization succeeds, false otherwise.
@@ -283,7 +283,7 @@ the condensed formulation only.
 
 Args:
     solver_settings: DAQP solver settings.
-    model_sparsity: Which entries of Ad and Bd the solver tracks.
+    model_sparsity: Which entries of Ad, Bd, C, and D the solver tracks.
 
 Returns:
     success: True if initialization succeeds, false otherwise.
@@ -1023,6 +1023,127 @@ Note:
     failures.
       )doc",
       py::arg("q_u_traj"));
+  base.def("setOutputMatrices",
+           py::overload_cast<const Eigen::Ref<const Eigen::MatrixXd>&>(
+               &ampc::MPC::setOutputMatrices),
+           R"doc(
+Set the outputs y_k = C x_k of the output cost (D = 0 with
+OutputCostMode.StatesAndInputs).
+
+This method can only be called if `output_cost` is not Off, and must be called
+prior to `initializeSolver()`. The output cost
+sum_k (y_ref,k - y_k)^T diag(W) (y_ref,k - y_k), k = 0, ..., T-1, adds to the
+other costs, so outputs can be tracked alongside the states or, with
+StateCostMode.Off, instead of them. x_0 is the measured state, so the k = 0 term
+only acts through u_0 (see the overload with D).
+
+Changing C or D rebuilds QP matrices and makes the solver refactor (like a
+weight change). C and D are part of the model, so they follow ModelSparsity like
+Ad and Bd: with the default ModelSparsity.InitialNonzeros, an entry of C or D
+that may become nonzero later must be nonzero when initializeSolver() is called
+(set a representative C and D before it, e.g. for Jacobians of a nonlinear
+output updated with the model). An output offset, as in an affine approximation
+C x + D u + w_y, is tracked by subtracting w_y from the references.
+
+Args:
+    C: Output state matrix (num_outputs x state_dim).
+
+Raises:
+    RuntimeError: If `output_cost` is Off.
+    ValueError: If C has the wrong shape.
+
+Note:
+    The QP is updated in the next prepare() or solve(), which report update
+    failures.
+           )doc",
+           py::arg("C"));
+  base.def("setOutputMatrices",
+           py::overload_cast<const Eigen::Ref<const Eigen::MatrixXd>&,
+                             const Eigen::Ref<const Eigen::MatrixXd>&>(
+               &ampc::MPC::setOutputMatrices),
+           R"doc(
+Set the outputs y_k = C x_k + D u_k of the output cost (see the overload without
+D).
+
+With D, an output can depend on the input directly (e.g. an acceleration or a
+force), and the cost includes state-input cross terms and combinations of
+inputs, which a change of state coordinates can not give. Requires
+OutputCostMode.StatesAndInputs.
+
+Args:
+    C: Output state matrix (num_outputs x state_dim).
+    D: Output input matrix (num_outputs x input_dim).
+
+Raises:
+    RuntimeError: If `output_cost` is not StatesAndInputs.
+    ValueError: If C or D has the wrong shape.
+
+Note:
+    The QP is updated in the next prepare() or solve(), which report update
+    failures.
+           )doc",
+           py::arg("C"), py::arg("D"));
+  base.def("setOutputWeights", &ampc::MPC::setOutputWeights,
+           R"doc(
+Set the weights W of the output cost, one per output. Defaults to ones.
+
+A dense weight W = L L^T needs no special support: use the outputs L^T C and
+L^T D with unit weights.
+
+Args:
+    W_diag: Diagonal of the output weight matrix (size num_outputs,
+        non-negative).
+
+Raises:
+    RuntimeError: If `output_cost` is Off.
+    ValueError: If W_diag has the wrong size or a negative entry.
+           )doc",
+           py::arg("W_diag"));
+  base.def("setReferenceOutput", &ampc::MPC::setReferenceOutput,
+           R"doc(
+Set the reference output for every step y_ref,0, ..., y_ref,T-1.
+
+Args:
+    y_step: Reference output (size num_outputs).
+
+Raises:
+    RuntimeError: If `output_cost` is Off.
+
+Note:
+    The QP is updated in the next prepare() or solve(), which report update
+    failures.
+           )doc",
+           py::arg("y_step"));
+  base.def(
+      "setReferenceOutputTrajectory",
+      [](ampc::MPC& self, StepArray y_traj) {
+        const StepStack v{y_traj,
+                          self.getHorizonSteps(),
+                          self.getOptions().num_outputs,
+                          1,
+                          true,
+                          "setReferenceOutputTrajectory",
+                          "y_traj"};
+        self.setReferenceOutputTrajectory(v.vector());
+      },
+      R"doc(
+Set the reference output trajectory for the output cost.
+
+Args:
+    y_traj: Reference outputs y_ref,0, ..., y_ref,T-1, as a
+        (horizon_steps, num_outputs) array with row k holding y_ref,k, or flat
+        (horizon_steps * num_outputs,) as in C++.
+
+Raises:
+    ValueError: If the shape is wrong.
+    RuntimeError: If `output_cost` is Off.
+
+Note:
+    The QP is updated in the next prepare() or solve(), which report update
+    failures.
+      )doc",
+      py::arg("y_traj"));
+
   base.def("setInputLimits", &ampc::MPC::setInputLimits,
            R"doc(
 Set input saturation limits.
@@ -1744,6 +1865,46 @@ q_u,k (zero until set).
 Raises:
     RuntimeError: If `use_linear_cost` is False.
       )doc");
+  base.def("getOutputStateMatrix", &ampc::MPC::getOutputStateMatrix,
+           py::return_value_policy::copy,
+           R"doc(
+Get the output state matrix C (zero until setOutputMatrices()).
+
+Raises:
+    RuntimeError: If `output_cost` is Off.
+           )doc");
+  base.def("getOutputInputMatrix", &ampc::MPC::getOutputInputMatrix,
+           py::return_value_policy::copy,
+           R"doc(
+Get the output input matrix D (zero unless set with setOutputMatrices()).
+
+Raises:
+    RuntimeError: If `output_cost` is not StatesAndInputs.
+           )doc");
+  base.def("getOutputWeights", &ampc::MPC::getOutputWeights,
+           py::return_value_policy::copy,
+           R"doc(
+Get the output weights (ones until setOutputWeights()).
+
+Raises:
+    RuntimeError: If `output_cost` is Off.
+           )doc");
+  base.def(
+      "getReferenceOutputTrajectory",
+      [](const ampc::MPC& self) {
+        const Eigen::VectorXd& stacked{self.getReferenceOutputTrajectory()};
+        auto traj{
+            stepRows(self.getHorizonSteps(), self.getOptions().num_outputs)};
+        stackedView(traj) = stacked;
+        return traj;
+      },
+      R"doc(
+Get the reference outputs as a (horizon_steps, num_outputs) array, row k
+holding y_ref,k (zero until set).
+
+Raises:
+    RuntimeError: If `output_cost` is Off.
+      )doc");
 
   base.def(
       "getDualSolution",
@@ -1847,7 +2008,7 @@ pattern are silently dropped by the solver, so the MPC solves a different
 problem than the one you set. Call this after prepare() or solve() (setters do
 not update the QP) to detect that. The sparse formulation's QP holds only the
 entries it tracks, so it always fits OSQP's pattern; instead, the model must be
-zero outside the tracked entries of Ad and Bd (see ModelSparsity), which this
+zero outside the tracked entries of Ad, Bd, C, and D (see ModelSparsity), which this
 also checks. It scans the QP matrices, so avoid calling it in time-critical loops.
 
 Returns:

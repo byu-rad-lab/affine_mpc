@@ -30,6 +30,11 @@
     | $\bm{u}_{0,\mathrm{slew}} \in \R^m$ | slew rate limit of the initial input |
     | $\bm{u}_{\mathrm{slew}} \in \R^m$ | slew rate limit per sample step, on $\bm{u}_k - \bm{u}_{k-1}$ for $k \geq 1$ |
     | $\bm{q}_{x,k} \in \R^n$, $\bm{q}_{u,k} \in \R^m$ | linear cost on the state and the input at step $k$ |
+    | $n_y$ | number of outputs of the output cost |
+    | $C \in \R^{n_y \times n}$, $D \in \R^{n_y \times m}$ | output matrices, $\bm{y}_k = C \bm{x}_k + D \bm{u}_k$ |
+    | $W \in \R^{n_y \times n_y}$ | diagonal output weight |
+    | $\bm{y}_{\mathrm{ref},k} \in \R^{n_y}$ | reference output at step $k$ |
+    | $\bm{w}_y \in \R^{n_y}$ | offset of an affine output approximation, subtracted from the references ([Outputs of a Nonlinear Model](problem-formulation.md#output-cost)) |
     | $\bm{s}_x \in \R^{n_b}$ | slack of the soft state bounds, one per bounded state |
     | $\bm{\rho}_{x,1}, \bm{\rho}_{x,2} \in \R^{n_b}$ | L1 and L2 penalties of the slack |
     | $n_h$, $n_{h,\mathrm{f}}$ | number of hard general and terminal constraints |

@@ -937,6 +937,18 @@ With $\bm{u} = \Psi \bm{c}$, its control point part is $\Psi^\T \bm{q}_u$, accum
 Its state part is $\bm{q}_x$ on the state columns in the sparse formulation, and $S^\T \bm{q}_x$ in the condensed one, since $\bm{x} = S \bm{c} + \bm{v}$ and $\bm{q}_x^\T \bm{v}$ does not depend on $\bm{c}$.
 So a change of $\bm{q}_x$ or $\bm{q}_u$ never touches $P$, and only a model change recomputes the condensed $S^\T \bm{q}_x$.
 
+### Output Cost
+
+The output cost $\sum_{k=0}^{T-1} (\bm{y}_k - \bm{y}_{\mathrm{ref},k})^\T W (\bm{y}_k - \bm{y}_{\mathrm{ref},k})$ with $\bm{y}_k = C \bm{x}_k + D \bm{u}_k$ is written as above, scaled by $\frac{1}{2}$.
+Let $\Psi_k$ be the rows of $\Psi$ for $\bm{u}_k$.
+
+- Sparse: $P$ gains $C^\T W C$ on each block of $\bm{x}_k$ ($k = 1, \dots, T-1$), $\Psi_k^\T D^\T W C$ between the control points and $\bm{x}_k$, and $\sum_k \Psi_k^\T D^\T W D \Psi_k$ on the control points; $\bm{q}$ gains $-C^\T W \bm{y}_{\mathrm{ref},k}$ on $\bm{x}_k$ and $\Psi_k^\T D^\T W \bm{e}_k$ on the control points, with $\bm{e}_0 = C \bm{x}_0 - \bm{y}_{\mathrm{ref},0}$ and $\bm{e}_k = -\bm{y}_{\mathrm{ref},k}$ otherwise.
+  These blocks hold the entries the tracked entries of $C$ and $D$ can reach for any $W$ (see `ModelSparsity`): every entry with `Full`, and with `InitialNonzeros` the entries $(i, j)$ for which some output row has nonzeros in both columns $i$ and $j$ at initialization.
+- Condensed: with $\bm{x}_k = S_k \bm{c} + \bm{v}_k$, $\bm{y}_k = M_k \bm{c} + C \bm{v}_k$ with $M_k = C S_k + D \Psi_k$ (and $M_0 = D \Psi_0$, $\bm{v}_0 = \bm{x}_0$), so $P$ gains $M^\T \bar{W} M$ and $\bm{q}$ gains $M^\T \bar{W} (C \bm{v} - \bm{y}_{\mathrm{ref}})$, with $M$ and $\bar{W} = I_T \otimes W$ stacked over the horizon.
+  $M$ is rebuilt with $P$ on a model or weight change, and the vector part is updated at every solve, since $\bm{v}$ depends on $\bm{x}_0$.
+
+With $C = I$ and $D = 0$ this is the state cost on $\bm{x}_1, \dots, \bm{x}_{T-1}$ (the $k = 0$ term is then constant), and with $C = 0$ and $D = I$ it is the input cost on the sampled inputs.
+
 ### General and Terminal Constraints
 
 The general constraints pair $\bm{x}_k$ with $\bm{u}_k$, while the stacked state $\bm{x}$ starts at $\bm{x}_1$, so the $k = 0$ rows only hold the input part, with the measured state moved into the bounds:

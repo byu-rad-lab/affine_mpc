@@ -21,7 +21,8 @@ namespace affine_mpc {
  */
 enum class StateCostMode
 {
-  /// No state cost on x_1, ..., x_{T-1}.
+  /// No state cost on x_1, ..., x_{T-1}, e.g. when an output cost
+  /// (Options::output_cost) replaces it.
   Off,
   /// The cost sum_k (x_ref,k - x_k)^T Q (x_ref,k - x_k) for
   /// k = 1, ..., T-1 (the default; weights set with MPC::setStateWeights(),
@@ -52,6 +53,28 @@ enum class InputCostMode
   /// MPC::setReferenceInputTrajectory()). Adds a banded block to the cost
   /// matrix (bandwidth 2 degree + 1 for B-splines, dense for custom bases).
   Trajectory,
+};
+
+/**
+ * @enum OutputCostMode
+ * @brief Whether the MPC has the output cost
+ *   sum_k (y_ref,k - y_k)^T diag(W) (y_ref,k - y_k), k = 0, ..., T-1, and
+ *   whether its outputs depend on the inputs, chosen with
+ *   Options::output_cost (with Options::num_outputs outputs).
+ *
+ * Most outputs depend on the states alone (D = 0). States then stores no D
+ * and never adds its entries to the QP, which ModelSparsity::Full would
+ * otherwise track (and the solver pay for) even though they stay zero.
+ */
+enum class OutputCostMode
+{
+  /// No output cost (the default).
+  Off,
+  /// Outputs y_k = C x_k of the states (set with MPC::setOutputMatrices(C)).
+  States,
+  /// Outputs y_k = C x_k + D u_k with a direct feedthrough D of the sampled
+  /// inputs (set with MPC::setOutputMatrices(C, D)).
+  StatesAndInputs,
 };
 
 /**
@@ -170,6 +193,12 @@ enum class SlewBoundMode
  *     sum_k q_x,k^T x_k + q_u,k^T u_k on the predicted states and sampled
  *     inputs (set with MPC::setLinearCostState() and
  *     MPC::setLinearCostInput()).
+ * - output_cost: Off (the default), or the output cost
+ *     sum_k (y_ref,k - y_k)^T W (y_ref,k - y_k), k = 0, ..., T-1, with outputs
+ *     y_k = C x_k (States) or y_k = C x_k + D u_k (StatesAndInputs) (see
+ *     OutputCostMode). It adds to the other costs.
+ * - num_outputs: Number of outputs of the output cost (positive exactly when
+ *     output_cost is not Off).
  *
  * Input constraints (the input limits are always enforced):
  * - input_bounds: Bound the control points (ControlPoints, the default), the
@@ -225,6 +254,18 @@ struct Options
   /// set). It only changes the cost vector, so updating it never makes the
   /// solver refactor.
   bool use_linear_cost = false;
+
+  /// Whether the output cost
+  /// sum_k (y_ref,k - y_k)^T diag(W) (y_ref,k - y_k), k = 0, ..., T-1, is
+  /// used and whether its outputs depend on the inputs (see OutputCostMode;
+  /// set with MPC::setOutputMatrices(), MPC::setOutputWeights(), and
+  /// MPC::setReferenceOutput()). It adds to the other costs; use
+  /// StateCostMode::Off to track outputs instead of states.
+  OutputCostMode output_cost{OutputCostMode::Off};
+
+  /// Number of outputs of the output cost: positive exactly when output_cost
+  /// is not Off (zero, the default, otherwise)
+  int num_outputs = 0;
 
   /// @}
   /// @name Input constraints
@@ -296,8 +337,9 @@ struct Options
 
 /**
  * @enum ModelSparsity
- * @brief Which entries of the discrete model Ad and Bd the solver tracks,
- *   chosen with MPC::initializeSolver().
+ * @brief Which entries of the model matrices Ad, Bd and, with an output cost,
+ *   the output matrices C, D the solver tracks, chosen with
+ *   MPC::initializeSolver().
  *
  * OSQP fixes the sparsity pattern of the QP at initialization, and later
  * updates only change the values of the tracked entries: a model entry outside
@@ -306,14 +348,14 @@ struct Options
  */
 enum class ModelSparsity
 {
-  /// Track the entries of Ad and Bd that are nonzero when initializeSolver()
-  /// is called (the default). Entries that may become nonzero later must be
-  /// nonzero at initializeSolver(), e.g. by setting a representative model
-  /// before it and the actual model after it.
+  /// Track the entries of Ad, Bd, C, and D that are nonzero when
+  /// initializeSolver() is called (the default). Entries that may become
+  /// nonzero later must be nonzero at initializeSolver(), e.g. by setting a
+  /// representative model before it and the actual model after it.
   InitialNonzeros,
-  /// Track every entry of Ad and Bd (full blocks), so any entry may change
-  /// between zero and nonzero later. Costs more per solve when the model has
-  /// structural zeros. Supported by the sparse formulation only for now.
+  /// Track every entry of Ad, Bd, C, and D (full blocks), so any entry may
+  /// change between zero and nonzero later. Costs more per solve when the model
+  /// has structural zeros. Supported by the sparse formulation only for now.
   Full,
 };
 
@@ -341,6 +383,9 @@ std::ostream& operator<<(std::ostream& os, StateCostMode mode);
 
 /// @brief Stream the name of an input cost mode (e.g. `Trajectory`).
 std::ostream& operator<<(std::ostream& os, InputCostMode mode);
+
+/// @brief Stream the name of an output cost mode (e.g. `States`).
+std::ostream& operator<<(std::ostream& os, OutputCostMode mode);
 
 /// @brief Stream the name of a state bound mode (e.g. `Hard`).
 std::ostream& operator<<(std::ostream& os, StateBoundMode mode);

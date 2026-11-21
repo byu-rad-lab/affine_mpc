@@ -185,6 +185,8 @@ def test_load_log_with_every_option(tmp_path):
         input_cost=ampc.InputCostMode.Trajectory,
         use_input_rate_cost=True,
         use_linear_cost=True,
+        output_cost=ampc.OutputCostMode.StatesAndInputs,
+        num_outputs=2,
         input_bounds=ampc.InputBoundMode.Refined,
         min_refined_intervals=3,
         slew_initial_input=True,
@@ -229,6 +231,19 @@ def test_load_log_with_a_custom_basis(tmp_path):
     assert log.parameterization_type == ampc.Parameterization.Type.Custom
     assert log.spline_degree is None and log.knots is None
     np.testing.assert_array_equal(log.basis, basis)
+
+
+def test_load_log_with_an_output_cost(tmp_path):
+    # the output matrices and weights are not logged, only the options
+    options = ampc.Options(output_cost=ampc.OutputCostMode.States, num_outputs=1)
+    mpc = ampc.MPC(2, 1, ampc.Parameterization.bspline(10, 2, 4), options)
+    mpc.setOutputMatrices(np.array([[1.0, -1.0]]))
+    ampc.MPCLogger(mpc, tmp_path, 0.1).finalize()
+
+    log = ampc.load_log(tmp_path)
+    assert log.meta == {}
+    assert log.options.output_cost == ampc.OutputCostMode.States
+    assert log.options.num_outputs == 1
 
 
 @pytest.mark.parametrize("mode", list(ampc.SlewBoundMode))

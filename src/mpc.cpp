@@ -66,6 +66,11 @@ const Options& validateOptions(const Options& opts,
           "increasing state indices in [0, state_dim).");
     previous = i;
   }
+  if (opts.num_outputs < 0
+      || (opts.num_outputs > 0) != (opts.output_cost != OutputCostMode::Off))
+    throw std::invalid_argument(
+        "[MPC::validateOptions] num_outputs must be positive when output_cost "
+        "is not Off and zero when it is Off.");
   if (opts.min_refined_intervals < 0)
     throw std::invalid_argument(
         "[MPC::validateOptions] min_refined_intervals must not be negative.");
@@ -324,6 +329,7 @@ MPC::MPC(int state_dim,
     u_lims_set_{false},
     x_lims_set_{false},
     x_penalties_set_{false},
+    output_set_{false},
     general_hard_set_{false},
     general_soft_set_{false},
     terminal_hard_set_{false},
@@ -513,6 +519,8 @@ void MPC::checkSetup(const char* caller, const char* action) const
     missing("State limits", " (state_bounds is Hard or Soft)");
   if (opts_.state_bounds == StateBoundMode::Soft && !x_penalties_set_)
     missing("State bound penalties", " (state_bounds is Soft)");
+  if (opts_.output_cost != OutputCostMode::Off && !output_set_)
+    missing("Output matrices", " (output_cost is States or StatesAndInputs)");
   if (opts_.num_general_constraints_hard > 0 && !general_hard_set_)
     missing("Hard general constraints",
             " (num_general_constraints_hard is positive)");
@@ -598,12 +606,12 @@ bool MPC::initializeSolver(std::unique_ptr<QPSolver> solver,
         "[MPC::initializeSolver] ModelSparsity::Full is not supported yet "
         "by the condensed formulation; use ModelSparsity::InitialNonzeros.");
   model_sparsity_ = model_sparsity;
-  // The sparse QP declares every entry of Ad and Bd at construction; with
-  // InitialNonzeros, rebuild it with only the nonzero entries of the model
-  // (the condensed QP is dense, and the solver takes its nonzeros below)
+  // The sparse QP declares every entry of Ad, Bd, C, and D at construction;
+  // with InitialNonzeros, rebuild it with only the nonzero entries of the
+  // model (the condensed QP is dense, and the solver takes its nonzeros below)
   if (sparse && model_sparsity == ModelSparsity::InitialNonzeros) {
     const detail::ModelEntries entries{detail::ModelEntries::nonzerosOf(data_)};
-    if (!entries.Ad_full || !entries.Bd_full) {
+    if (!entries.allFull()) {
       qp_builder_ = std::make_unique<detail::QPBuilder>(
           Formulation::Sparse, state_dim_, input_param_, opts_, entries);
       qp_builder_->writeConstantParts(data_);
@@ -1034,6 +1042,65 @@ void MPC::setLinearCostInputTrajectory(const Ref<const MatrixXd>& q_u_traj)
   pending_ |= DataChange::References;
 }
 
+void MPC::setOutputMatrices(const Ref<const MatrixXd>& C)
+{
+  requireOutputCost("setOutputMatrices");
+  validateShape(C, opts_.num_outputs, state_dim_, "setOutputMatrices", "C");
+  data_.C = C;
+  data_.D.setZero();
+  // not checked in Release, where it would cost every output update
+  assert(modelWithinTrackedEntries()
+         && "[MPC::setOutputMatrices] C has a nonzero entry the solver does "
+            "not track (see ModelSparsity).");
+  output_set_ = true;
+  pending_ |= DataChange::Weights;
+}
+
+void MPC::setOutputMatrices(const Ref<const MatrixXd>& C,
+                            const Ref<const MatrixXd>& D)
+{
+  requireOutputInputs("setOutputMatrices");
+  validateShape(C, opts_.num_outputs, state_dim_, "setOutputMatrices", "C");
+  validateShape(D, opts_.num_outputs, input_dim_, "setOutputMatrices", "D");
+  data_.C = C;
+  data_.D = D;
+  // not checked in Release, where it would cost every output update
+  assert(modelWithinTrackedEntries()
+         && "[MPC::setOutputMatrices] C or D has a nonzero entry the solver "
+            "does not track (see ModelSparsity).");
+  output_set_ = true;
+  pending_ |= DataChange::Weights;
+}
+
+void MPC::setOutputWeights(const Ref<const VectorXd>& W_diag)
+{
+  requireOutputCost("setOutputWeights");
+  validateSize(W_diag.size(), opts_.num_outputs, "setOutputWeights", "W_diag");
+  if (W_diag.minCoeff() < 0.0)
+    throw std::invalid_argument(
+        "[MPC::setOutputWeights] Output weights must be non-negative.");
+  data_.W_diag = W_diag;
+  pending_ |= DataChange::Weights;
+}
+
+void MPC::setReferenceOutput(const Ref<const VectorXd>& y_step)
+{
+  requireOutputCost("setReferenceOutput");
+  validateSize(y_step.size(), opts_.num_outputs, "setReferenceOutput",
+               "y_step");
+  data_.y_ref = y_step.replicate(horizon_steps_, 1);
+  pending_ |= DataChange::References;
+}
+
+void MPC::setReferenceOutputTrajectory(const Ref<const MatrixXd>& y_traj)
+{
+  requireOutputCost("setReferenceOutputTrajectory");
+  copySteps(stepView(y_traj, opts_.num_outputs, horizon_steps_,
+                     "setReferenceOutputTrajectory", "y_traj"),
+            data_.y_ref);
+  pending_ |= DataChange::References;
+}
+
 void MPC::requireStateCost(const char* func) const
 {
   if (opts_.state_cost == StateCostMode::Off)
@@ -1048,6 +1115,22 @@ void MPC::requireLinearCost(const char* func) const
     throw std::logic_error(std::string{"[MPC::"} + func
                            + "] The linear cost is not enabled "
                              "(use_linear_cost is false).");
+}
+
+void MPC::requireOutputCost(const char* func) const
+{
+  if (opts_.output_cost == OutputCostMode::Off)
+    throw std::logic_error(std::string{"[MPC::"} + func
+                           + "] The output cost is not enabled (output_cost "
+                             "is Off).");
+}
+
+void MPC::requireOutputInputs(const char* func) const
+{
+  if (opts_.output_cost != OutputCostMode::StatesAndInputs)
+    throw std::logic_error(std::string{"[MPC::"} + func
+                           + "] The outputs do not depend on the inputs "
+                             "(output_cost is not StatesAndInputs).");
 }
 
 void MPC::setInputLimits(const Ref<const VectorXd>& u_min,
@@ -1239,6 +1322,30 @@ const VectorXd& MPC::getLinearCostInputTrajectory() const
 {
   requireLinearCost("getLinearCostInputTrajectory");
   return data_.q_u;
+}
+
+const MatrixXd& MPC::getOutputStateMatrix() const
+{
+  requireOutputCost("getOutputStateMatrix");
+  return data_.C;
+}
+
+const MatrixXd& MPC::getOutputInputMatrix() const
+{
+  requireOutputInputs("getOutputInputMatrix");
+  return data_.D;
+}
+
+const VectorXd& MPC::getOutputWeights() const
+{
+  requireOutputCost("getOutputWeights");
+  return data_.W_diag;
+}
+
+const VectorXd& MPC::getReferenceOutputTrajectory() const
+{
+  requireOutputCost("getReferenceOutputTrajectory");
+  return data_.y_ref;
 }
 
 MatrixXd MPC::getStateWeightsTerminal() const { return data_.Qf; }
@@ -1510,6 +1617,12 @@ std::ostream& print(std::ostream& os, const MPC& mpc, bool capitalize_bools)
     os << Qf.diagonal().format(fmt);
   else
     os << Qf.format(mat_fmt);
+  if (mpc.getOptions().output_cost != OutputCostMode::Off) {
+    os << "\n  C = " << mpc.getOutputStateMatrix().format(mat_fmt);
+    if (mpc.getOptions().output_cost == OutputCostMode::StatesAndInputs)
+      os << "\n  D = " << mpc.getOutputInputMatrix().format(mat_fmt);
+    os << "\n  W = " << mpc.getOutputWeights().format(fmt);
+  }
   if (mpc.getOptions().input_cost != InputCostMode::Off)
     os << "\n  R = " << mpc.getInputWeights().format(fmt);
   if (mpc.getOptions().use_input_rate_cost)
@@ -1594,6 +1707,12 @@ printInline(std::ostream& os, const MPC& mpc, bool capitalize_bools)
     os << Qf.diagonal().format(fmt);
   else
     os << Qf.format(mat_fmt);
+  if (mpc.getOptions().output_cost != OutputCostMode::Off) {
+    os << ", C=" << mpc.getOutputStateMatrix().format(mat_fmt);
+    if (mpc.getOptions().output_cost == OutputCostMode::StatesAndInputs)
+      os << ", D=" << mpc.getOutputInputMatrix().format(mat_fmt);
+    os << ", W=" << mpc.getOutputWeights().format(fmt);
+  }
   if (mpc.getOptions().input_cost != InputCostMode::Off)
     os << ", R=" << mpc.getInputWeights().format(fmt);
   if (mpc.getOptions().use_input_rate_cost)

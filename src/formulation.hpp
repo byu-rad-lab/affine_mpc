@@ -23,19 +23,26 @@ struct ConstraintBlock
 };
 
 /**
- * The entries of Ad and Bd that the sparse formulation tracks in its dynamics
- * rows, as column-major indices into each matrix, or every entry (`full`).
- * Model values outside the tracked entries must be zero.
+ * The entries of the model matrices Ad, Bd and of the output matrices C, D
+ * (the output cost) that the sparse formulation tracks, as column-major
+ * indices into each matrix, or every entry (`full`). Values outside the
+ * tracked entries must be zero.
  */
 struct ModelEntries
 {
-  bool Ad_full{true}, Bd_full{true};
-  std::vector<Eigen::Index> Ad, Bd; ///< sorted, used when not full
+  bool Ad_full{true}, Bd_full{true}, C_full{true}, D_full{true};
+  std::vector<Eigen::Index> Ad, Bd, C, D; ///< sorted, used when not full
 
   /// Every entry of every matrix.
   static ModelEntries all() { return {}; }
-  /// The nonzero entries of d.Ad and d.Bd (full when a matrix has no zero).
+  /// The nonzero entries of d.Ad, d.Bd, d.C, and d.D (full when a matrix has
+  /// no zero).
   static ModelEntries nonzerosOf(const MPCData& d);
+  /// Whether every matrix is full.
+  bool allFull() const noexcept
+  {
+    return Ad_full && Bd_full && C_full && D_full;
+  }
 };
 
 /// A contiguous block of QP variables.
@@ -289,6 +296,28 @@ public:
   virtual void
   addControlLinear(const Eigen::Ref<const Eigen::VectorXd>& q_c) = 0;
 
+  /// Declare the entries of the output cost
+  /// 1/2 sum_k (y_k - r_k)^T diag(W) (y_k - r_k), y_k = C x_k + D u_k for
+  /// k = 0, ..., T-1 (x_0 is the measured state), with p outputs (once).
+  /// Without inputs (OutputCostMode::States), D is empty and declares no
+  /// entries.
+  virtual void
+  declareOutputCost(QPLayout& layout, int num_outputs, bool with_inputs) = 0;
+  /// Matrix part of the output cost (C p x n, D p x m or empty, W size p).
+  virtual void
+  addOutputCostMatrix(const Eigen::Ref<const Eigen::MatrixXd>& C,
+                      const Eigen::Ref<const Eigen::MatrixXd>& D,
+                      const Eigen::Ref<const Eigen::VectorXd>& W) = 0;
+  /// Vector part of the output cost, with the references r stacked over the
+  /// horizon and the measured state x0. Reads what the matrix part cached,
+  /// so its categories must also be the vector part's.
+  virtual void
+  addOutputCostVector(const Eigen::Ref<const Eigen::MatrixXd>& C,
+                      const Eigen::Ref<const Eigen::MatrixXd>& D,
+                      const Eigen::Ref<const Eigen::VectorXd>& W,
+                      const Eigen::Ref<const Eigen::VectorXd>& r,
+                      const Eigen::Ref<const Eigen::VectorXd>& x0) = 0;
+
   // ---- constraint rows -----------------------------------------------------
   /// Declare the rows H x_k of `block` for the given steps (see
   /// StateConstraints), where H has the structure of `H`: a selection's fixed
@@ -405,6 +434,18 @@ public:
   addControlMatrix(QPEntries& entries,
                    const Eigen::Ref<const Eigen::VectorXd>& values) override;
   void addControlLinear(const Eigen::Ref<const Eigen::VectorXd>& q_c) override;
+  void declareOutputCost(QPLayout& layout,
+                         int num_outputs,
+                         bool with_inputs) override;
+  void addOutputCostMatrix(const Eigen::Ref<const Eigen::MatrixXd>& C,
+                           const Eigen::Ref<const Eigen::MatrixXd>& D,
+                           const Eigen::Ref<const Eigen::VectorXd>& W) override;
+  void
+  addOutputCostVector(const Eigen::Ref<const Eigen::MatrixXd>& C,
+                      const Eigen::Ref<const Eigen::MatrixXd>& D,
+                      const Eigen::Ref<const Eigen::VectorXd>& W,
+                      const Eigen::Ref<const Eigen::VectorXd>& r,
+                      const Eigen::Ref<const Eigen::VectorXd>& x0) override;
 
   StateConstraints declareStateConstraints(QPLayout& layout,
                                            const ConstraintBlock& block,
@@ -465,6 +506,11 @@ private:
   // a control point matrix scattered from its entries (zero elsewhere), sized
   // by declareControlMatrix()
   Eigen::MatrixXd P_c_;
+  // The output cost, sized by declareOutputCost(): M (p T x nc) with rows
+  // y_k - (C v_k) = (C S_k + D Psi_k) c (k = 0: D Psi_0 c), diag(W) M, W
+  // stacked over the horizon, and the weighted output errors
+  Eigen::MatrixXd M_, weighted_M_;
+  Eigen::VectorXd W_bar_, output_err_;
 };
 
 /**
@@ -517,6 +563,18 @@ public:
   addControlMatrix(QPEntries& entries,
                    const Eigen::Ref<const Eigen::VectorXd>& values) override;
   void addControlLinear(const Eigen::Ref<const Eigen::VectorXd>& q_c) override;
+  void declareOutputCost(QPLayout& layout,
+                         int num_outputs,
+                         bool with_inputs) override;
+  void addOutputCostMatrix(const Eigen::Ref<const Eigen::MatrixXd>& C,
+                           const Eigen::Ref<const Eigen::MatrixXd>& D,
+                           const Eigen::Ref<const Eigen::VectorXd>& W) override;
+  void
+  addOutputCostVector(const Eigen::Ref<const Eigen::MatrixXd>& C,
+                      const Eigen::Ref<const Eigen::MatrixXd>& D,
+                      const Eigen::Ref<const Eigen::VectorXd>& W,
+                      const Eigen::Ref<const Eigen::VectorXd>& r,
+                      const Eigen::Ref<const Eigen::VectorXd>& x0) override;
 
   StateConstraints declareStateConstraints(QPLayout& layout,
                                            const ConstraintBlock& block,
@@ -533,10 +591,19 @@ public:
 private:
   void beginOwnCostMatrix() override
   {
-    P_ctrl_.stale = P_state_.stale = P_terminal_.stale = true;
+    P_ctrl_.stale = P_state_.stale = P_terminal_.stale = P_cross_.stale = true;
   }
+  // Prepare a write into the state block of P, whose entries are the diagonal
+  // and the output cost's blocks: a stale block zeroes the sets other than
+  // `own` (assigned by the caller) first
+  void startStateBlockWrite(const QPEntries& own);
   void endOwnCostMatrix() override;
   void beginOwnCostVector() override { q_ctrl_.stale = q_state_.stale = true; }
+  // The entries of C^T W C, D^T W C, and D^T W D that can be nonzero for any
+  // W: (i, j) when some output has both column i and column j of the tracked
+  // entries of C (or D) (declareOutputCost())
+  using Mask = Eigen::Matrix<bool, Eigen::Dynamic, Eigen::Dynamic>;
+  Mask xx_mask_, ux_mask_, uu_mask_;
   void endOwnCostVector() override;
   // dynamics blocks of A (Bd times the basis weights, and Ad)
   void setDynamicsMatrixBlocks(const MPCData& d);
@@ -569,11 +636,21 @@ private:
   };
 
   // The cost parts are the control point block of P (its declared entries),
-  // the state block of P's diagonal, the terminal state block of P above the
-  // diagonal (a dense terminal weight), and the two blocks of q.
-  CostPart P_ctrl_, P_state_, P_terminal_, q_ctrl_, q_state_;
+  // the state block of P (its diagonal, and the output cost's blocks), the
+  // terminal state block of P above the diagonal (a dense terminal weight),
+  // the output cost's control point and state block, and the two blocks of q.
+  CostPart P_ctrl_, P_state_, P_terminal_, P_cross_, q_ctrl_, q_state_;
   ControlEntries P_ctrl_entries_;
   QPEntries P_state_entries_; // the state block of P's diagonal
+  // The output cost (declareOutputCost()): the upper triangle of each x_k
+  // block (k = 1, ..., T-1), the control point and x_k blocks of the inputs
+  // of step k, and the control point block (both triangles, each pair once),
+  // on the masks of the tracked entries of C and D. Its values:
+  // C^T diag(W) C, D^T diag(W) C, D^T diag(W) D, the control point matrix
+  // scattered densely, and q's control point part.
+  QPEntries P_output_state_, P_output_cross_, P_output_ctrl_;
+  Eigen::MatrixXd WC_, WD_, G_xx_, G_ux_, G_uu_, P_output_c_;
+  Eigen::VectorXd P_output_ctrl_values_, output_q_c_, output_r_weighted_;
   // the terminal state block of P above the diagonal, column by column (always
   // declared, so a dense terminal weight can be set after initialization)
   QPEntries P_terminal_entries_;

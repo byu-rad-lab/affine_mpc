@@ -29,7 +29,7 @@ $$
 $$
 
 This generates a dynamically feasible input trajectory by minimizing state tracking error while respecting input limits.
-$Q$ is diagonal; to weight combinations of states, change the state coordinates (see [Change of State Coordinates](modeling-patterns.md#change-of-state-coordinates)).
+$Q$ is diagonal; to weight combinations of states, use the [output cost](#output-cost) or change the state coordinates (see [Change of State Coordinates](modeling-patterns.md#change-of-state-coordinates)).
 In `affine_mpc`, the parameterization mapping function $g_k$ is implemented with B-splines,
 so saturating the control points saturates the entire input trajectory as well
 (due to the convex hull property of B-splines).
@@ -105,7 +105,8 @@ With `Off`, the problem has no cost on $\bm{x}_1, \dots, \bm{x}_{T-1}$, and `set
 
 **When you may want to use it:**
 
-- Your objective is a [linear cost](#linear-cost), an input cost, or a terminal cost (e.g. reach a target set by $Q_{\mathrm{f}}$ with little input), with constraints
+- You track outputs instead of states with the [output cost](#output-cost)
+- Your objective is only a [linear cost](#linear-cost), an input cost, or a terminal cost (e.g. reach a target set by $Q_{\mathrm{f}}$ with little input), with constraints
 
 ### Linear Cost
 
@@ -126,6 +127,53 @@ A linear cost pulls in one direction instead of toward a reference: it only chan
 
     A direction with only a linear cost must be bounded by constraints, or the QP is unbounded.
     OSQP also converges slowly on such directions, so add a small quadratic term on them, such as an input rate cost, which also avoids inputs that jump between their limits.
+
+### Output Cost
+
+$$
+J_y = \sum_{k=0}^{T-1} \left\lVert \bm{y}_{\mathrm{ref},k} - \bm{y}_k \right\rVert^2_W,
+\qquad
+\bm{y}_k = C \bm{x}_k + D \bm{u}_k
+$$
+
+Set `output_cost`, `num_outputs` ($n_y$), and the outputs: `OutputCostMode::States` has outputs of the states alone ($D = 0$), set with `setOutputMatrices(C)`, and `OutputCostMode::StatesAndInputs` adds a direct feedthrough $D$ of the inputs, set with `setOutputMatrices(C, D)`.
+Most outputs depend on the states alone, and `States` then never adds entries for $D$ to the QP, which `ModelSparsity::Full` would otherwise track (and OSQP pay for) although they stay zero.
+Set the diagonal weight $W$ with `setOutputWeights()` (it defaults to ones), and the references with `setReferenceOutput()` or `setReferenceOutputTrajectory()`.
+The output cost adds to the other costs, so outputs can be tracked alongside the states or, with `StateCostMode::Off`, instead of them.
+$\bm{x}_0$ is the measured state, so the $k = 0$ term acts only through $D \bm{u}_0$, and $\bm{x}_T$ keeps the terminal cost; with outputs instead of states, `solveDARE(A, B, C^T diag(W) C, R)` gives a matching terminal weight when $D = 0$.
+A dense output weight $W = L L^\T$ needs no special support: use the outputs $L^\T C$ and $L^\T D$ with unit weights.
+
+**When you may want to use it:**
+
+- You track a quantity that is a combination of states, such as an end-effector position or a look-ahead point, without changing the state coordinates (which would also change the model, references, and limits)
+- An output depends on the input directly ($D \neq 0$, `StatesAndInputs`): an acceleration, a force, or a power, which no change of state coordinates gives
+- You want to weight combinations of inputs (rows of $D$ with $C = 0$), such as the total and differential thrust of two actuators, or reproduce an LQR cost with state-input cross terms
+
+$C$ and $D$ are part of the model, so they follow the same sparsity rule as $A$ and $B$ (`ModelSparsity`, see [Runtime Updates](runtime-updates.md#model-entries-initial-nonzeros-or-full)): with the default `InitialNonzeros`, an entry that may become nonzero later must be nonzero when the solver is initialized.
+In the sparse formulation, the output cost then adds only the entries its nonzero columns reach, e.g. one entry per step for the stretch $x_1 - x_2$; with `ModelSparsity::Full` it tracks a dense $n \times n$ block per step, and with `StatesAndInputs` the input blocks of every entry of $D$.
+Changing $C$, $D$, or $W$ updates the cost matrix and makes OSQP refactor, like a weight change; changing a reference only updates $\bm{q}$.
+
+**Outputs of a nonlinear model.**
+For an output $\bm{y} = h(\bm{x}, \bm{u})$ (e.g. an end-effector position whose Jacobian changes with the joint angles), use its affine approximation at the operating point $(\bm{x}_{\mathrm{p}}, \bm{u}_{\mathrm{p}})$, like the model:
+
+$$
+\bm{y} \approx C \bm{x} + D \bm{u} + \bm{w}_y,
+\qquad
+C = \frac{\partial h}{\partial \bm{x}},
+\quad
+D = \frac{\partial h}{\partial \bm{u}},
+\quad
+\bm{w}_y = h(\bm{x}_{\mathrm{p}}, \bm{u}_{\mathrm{p}}) - C \bm{x}_{\mathrm{p}} - D \bm{u}_{\mathrm{p}}
+$$
+
+The states, inputs, and the model stay in absolute coordinates, as with the model offset $\bm{w}$.
+The output offset $\bm{w}_y$ only shifts the reference, since $\bm{y}_{\mathrm{ref}} - (C \bm{x} + D \bm{u} + \bm{w}_y) = (\bm{y}_{\mathrm{ref}} - \bm{w}_y) - (C \bm{x} + D \bm{u})$, so the output cost has no offset term: pass $\bm{y}_{\mathrm{ref}} - \bm{w}_y$ to `setReferenceOutput()`, or $\bm{y}_{\mathrm{ref},k} - \bm{w}_{y,k}$ for each step to `setReferenceOutputTrajectory()`, which only updates $\bm{q}$.
+With $D = 0$ (`States`), drop the $D$ terms.
+Update $C$ and $D$ with the model when the operating point changes, and initialize with a representative $C$ and $D$ whose entries are nonzero wherever they may become nonzero later (e.g. a Jacobian entry that is zero at some angle).
+
+**A terminal output cost.**
+$\bm{x}_T$ has no input, so a terminal output cost $\lVert \bm{y}_{\mathrm{ref},T} - C \bm{x}_T \rVert^2_{W_{\mathrm{f}}}$, with any symmetric positive semidefinite $W_{\mathrm{f}}$, is the terminal state cost with $Q_{\mathrm{f}} = C^\T W_{\mathrm{f}} C$ and a reference $\bm{x}_{\mathrm{ref},T}$ that solves $C^\T W_{\mathrm{f}} C \, \bm{x}_{\mathrm{ref},T} = C^\T W_{\mathrm{f}} \bm{y}_{\mathrm{ref},T}$ (the least-squares solution of $W_{\mathrm{f}}^{1/2} C \bm{x} = W_{\mathrm{f}}^{1/2} \bm{y}_{\mathrm{ref},T}$ always does).
+For the cost after the horizon, the solution of the DARE for the same weights is usually the better choice.
 
 ### Input Trajectory Saturation Constraint
 

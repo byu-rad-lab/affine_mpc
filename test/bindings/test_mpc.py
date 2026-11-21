@@ -68,7 +68,7 @@ def test_mpc_interface():
 
     assert (
         repr(mpc)
-        == "MPC(formulation=Condensed, state_dim=2, input_dim=1, parameterization=Parameterization(horizon_steps=10, degree=1, num_control_points=5, knots=[0, 0, 2.25, 4.5, 6.75, 9, 9]), options=Options(state_cost=States, input_cost=ControlPoints, use_input_rate_cost=False, use_linear_cost=False, input_bounds=ControlPoints, min_refined_intervals=16, slew_initial_input=True, slew_bounds=ControlPoints, state_bounds=Hard, bounded_states=[], num_general_constraints_hard=0, num_general_constraints_soft=0, num_terminal_constraints_hard=0, num_terminal_constraints_soft=0), solver_initialized=False, Q=[1, 1], Qf=[1, 1], R=[1], u_min=[-1], u_max=[1], x_min=[-1, -1], x_max=[1, 1], u0_slew=[1], slew_rate=[1])"
+        == "MPC(formulation=Condensed, state_dim=2, input_dim=1, parameterization=Parameterization(horizon_steps=10, degree=1, num_control_points=5, knots=[0, 0, 2.25, 4.5, 6.75, 9, 9]), options=Options(state_cost=States, input_cost=ControlPoints, use_input_rate_cost=False, use_linear_cost=False, output_cost=Off, num_outputs=0, input_bounds=ControlPoints, min_refined_intervals=16, slew_initial_input=True, slew_bounds=ControlPoints, state_bounds=Hard, bounded_states=[], num_general_constraints_hard=0, num_general_constraints_soft=0, num_terminal_constraints_hard=0, num_terminal_constraints_soft=0), solver_initialized=False, Q=[1, 1], Qf=[1, 1], R=[1], u_min=[-1], u_max=[1], x_min=[-1, -1], x_max=[1, 1], u0_slew=[1], slew_rate=[1])"
     )
     assert str(mpc).startswith(
         "MPC:\n  formulation = Condensed\n  state_dim = 2\n  input_dim = 1\n"
@@ -831,6 +831,102 @@ def test_solve_dare_matches_scipy():
     )
     with pytest.raises(ValueError, match="stabilizing"):
         ampc.solveDARE(np.diag([1.5, 0.5]), np.array([[0.0], [1.0]]), Q, R)
+
+
+def _cost_model(mpc):
+    mpc.setModelDiscrete(
+        np.array([[0.9, 0.1], [-0.2, 0.8]]), np.array([[0.1], [0.05]]), np.zeros(2)
+    )
+    mpc.setInputLimits(u_min=np.array([-5.0]), u_max=np.array([5.0]))
+
+
+@pytest.mark.parametrize("formulation", list(ampc.Formulation))
+def test_output_cost_with_identity_outputs_matches_state_cost(formulation):
+    param = ampc.Parameterization.bspline(12, 2, 5)
+    T = param.horizon_steps
+    x_ref = np.linspace(-1.0, 1.0, 2 * T).reshape(T, 2)
+    Q = np.array([1.0, 2.0])
+    states = ampc.MPC(2, 1, param, formulation=formulation)
+    outputs = ampc.MPC(
+        2,
+        1,
+        param,
+        ampc.Options(
+            state_cost=ampc.StateCostMode.Off,
+            output_cost=ampc.OutputCostMode.States,
+            num_outputs=2,
+        ),
+        formulation=formulation,
+    )
+    for mpc in (states, outputs):
+        _cost_model(mpc)
+        mpc.setReferenceStateTrajectory(x_ref)
+        mpc.setStateWeightsTerminal(Q)
+    states.setStateWeights(Q, Q)
+    outputs.setOutputMatrices(np.eye(2))
+    outputs.setOutputWeights(Q)
+    # y_ref,k = x_ref,k for k >= 1; y_ref,0 only enters a constant
+    y_ref = np.zeros((T, 2))
+    y_ref[1:] = x_ref[:-1]
+    outputs.setReferenceOutputTrajectory(y_ref)
+    np.testing.assert_array_equal(outputs.getReferenceOutputTrajectory(), y_ref)
+    x0 = np.array([0.3, -0.1])
+    a, b = ampc.QuadraticProgram(), ampc.QuadraticProgram()
+    states.assembleQP(x0, a)
+    outputs.assembleQP(x0, b)
+    np.testing.assert_allclose(a.P.toarray(), b.P.toarray(), atol=1e-10)
+    np.testing.assert_allclose(a.q, b.q, atol=1e-10)
+
+
+def test_linear_and_output_cost_interface():
+    param = ampc.Parameterization.bspline(12, 2, 5)
+    T = param.horizon_steps
+    mpc = ampc.MPC(
+        2,
+        1,
+        param,
+        ampc.Options(
+            use_linear_cost=True,
+            output_cost=ampc.OutputCostMode.StatesAndInputs,
+            num_outputs=1,
+        ),
+    )
+    _cost_model(mpc)
+    mpc.setLinearCostState(np.array([1.0, -1.0]))
+    mpc.setLinearCostInputTrajectory(np.arange(T, dtype=float))
+    assert mpc.getLinearCostStateTrajectory().shape == (T, 2)
+    np.testing.assert_array_equal(
+        mpc.getLinearCostInputTrajectory()[:, 0], np.arange(T, dtype=float)
+    )
+    mpc.setOutputMatrices(C=np.array([[1.0, 0.0]]), D=np.array([[0.5]]))
+    np.testing.assert_array_equal(mpc.getOutputInputMatrix(), [[0.5]])
+    np.testing.assert_array_equal(mpc.getOutputWeights(), [1.0])
+    mpc.setReferenceOutput(np.array([0.2]))
+    assert "C=[[1, 0]], D=[[0.5]], W=[1]" in repr(mpc)
+    assert mpc.initializeSolver()
+    assert mpc.solve(np.zeros(2)) == ampc.SolveStatus.Success
+    with pytest.raises(ValueError):
+        mpc.setOutputWeights(np.array([-1.0]))
+    plain = ampc.MPC(2, 1, param)
+    with pytest.raises(RuntimeError, match="not enabled"):
+        plain.setLinearCostState(np.zeros(2))
+    with pytest.raises(RuntimeError, match="not enabled"):
+        plain.setOutputMatrices(np.zeros((1, 2)))
+    states = ampc.MPC(
+        2,
+        1,
+        param,
+        ampc.Options(output_cost=ampc.OutputCostMode.States, num_outputs=1),
+    )
+    with pytest.raises(RuntimeError, match="not StatesAndInputs"):
+        states.setOutputMatrices(np.zeros((1, 2)), np.zeros((1, 1)))
+    with pytest.raises(RuntimeError, match="not StatesAndInputs"):
+        states.getOutputInputMatrix()
+    with pytest.raises(ValueError, match="num_outputs"):
+        ampc.MPC(2, 1, param, ampc.Options(num_outputs=1))
+    off = ampc.MPC(2, 1, param, ampc.Options(state_cost=ampc.StateCostMode.Off))
+    with pytest.raises(RuntimeError, match="state_cost is Off"):
+        off.setStateWeights(np.ones(2))
 
 
 def test_linear_cost_interface():

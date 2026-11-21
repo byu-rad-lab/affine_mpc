@@ -21,6 +21,7 @@ __all__: list[str] = [
     "ModelSparsity",
     "OSQPSettings",
     "Options",
+    "OutputCostMode",
     "Parameterization",
     "QPBlock",
     "QuadraticProgram",
@@ -54,6 +55,22 @@ class InputCostMode(enum.Enum):
     ControlPoints: typing.ClassVar[InputCostMode]
     Off: typing.ClassVar[InputCostMode]
     Trajectory: typing.ClassVar[InputCostMode]
+
+class OutputCostMode(enum.Enum):
+    """
+    Whether the MPC has the output cost
+    sum_k (y_ref,k - y_k)^T diag(W) (y_ref,k - y_k), k = 0, ..., T-1, and whether
+    its outputs depend on the inputs, chosen with Options.output_cost (with
+    Options.num_outputs outputs).
+
+    Most outputs depend on the states alone (D = 0). States then stores no D and
+    never adds its entries to the QP, which ModelSparsity.Full would otherwise
+    track (and the solver pay for) even though they stay zero.
+    """
+
+    Off: typing.ClassVar[OutputCostMode]
+    States: typing.ClassVar[OutputCostMode]
+    StatesAndInputs: typing.ClassVar[OutputCostMode]
 
 class StateBoundMode(enum.Enum):
     """
@@ -113,6 +130,12 @@ class Options:
             ((u_k - u_{k-1})^T R_rate (u_k - u_{k-1}) with u_{-1} = u_prev).
         use_linear_cost: Enables the linear cost sum_k q_x,k^T x_k + q_u,k^T u_k
             (set with setLinearCostState() and setLinearCostInput()).
+        output_cost: OutputCostMode.Off (the default), or the output cost
+            sum_k (y_ref,k - y_k)^T diag(W) (y_ref,k - y_k), k = 0, ..., T-1, with
+            outputs y_k = C x_k (States) or y_k = C x_k + D u_k (StatesAndInputs).
+            It adds to the other costs (set with setOutputMatrices()).
+        num_outputs: Number of outputs of the output cost (positive exactly when
+            output_cost is not Off).
 
     Input constraints (the input limits are always enforced):
         input_bounds: Bound the control points (InputBoundMode.ControlPoints, the
@@ -153,6 +176,7 @@ class Options:
 
     input_bounds: InputBoundMode
     input_cost: InputCostMode
+    output_cost: OutputCostMode
     slew_bounds: SlewBoundMode
     slew_initial_input: bool
     state_bounds: StateBoundMode
@@ -166,6 +190,8 @@ class Options:
         input_cost: InputCostMode = InputCostMode.Off,
         use_input_rate_cost: bool = False,
         use_linear_cost: bool = False,
+        output_cost: OutputCostMode = OutputCostMode.Off,
+        num_outputs: int = 0,
         input_bounds: InputBoundMode = InputBoundMode.ControlPoints,
         min_refined_intervals: int = 16,
         slew_initial_input: bool = False,
@@ -190,6 +216,12 @@ class Options:
                 ((u_k - u_{k-1})^T R_rate (u_k - u_{k-1}) with u_{-1} = u_prev).
             use_linear_cost: Enables the linear cost sum_k q_x,k^T x_k + q_u,k^T u_k
                 (set with setLinearCostState() and setLinearCostInput()).
+            output_cost: OutputCostMode.Off (the default), or the output cost
+                sum_k (y_ref,k - y_k)^T diag(W) (y_ref,k - y_k), k = 0, ..., T-1, with
+                outputs y_k = C x_k (States) or y_k = C x_k + D u_k (StatesAndInputs).
+                It adds to the other costs (set with setOutputMatrices()).
+            num_outputs: Number of outputs of the output cost (positive exactly when
+                output_cost is not Off).
             input_bounds: Bound the control points (InputBoundMode.ControlPoints, the
                 default), the sampled inputs (InputBoundMode.Trajectory), or the control
                 points after knot insertion (InputBoundMode.Refined).
@@ -240,6 +272,10 @@ class Options:
     @num_general_constraints_soft.setter
     def num_general_constraints_soft(self, arg0: int) -> None: ...
     @property
+    def num_outputs(self) -> int: ...
+    @num_outputs.setter
+    def num_outputs(self, arg0: int) -> None: ...
+    @property
     def num_terminal_constraints_hard(self) -> int: ...
     @num_terminal_constraints_hard.setter
     def num_terminal_constraints_hard(self, arg0: int) -> None: ...
@@ -250,7 +286,7 @@ class Options:
 
 class ModelSparsity(enum.Enum):
     """
-    Which entries of the discrete model Ad and Bd the solver tracks, chosen with MPC.initializeSolver(). OSQP fixes the sparsity pattern at initialization, and later updates only change the values of the tracked entries: a model entry outside them must stay zero (a nonzero one is silently dropped). Tracking fewer entries makes each solve cheaper when the model has structural zeros.
+    Which entries of the model matrices Ad, Bd and, with an output cost, the output matrices C, D the solver tracks, chosen with MPC.initializeSolver(). OSQP fixes the sparsity pattern at initialization, and later updates only change the values of the tracked entries: a model entry outside them must stay zero (a nonzero one is silently dropped). Tracking fewer entries makes each solve cheaper when the model has structural zeros.
     """
 
     Full: typing.ClassVar[ModelSparsity]
@@ -1624,6 +1660,36 @@ class MPC:
         Get a copy of the options enabled at construction.
         """
 
+    def getOutputInputMatrix(
+        self,
+    ) -> typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, n]"]:
+        """
+        Get the output input matrix D (zero unless set with setOutputMatrices()).
+
+        Raises:
+            RuntimeError: If `output_cost` is not StatesAndInputs.
+        """
+
+    def getOutputStateMatrix(
+        self,
+    ) -> typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, n]"]:
+        """
+        Get the output state matrix C (zero until setOutputMatrices()).
+
+        Raises:
+            RuntimeError: If `output_cost` is Off.
+        """
+
+    def getOutputWeights(
+        self,
+    ) -> typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"]:
+        """
+        Get the output weights (ones until setOutputWeights()).
+
+        Raises:
+            RuntimeError: If `output_cost` is Off.
+        """
+
     def getParameterization(self) -> Parameterization:
         """
         Get a copy of the input trajectory parameterization.
@@ -1754,6 +1820,15 @@ class MPC:
 
         Raises:
             RuntimeError: If `input_cost` is not InputCostMode.Trajectory.
+        """
+
+    def getReferenceOutputTrajectory(self) -> numpy.typing.NDArray[numpy.float64]:
+        """
+        Get the reference outputs as a (horizon_steps, num_outputs) array, row k
+        holding y_ref,k (zero until set).
+
+        Raises:
+            RuntimeError: If `output_cost` is Off.
         """
 
     def getReferenceStateTrajectory(self) -> numpy.typing.NDArray[numpy.float64]:
@@ -1958,7 +2033,7 @@ class MPC:
 
         Initialization fixes the solver's sparsity pattern; later updates only change
         the values of the entries it tracks. `model_sparsity` chooses the tracked
-        entries of Ad and Bd: with the default ModelSparsity.InitialNonzeros, the
+        entries of Ad, Bd, and the output matrices C, D: with the default ModelSparsity.InitialNonzeros, the
         entries nonzero in the model set at this call, so an entry that may become
         nonzero later must be nonzero now (set a representative model before this call
         and the actual model after it), and every later model must be zero outside them
@@ -1969,7 +2044,7 @@ class MPC:
 
         Args:
             solver_settings: OSQP solver settings. Defaults to recommended settings.
-            model_sparsity: Which entries of Ad and Bd the solver tracks.
+            model_sparsity: Which entries of Ad, Bd, C, and D the solver tracks.
 
         Returns:
             success: True if initialization succeeds, false otherwise.
@@ -1993,7 +2068,7 @@ class MPC:
 
         Args:
             solver_settings: DAQP solver settings.
-            model_sparsity: Which entries of Ad and Bd the solver tracks.
+            model_sparsity: Which entries of Ad, Bd, C, and D the solver tracks.
 
         Returns:
             success: True if initialization succeeds, false otherwise.
@@ -2019,7 +2094,7 @@ class MPC:
         problem than the one you set. Call this after prepare() or solve() (setters do
         not update the QP) to detect that. The sparse formulation's QP holds only the
         entries it tracks, so it always fits OSQP's pattern; instead, the model must be
-        zero outside the tracked entries of Ad and Bd (see ModelSparsity), which this
+        zero outside the tracked entries of Ad, Bd, C, and D (see ModelSparsity), which this
         also checks. It scans the QP matrices, so avoid calling it in time-critical loops.
 
         Returns:
@@ -2473,6 +2548,94 @@ class MPC:
             RuntimeError: If the model has not been set.
         """
 
+    @typing.overload
+    def setOutputMatrices(
+        self,
+        C: typing.Annotated[
+            numpy.typing.NDArray[numpy.float64], "[m, n]", "flags.f_contiguous"
+        ],
+    ) -> None:
+        """
+        Set the outputs y_k = C x_k of the output cost (D = 0 with
+        OutputCostMode.StatesAndInputs).
+
+        This method can only be called if `output_cost` is not Off, and must be called
+        prior to `initializeSolver()`. The output cost
+        sum_k (y_ref,k - y_k)^T diag(W) (y_ref,k - y_k), k = 0, ..., T-1, adds to the
+        other costs, so outputs can be tracked alongside the states or, with
+        StateCostMode.Off, instead of them. x_0 is the measured state, so the k = 0 term
+        only acts through u_0 (see the overload with D).
+
+        Changing C or D rebuilds QP matrices and makes the solver refactor (like a
+        weight change). C and D are part of the model, so they follow ModelSparsity like
+        Ad and Bd: with the default ModelSparsity.InitialNonzeros, an entry of C or D
+        that may become nonzero later must be nonzero when initializeSolver() is called
+        (set a representative C and D before it, e.g. for Jacobians of a nonlinear
+        output updated with the model). An output offset, as in an affine approximation
+        C x + D u + w_y, is tracked by subtracting w_y from the references.
+
+        Args:
+            C: Output state matrix (num_outputs x state_dim).
+
+        Raises:
+            RuntimeError: If `output_cost` is Off.
+            ValueError: If C has the wrong shape.
+
+        Note:
+            The QP is updated in the next prepare() or solve(), which report update
+            failures.
+        """
+
+    @typing.overload
+    def setOutputMatrices(
+        self,
+        C: typing.Annotated[
+            numpy.typing.NDArray[numpy.float64], "[m, n]", "flags.f_contiguous"
+        ],
+        D: typing.Annotated[
+            numpy.typing.NDArray[numpy.float64], "[m, n]", "flags.f_contiguous"
+        ],
+    ) -> None:
+        """
+        Set the outputs y_k = C x_k + D u_k of the output cost (see the overload without
+        D).
+
+        With D, an output can depend on the input directly (e.g. an acceleration or a
+        force), and the cost includes state-input cross terms and combinations of
+        inputs, which a change of state coordinates can not give. Requires
+        OutputCostMode.StatesAndInputs.
+
+        Args:
+            C: Output state matrix (num_outputs x state_dim).
+            D: Output input matrix (num_outputs x input_dim).
+
+        Raises:
+            RuntimeError: If `output_cost` is not StatesAndInputs.
+            ValueError: If C or D has the wrong shape.
+
+        Note:
+            The QP is updated in the next prepare() or solve(), which report update
+            failures.
+        """
+
+    def setOutputWeights(
+        self, W_diag: typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"]
+    ) -> None:
+        """
+        Set the weights W of the output cost, one per output. Defaults to ones.
+
+        A dense weight W = L L^T needs no special support: use the outputs L^T C and
+        L^T D with unit weights.
+
+        Args:
+            W_diag: Diagonal of the output weight matrix (size num_outputs,
+                non-negative).
+
+        Raises:
+            RuntimeError: If `output_cost` is Off.
+            ValueError: If W_diag has the wrong size or a negative entry.
+        """
+
     def setPreviousInput(
         self, u_prev: typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"]
     ) -> None:
@@ -2563,6 +2726,43 @@ class MPC:
         Raises:
             ValueError: If the shape is wrong.
             RuntimeError: If `input_cost` is not Trajectory.
+
+        Note:
+            The QP is updated in the next prepare() or solve(), which report update
+            failures.
+        """
+
+    def setReferenceOutput(
+        self, y_step: typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"]
+    ) -> None:
+        """
+        Set the reference output for every step y_ref,0, ..., y_ref,T-1.
+
+        Args:
+            y_step: Reference output (size num_outputs).
+
+        Raises:
+            RuntimeError: If `output_cost` is Off.
+
+        Note:
+            The QP is updated in the next prepare() or solve(), which report update
+            failures.
+        """
+
+    def setReferenceOutputTrajectory(
+        self, y_traj: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]
+    ) -> None:
+        """
+        Set the reference output trajectory for the output cost.
+
+        Args:
+            y_traj: Reference outputs y_ref,0, ..., y_ref,T-1, as a
+                (horizon_steps, num_outputs) array with row k holding y_ref,k, or flat
+                (horizon_steps * num_outputs,) as in C++.
+
+        Raises:
+            ValueError: If the shape is wrong.
+            RuntimeError: If `output_cost` is Off.
 
         Note:
             The QP is updated in the next prepare() or solve(), which report update

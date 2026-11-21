@@ -142,7 +142,7 @@ public:
    *
    *   Initialization fixes the solver's sparsity pattern; later updates only
    *   change the values of the entries it tracks. `model_sparsity` chooses the
-   *   tracked entries of Ad and Bd: with the default
+   *   tracked entries of Ad, Bd, and the output matrices C, D: with the default
    *   ModelSparsity::InitialNonzeros, the entries nonzero in the model set at
    *   this call, so an entry that may become nonzero later must be nonzero
    *   now (set a representative model before this call and the actual model
@@ -156,7 +156,8 @@ public:
    *   ignores its arguments, so pass the settings to the first call.
    * @param solver_settings OSQP solver settings (optional). Defaults to
    *   recommended settings.
-   * @param model_sparsity Which entries of Ad and Bd the solver tracks.
+   * @param model_sparsity Which entries of Ad, Bd, C, and D the solver
+   *   tracks.
    * @return True if initialization succeeds, false otherwise.
    * @throws std::logic_error if a setter the solver or the options require
    *   has not been called.
@@ -185,7 +186,8 @@ public:
    *   solves the condensed formulation only. Declared in every build; use
    *   hasDAQP() to check that the library was built with DAQP.
    * @param solver_settings DAQP solver settings.
-   * @param model_sparsity Which entries of Ad and Bd the solver tracks.
+   * @param model_sparsity Which entries of Ad, Bd, C, and D the solver
+   *   tracks.
    * @return True if initialization succeeds, false otherwise.
    * @throws std::logic_error if the library was built without DAQP, or if a
    *   setter the solver or the options require has not been called.
@@ -208,7 +210,8 @@ public:
    *   (condensed formulation, when built with DAQP) or
    *   `std::make_unique<OSQPSolver>(mpc.getNumQPVariables(),
    *   mpc.getNumQPConstraints(), settings)`.
-   * @param model_sparsity Which entries of Ad and Bd the solver tracks.
+   * @param model_sparsity Which entries of Ad, Bd, C, and D the solver
+   *   tracks.
    * @return True if initialization succeeds, false otherwise.
    * @throws std::logic_error if a setter the solver or the options require
    *   has not been called.
@@ -649,6 +652,88 @@ public:
    */
   void setLinearCostInputTrajectory(
       const Eigen::Ref<const Eigen::MatrixXd>& q_u_traj);
+
+  /**
+   * @brief Set the outputs y_k = C x_k of the output cost (D = 0 with
+   *   OutputCostMode::StatesAndInputs).
+   *
+   *   This method can only be called if `output_cost` is not Off, and must
+   *   be called prior to `initializeSolver()`. The output cost
+   *   sum_k (y_ref,k - y_k)^T diag(W) (y_ref,k - y_k), k = 0, ..., T-1, adds
+   *   to the other costs, so outputs can be tracked alongside the states or,
+   *   with StateCostMode::Off, instead of them. x_0 is the measured state, so
+   *   the k = 0 term only acts through u_0 (see the overload with D).
+   *
+   *   Changing C or D rebuilds QP matrices and makes the solver refactor (like
+   *   a weight change). C and D are part of the model, so they follow
+   *   ModelSparsity like Ad and Bd: with the default
+   *   ModelSparsity::InitialNonzeros, an entry of C or D that may become
+   *   nonzero later must be nonzero when initializeSolver() is called (set a
+   *   representative C and D before it, e.g. for Jacobians of a nonlinear
+   *   output updated with the model). An output offset, as in an affine
+   *   approximation C x + D u + w_y, is tracked by subtracting w_y from the
+   *   references.
+   * @param C Output state matrix (num_outputs x state_dim).
+   * @throws std::logic_error if `output_cost` is Off.
+   * @throws std::invalid_argument if C has the wrong shape.
+   * @note The QP is updated in the next prepare() or solve(), which report
+   *   update failures.
+   */
+  void setOutputMatrices(const Eigen::Ref<const Eigen::MatrixXd>& C);
+
+  /**
+   * @brief Set the outputs y_k = C x_k + D u_k of the output cost (see the
+   *   overload without D).
+   *
+   *   With D, an output can depend on the input directly (e.g. an
+   *   acceleration or a force), and the cost includes state-input cross terms
+   *   and combinations of inputs, which a change of state coordinates can not
+   *   give. Requires OutputCostMode::StatesAndInputs.
+   * @param C Output state matrix (num_outputs x state_dim).
+   * @param D Output input matrix (num_outputs x input_dim).
+   * @throws std::logic_error if `output_cost` is not StatesAndInputs.
+   * @throws std::invalid_argument if C or D has the wrong shape.
+   * @note The QP is updated in the next prepare() or solve(), which report
+   *   update failures.
+   */
+  void setOutputMatrices(const Eigen::Ref<const Eigen::MatrixXd>& C,
+                         const Eigen::Ref<const Eigen::MatrixXd>& D);
+
+  /**
+   * @brief Set the weights W of the output cost, one per output. Defaults to
+   *   ones.
+   *
+   *   A dense weight W = L L^T needs no special support: use the outputs
+   *   L^T C and L^T D with unit weights.
+   * @param W_diag Diagonal of the output weight matrix (size num_outputs,
+   *   non-negative).
+   * @throws std::logic_error if `output_cost` is Off.
+   * @throws std::invalid_argument if W_diag has the wrong size or a negative
+   *   entry.
+   */
+  void setOutputWeights(const Eigen::Ref<const Eigen::VectorXd>& W_diag);
+
+  /**
+   * @brief Set the reference output for every step y_ref,0, ..., y_ref,T-1.
+   * @param y_step Reference output (size num_outputs).
+   * @throws std::logic_error if `output_cost` is Off.
+   * @note The QP is updated in the next prepare() or solve(), which report
+   *   update failures.
+   */
+  void setReferenceOutput(const Eigen::Ref<const Eigen::VectorXd>& y_step);
+
+  /**
+   * @brief Set the reference output trajectory for the output cost.
+   * @param y_traj Reference outputs y_ref,0, ..., y_ref,T-1: a stacked vector
+   *   (num_outputs * horizon_steps) or a num_outputs x horizon_steps matrix
+   *   whose column k is y_ref,k (the same memory).
+   * @throws std::logic_error if `output_cost` is Off.
+   * @throws std::invalid_argument if y_traj has neither shape.
+   * @note The QP is updated in the next prepare() or solve(), which report
+   *   update failures.
+   */
+  void
+  setReferenceOutputTrajectory(const Eigen::Ref<const Eigen::MatrixXd>& y_traj);
 
   /**
    * @brief Set input saturation limits.
@@ -1199,6 +1284,32 @@ public:
   const Eigen::VectorXd& getLinearCostInputTrajectory() const;
 
   /**
+   * @brief Get the output state matrix C (zero until setOutputMatrices()).
+   * @throws std::logic_error if `output_cost` is Off.
+   */
+  const Eigen::MatrixXd& getOutputStateMatrix() const;
+
+  /**
+   * @brief Get the output input matrix D (zero unless set with
+   *   setOutputMatrices()).
+   * @throws std::logic_error if `output_cost` is not StatesAndInputs.
+   */
+  const Eigen::MatrixXd& getOutputInputMatrix() const;
+
+  /**
+   * @brief Get the output weights (ones until setOutputWeights()).
+   * @throws std::logic_error if `output_cost` is Off.
+   */
+  const Eigen::VectorXd& getOutputWeights() const;
+
+  /**
+   * @brief Get the stacked reference outputs y_ref,0, ..., y_ref,T-1 (zero
+   *   until set).
+   * @throws std::logic_error if `output_cost` is Off.
+   */
+  const Eigen::VectorXd& getReferenceOutputTrajectory() const;
+
+  /**
    * @brief Get the dual solution (Lagrange multipliers) of the QP from the
    *   previous solve: one value per row of the QP's constraint matrix A,
    *   in the order of getQPConstraintBlocks().
@@ -1297,8 +1408,8 @@ public:
    *   solve() (setters do not update the QP) to detect that. The sparse
    *   formulation's QP holds only the entries it tracks, so it always fits
    *   OSQP's pattern; instead, the model must be zero outside the tracked
-   *   entries of Ad and Bd (see ModelSparsity), which this also checks. It
-   *   scans the QP matrices, so avoid calling it in time-critical loops.
+   *   entries of Ad, Bd, C, and D (see ModelSparsity), which this also checks.
+   * It scans the QP matrices, so avoid calling it in time-critical loops.
    * @return True if the model and the QP matrices fit the pattern, or if the
    *   solver is not initialized yet. False otherwise.
    */
@@ -1414,6 +1525,9 @@ private:
   // Throw std::logic_error from `func` if the cost is not enabled
   void requireStateCost(const char* func) const;
   void requireLinearCost(const char* func) const;
+  void requireOutputCost(const char* func) const;
+  void requireOutputInputs(const char* func) const;
+
   // Throw std::logic_error, naming the caller and the action, if a setter
   // that the solver or the options require has not been called
   void checkSetup(const char* caller, const char* action) const;
@@ -1439,7 +1553,7 @@ private:
   DataChangeSet
       pending_; // categories changed since they were applied to the QP
   bool model_set_, model_from_continuous_, u_lims_set_, x_lims_set_;
-  bool x_penalties_set_, general_hard_set_, general_soft_set_;
+  bool x_penalties_set_, output_set_, general_hard_set_, general_soft_set_;
   bool terminal_hard_set_, terminal_soft_set_;
   bool general_penalties_set_, terminal_penalties_set_;
   bool slew0_rate_set_, slew_rate_set_;

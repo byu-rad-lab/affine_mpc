@@ -198,6 +198,44 @@ private:
   Eigen::VectorXd q_c_; // the input part, on all coefficients
 };
 
+/// 1/2 sum_k (y_k - y_ref,k)^T diag(W) (y_k - y_ref,k) for the outputs
+/// y_k = C x_k + D u_k, k = 0, ..., T-1 (`output_cost`), written by the
+/// formulation. x_0 is the measured state, so the k = 0 term only acts
+/// through D u_0.
+class OutputCost final : public QPTerm
+{
+public:
+  OutputCost(int num_outputs, bool with_inputs) :
+      num_outputs_{num_outputs}, with_inputs_{with_inputs}
+  {}
+  bool isCost() const noexcept override { return true; }
+  void declare(QPLayout& layout, FormulationImpl& f) override
+  {
+    f.declareOutputCost(layout, num_outputs_, with_inputs_);
+  }
+  DataChangeSet matrixDependsOn(const FormulationImpl& f) const override
+  {
+    return DataChangeSet{DataChange::Weights} | f.stateMatrixDependsOn();
+  }
+  DataChangeSet vectorDependsOn(const FormulationImpl& f) const override
+  {
+    return DataChange::Weights | DataChange::References | DataChange::X0
+           | f.stateMatrixDependsOn() | f.stateOffsetDependsOn();
+  }
+  void updateMatrix(const MPCData& d, FormulationImpl& f, QP&) override
+  {
+    f.addOutputCostMatrix(d.C, d.D, d.W_diag);
+  }
+  void updateVector(const MPCData& d, FormulationImpl& f, QP&) override
+  {
+    f.addOutputCostVector(d.C, d.D, d.W_diag, d.y_ref, d.x0);
+  }
+
+private:
+  const int num_outputs_;
+  const bool with_inputs_;
+};
+
 /// A symmetric matrix G on one input channel's control points, added on every
 /// channel's control points times that channel's weight (G (x) diag(w) in the
 /// interleaved layout). G depends only on the basis, so its nonzero entries

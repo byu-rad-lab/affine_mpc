@@ -7,9 +7,15 @@ def test_options_interface():
     opts = ampc.Options()
     assert opts.state_bounds == ampc.StateBoundMode.Off
     assert repr(opts) == "Options()"
+    assert opts.state_cost == ampc.StateCostMode.States
+    assert not opts.use_linear_cost and opts.num_outputs == 0
+    assert opts.output_cost == ampc.OutputCostMode.Off
+    opts = ampc.Options(state_cost=ampc.StateCostMode.States)
     opts = ampc.Options(input_cost=ampc.InputCostMode.Off)
     opts = ampc.Options(use_input_rate_cost=False)
     opts = ampc.Options(use_linear_cost=False)
+    opts = ampc.Options(output_cost=ampc.OutputCostMode.Off)
+    opts = ampc.Options(num_outputs=0)
     opts = ampc.Options(slew_initial_input=False)
     opts = ampc.Options(slew_bounds=ampc.SlewBoundMode.Off)
     opts = ampc.Options(input_bounds=ampc.InputBoundMode.ControlPoints)
@@ -20,6 +26,32 @@ def test_options_interface():
     opts = ampc.Options(num_general_constraints_soft=0)
     opts = ampc.Options(num_terminal_constraints_hard=0)
     opts = ampc.Options(num_terminal_constraints_soft=0)
+
+
+def test_options_costs():
+    opts = ampc.Options(
+        state_cost=ampc.StateCostMode.Off,
+        use_linear_cost=True,
+        output_cost=ampc.OutputCostMode.States,
+        num_outputs=2,
+    )
+    assert repr(opts) == (
+        "Options(state_cost=StateCostMode.Off, use_linear_cost=True, "
+        "output_cost=OutputCostMode.States, num_outputs=2)"
+    )
+    assert str(opts).startswith(
+        "Options(state_cost=Off, input_cost=Off, use_input_rate_cost=False, "
+        "use_linear_cost=True, output_cost=States, num_outputs=2,"
+    )
+    assert list(ampc.OutputCostMode) == [
+        ampc.OutputCostMode.Off,
+        ampc.OutputCostMode.States,
+        ampc.OutputCostMode.StatesAndInputs,
+    ]
+    assert list(ampc.StateCostMode) == [
+        ampc.StateCostMode.Off,
+        ampc.StateCostMode.States,
+    ]
 
 
 def test_options_linear_cost():

@@ -245,6 +245,13 @@ The same discretization is available on its own as `Discretizer`, e.g. to simula
         mpc.setTerminalConstraintPenalties(l1_hf, l2_hf)  # one entry per soft constraint
     if opts.use_linear_cost:
         mpc.setLinearCostInput(q_u)  # defaults to zero; also setLinearCostState()
+    if opts.output_cost == affine_mpc.OutputCostMode.States:
+        mpc.setOutputMatrices(C)  # y_k = C x_k
+    if opts.output_cost == affine_mpc.OutputCostMode.StatesAndInputs:
+        mpc.setOutputMatrices(C, D)  # y_k = C x_k + D u_k
+    if opts.output_cost != affine_mpc.OutputCostMode.Off:
+        mpc.setOutputWeights(W_diag)  # defaults to ones
+        mpc.setReferenceOutput(y_ref)  # defaults to zeros
     ```
 
 === "C++"
@@ -284,6 +291,16 @@ The same discretization is available on its own as `Discretizer`, e.g. to simula
     if (opts.use_linear_cost) {
       mpc.setLinearCostInput(q_u); // defaults to zero; also setLinearCostState()
     }
+    if (opts.output_cost == affine_mpc::OutputCostMode::States) {
+      mpc.setOutputMatrices(C); // y_k = C x_k
+    }
+    if (opts.output_cost == affine_mpc::OutputCostMode::StatesAndInputs) {
+      mpc.setOutputMatrices(C, D); // y_k = C x_k + D u_k
+    }
+    if (opts.output_cost != affine_mpc::OutputCostMode::Off) {
+      mpc.setOutputWeights(W_diag); // defaults to ones
+      mpc.setReferenceOutput(y_ref); // defaults to zeros
+    }
     ```
 
 To limit only some states, list them in the options, e.g. `bounded_states=[3, 4]` in Python or `opts.bounded_states = {3, 4};` in C++ (see [State Saturation](concepts/problem-formulation.md#state-saturation-constraint)).
@@ -292,6 +309,7 @@ For linear constraints on combinations of states and inputs, set the numbers of 
 Soft constraints, e.g. `num_general_constraints_soft=1`, have their own matrices and bounds ($1 \times n$ and $1 \times m$ here), set with `setGeneralConstraintsSoft()`, and each one gets a slack priced by `setGeneralConstraintPenalties()`; the terminal constraints work the same way with `setTerminalConstraintsHard()`, `setTerminalConstraintsSoft()`, and `setTerminalConstraintPenalties()`.
 
 To drop the state cost on $\bm{x}_1, \dots, \bm{x}_{T-1}$ and keep only the terminal cost, use `state_cost=StateCostMode.Off` (`StateCostMode::Off` in C++; see [State Cost](concepts/problem-formulation.md#state-cost)).
+To track outputs $\bm{y}_k = C \bm{x}_k$, set `output_cost=OutputCostMode.States` (`OutputCostMode::States` in C++; `StatesAndInputs` for $\bm{y}_k = C \bm{x}_k + D \bm{u}_k$), `num_outputs`, and the output matrices (see [Output Cost](concepts/problem-formulation.md#output-cost)); the output cost adds to the state cost, and `state_cost=StateCostMode.Off` (`StateCostMode::Off` in C++) tracks the outputs instead of the states.
 A [linear cost](concepts/problem-formulation.md#linear-cost) (`use_linear_cost`) adds $\bm{q}_{x,k}^\T \bm{x}_k + \bm{q}_{u,k}^\T \bm{u}_k$, e.g. to minimize fuel or energy.
 
 #### Set weights

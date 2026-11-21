@@ -138,6 +138,12 @@ Case drawCase(Draw& draw)
   o.state_cost =
       draw.coin() ? ampc::StateCostMode::States : ampc::StateCostMode::Off;
   o.use_linear_cost = draw.coin();
+  const ampc::OutputCostMode output_modes[]{
+      ampc::OutputCostMode::Off, ampc::OutputCostMode::States,
+      ampc::OutputCostMode::StatesAndInputs};
+  o.output_cost = output_modes[draw.integer(0, 2)];
+  o.num_outputs =
+      o.output_cost == ampc::OutputCostMode::Off ? 0 : draw.integer(1, 3);
   o.input_cost = cost_modes[draw.integer(0, 2)];
   o.use_input_rate_cost = draw.coin();
   const ampc::InputBoundMode input_modes[]{ampc::InputBoundMode::ControlPoints,
@@ -194,6 +200,14 @@ void setAll(ampc::MPC& mpc,
     mpc.setLinearCostStateTrajectory(draw.sparse(n * T, 1));
     mpc.setLinearCostInputTrajectory(draw.sparse(m * T, 1));
   }
+  if (const int p{o.num_outputs}; p > 0) {
+    if (o.output_cost == ampc::OutputCostMode::StatesAndInputs)
+      mpc.setOutputMatrices(draw.sparse(p, n), draw.sparse(p, m));
+    else
+      mpc.setOutputMatrices(draw.sparse(p, n));
+    mpc.setOutputWeights(draw.weights(p));
+    mpc.setReferenceOutputTrajectory(draw.sparse(p * T, 1));
+  }
   if (o.input_cost != ampc::InputCostMode::Off)
     mpc.setInputWeights(draw.weights(m));
   if (o.input_cost == ampc::InputCostMode::ControlPoints)
@@ -245,7 +259,9 @@ std::string describe(const Case& c)
                 + std::to_string(c.param.num_control_points) + " deg"
                 + std::to_string(c.param.degree) + " opts "};
   s += "state_cost " + std::to_string(static_cast<int>(o.state_cost))
-       + " linear " + std::to_string(o.use_linear_cost) + " ";
+       + " linear " + std::to_string(o.use_linear_cost) + " outputs "
+       + std::to_string(static_cast<int>(o.output_cost)) + "/"
+       + std::to_string(o.num_outputs) + " ";
   s += std::to_string(static_cast<int>(o.input_cost));
   for (const bool b : {o.use_input_rate_cost, o.slew_initial_input})
     s += b ? '1' : '0';
@@ -488,6 +504,12 @@ TEST(QPPatternTester, givenSparseInitialNonzeros_PatternIsMaskedAndSolvesMatch)
     // the representative model: every masked entry nonzero
     masked.setModelDiscrete(Ad_mask.cast<double>(), Bd_mask.cast<double>(),
                             VectorXd::Zero(c.n));
+    // and every output entry tracked (the drawn outputs change their zeros)
+    if (const int p{c.opts.num_outputs};
+        c.opts.output_cost == ampc::OutputCostMode::StatesAndInputs)
+      masked.setOutputMatrices(MatrixXd::Ones(p, c.n), MatrixXd::Ones(p, c.m));
+    else if (p > 0)
+      masked.setOutputMatrices(MatrixXd::Ones(p, c.n));
     if (!masked.initializeSolver()
         || !full.initializeSolver(ampc::ModelSparsity::Full))
       continue;

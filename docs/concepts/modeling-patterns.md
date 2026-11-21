@@ -60,6 +60,7 @@ Give the input part of the state zero weight in `Q` (weights only need to be non
 
 Weighting a combination of states, such as the stretch of a spring between two masses or an output $\bm{y} = C \bm{x}$, would take off-diagonal entries in the state weight $Q$.
 The library keeps $Q$ diagonal, since off-diagonal entries make $P$ more work to build in the condensed formulation and add nonzeros to $P$ in the sparse formulation.
+The [output cost](problem-formulation.md#output-cost) weights such combinations directly, at that cost; a change of state coordinates keeps the diagonal $Q$ instead.
 Instead, change the state coordinates so that the combination is a state.
 
 Choose a new state $\bm{z}$ whose coordinates include the combinations to weight, and form the invertible matrix $T$ with $\bm{z} = T \bm{x}$.
@@ -104,7 +105,7 @@ A terminal weight $Q_{\mathrm{f}}$ for $\bm{x}$ becomes $T^{-\T} Q_{\mathrm{f}} 
 **Limitations:**
 
 - $A_z$ and $B_z$ can have more nonzeros than $A$ and $B$, and in the sparse formulation the model entries are entries of the QP's constraint matrix (see [Runtime Updates](runtime-updates.md)).
-- A change of state coordinates does not cover outputs that depend on the input, $\bm{y} = C \bm{x} + D \bm{u}$ with $D \neq 0$.
+- A change of state coordinates does not cover outputs that depend on the input, $\bm{y} = C \bm{x} + D \bm{u}$ with $D \neq 0$; use the [output cost](problem-formulation.md#output-cost) for those.
 
 ## Deviation Form for Other Bases
 

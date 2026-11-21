@@ -10,7 +10,7 @@ with C++ and Python interfaces.
 - Condensed and sparse formulations
 - Input parameterization with move-blocking, linear interpolation, B-splines, or a custom basis (e.g. Laguerre functions)
 - Input limits enforced on the control points or the sampled inputs
-- Optional input, input-rate, and linear costs, per-sample slew-rate bounds, hard or soft state bounds, and hard or soft general and terminal linear constraints
+- Optional input, input-rate, output, and linear costs, per-sample slew-rate bounds, hard or soft state bounds, and hard or soft general and terminal linear constraints
 - OSQP as the QP solver, with DAQP as an optional dense solver
 - Repeated-solve workflows with runtime updates
 - Binary logging, read in Python with `load_log()` for simulation and analysis

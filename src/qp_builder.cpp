@@ -106,6 +106,9 @@ QPBuilder::QPBuilder(const Formulation kind,
     add<ControlPointTrackingCost>(layout, input_param);
   else if (opts.input_cost == InputCostMode::Trajectory)
     add<InputTrajectoryTrackingCost>(layout, input_param);
+  if (opts.output_cost != OutputCostMode::Off)
+    add<OutputCost>(layout, opts.num_outputs,
+                    opts.output_cost == OutputCostMode::StatesAndInputs);
   if (opts.use_linear_cost)
     add<LinearCost>(layout, input_param);
   constraint_blocks_.input_bounds =

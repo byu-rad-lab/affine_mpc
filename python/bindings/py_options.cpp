@@ -19,7 +19,8 @@ void moduleAddOptions(py::module& m)
       "predicted states x_1, ..., x_{T-1}, chosen with Options.state_cost. The "
       "terminal cost with weight Q_f on x_T is kept in every mode.")
       .value("Off", ampc::StateCostMode::Off,
-             "No state cost on x_1, ..., x_{T-1}.")
+             "No state cost on x_1, ..., x_{T-1}, e.g. when an output cost "
+             "(Options.output_cost) replaces it.")
       .value("States", ampc::StateCostMode::States,
              "The cost sum_k (x_ref,k - x_k)^T Q (x_ref,k - x_k) for "
              "k = 1, ..., T-1 (the default; weights set with "
@@ -48,6 +49,26 @@ basis, whose coefficients may have no physical meaning).
              "or MPC.setReferenceInputTrajectory()). Adds a banded block to "
              "the cost matrix (bandwidth 2 degree + 1 for B-splines, dense "
              "for custom bases).")
+      .finalize();
+
+  py::native_enum<ampc::OutputCostMode>(m, "OutputCostMode", "enum.Enum",
+                                        R"doc(
+Whether the MPC has the output cost
+sum_k (y_ref,k - y_k)^T diag(W) (y_ref,k - y_k), k = 0, ..., T-1, and whether
+its outputs depend on the inputs, chosen with Options.output_cost (with
+Options.num_outputs outputs).
+
+Most outputs depend on the states alone (D = 0). States then stores no D and
+never adds its entries to the QP, which ModelSparsity.Full would otherwise
+track (and the solver pay for) even though they stay zero.
+)doc")
+      .value("Off", ampc::OutputCostMode::Off, "No output cost (the default).")
+      .value("States", ampc::OutputCostMode::States,
+             "Outputs y_k = C x_k of the states (set with "
+             "MPC.setOutputMatrices(C)).")
+      .value("StatesAndInputs", ampc::OutputCostMode::StatesAndInputs,
+             "Outputs y_k = C x_k + D u_k with a direct feedthrough D of the "
+             "sampled inputs (set with MPC.setOutputMatrices(C, D)).")
       .finalize();
 
   py::native_enum<ampc::StateBoundMode>(m, "StateBoundMode", "enum.Enum",
@@ -160,6 +181,12 @@ Costs:
         ((u_k - u_{k-1})^T R_rate (u_k - u_{k-1}) with u_{-1} = u_prev).
     use_linear_cost: Enables the linear cost sum_k q_x,k^T x_k + q_u,k^T u_k
         (set with setLinearCostState() and setLinearCostInput()).
+    output_cost: OutputCostMode.Off (the default), or the output cost
+        sum_k (y_ref,k - y_k)^T diag(W) (y_ref,k - y_k), k = 0, ..., T-1, with
+        outputs y_k = C x_k (States) or y_k = C x_k + D u_k (StatesAndInputs).
+        It adds to the other costs (set with setOutputMatrices()).
+    num_outputs: Number of outputs of the output cost (positive exactly when
+        output_cost is not Off).
 
 Input constraints (the input limits are always enforced):
     input_bounds: Bound the control points (InputBoundMode.ControlPoints, the
@@ -201,6 +228,7 @@ General constraints:
       py::init([](const ampc::StateCostMode state_cost,
                   const ampc::InputCostMode input_cost,
                   const bool use_input_rate_cost, const bool use_linear_cost,
+                  const ampc::OutputCostMode output_cost, const int num_outputs,
                   const ampc::InputBoundMode input_bounds,
                   const int min_refined_intervals,
                   const bool slew_initial_input,
@@ -216,6 +244,8 @@ General constraints:
         opts.input_cost = input_cost;
         opts.use_input_rate_cost = use_input_rate_cost;
         opts.use_linear_cost = use_linear_cost;
+        opts.output_cost = output_cost;
+        opts.num_outputs = num_outputs;
         opts.input_bounds = input_bounds;
         opts.min_refined_intervals = min_refined_intervals;
         opts.slew_initial_input = slew_initial_input;
@@ -241,6 +271,12 @@ Args:
         ((u_k - u_{k-1})^T R_rate (u_k - u_{k-1}) with u_{-1} = u_prev).
     use_linear_cost: Enables the linear cost sum_k q_x,k^T x_k + q_u,k^T u_k
         (set with setLinearCostState() and setLinearCostInput()).
+    output_cost: OutputCostMode.Off (the default), or the output cost
+        sum_k (y_ref,k - y_k)^T diag(W) (y_ref,k - y_k), k = 0, ..., T-1, with
+        outputs y_k = C x_k (States) or y_k = C x_k + D u_k (StatesAndInputs).
+        It adds to the other costs (set with setOutputMatrices()).
+    num_outputs: Number of outputs of the output cost (positive exactly when
+        output_cost is not Off).
     input_bounds: Bound the control points (InputBoundMode.ControlPoints, the
         default), the sampled inputs (InputBoundMode.Trajectory), or the control
         points after knot insertion (InputBoundMode.Refined).
@@ -275,6 +311,8 @@ Args:
       py::arg("input_cost") = ampc::InputCostMode::Off,
       py::arg("use_input_rate_cost") = false,
       py::arg("use_linear_cost") = false,
+      py::arg("output_cost") = ampc::OutputCostMode::Off,
+      py::arg("num_outputs") = 0,
       py::arg("input_bounds") = ampc::InputBoundMode::ControlPoints,
       py::arg("min_refined_intervals") = ampc::Options{}.min_refined_intervals,
       py::arg("slew_initial_input") = false,
@@ -290,6 +328,8 @@ Args:
   opt.def_readwrite("input_cost", &ampc::Options::input_cost);
   opt.def_readwrite("use_input_rate_cost", &ampc::Options::use_input_rate_cost);
   opt.def_readwrite("use_linear_cost", &ampc::Options::use_linear_cost);
+  opt.def_readwrite("output_cost", &ampc::Options::output_cost);
+  opt.def_readwrite("num_outputs", &ampc::Options::num_outputs);
   opt.def_readwrite("input_bounds", &ampc::Options::input_bounds);
   opt.def_readwrite("min_refined_intervals",
                     &ampc::Options::min_refined_intervals);
@@ -336,6 +376,15 @@ Args:
     }
     addField(opts.use_input_rate_cost, "use_input_rate_cost");
     addField(opts.use_linear_cost, "use_linear_cost");
+    if (opts.output_cost != ampc::OutputCostMode::Off) {
+      oss << (prev ? ", " : "") << "output_cost=OutputCostMode."
+          << opts.output_cost;
+      prev = true;
+    }
+    if (opts.num_outputs != 0) {
+      oss << (prev ? ", " : "") << "num_outputs=" << opts.num_outputs;
+      prev = true;
+    }
     if (opts.input_bounds != ampc::InputBoundMode::ControlPoints) {
       oss << (prev ? ", " : "") << "input_bounds=InputBoundMode."
           << opts.input_bounds;
@@ -382,20 +431,22 @@ Args:
 
   py::native_enum<ampc::ModelSparsity>(
       m, "ModelSparsity", "enum.Enum",
-      "Which entries of the discrete model Ad and Bd the solver tracks, chosen "
-      "with MPC.initializeSolver(). OSQP fixes the sparsity pattern at "
+      "Which entries of the model matrices Ad, Bd and, with an output cost, "
+      "the output matrices C, D the solver tracks, chosen with "
+      "MPC.initializeSolver(). OSQP fixes the sparsity pattern at "
       "initialization, and later updates only change the values of the "
       "tracked entries: a model entry outside them must stay zero (a nonzero "
       "one is silently dropped). Tracking fewer entries makes each solve "
       "cheaper when the model has structural zeros.")
       .value("InitialNonzeros", ampc::ModelSparsity::InitialNonzeros,
-             "Track the entries of Ad and Bd that are nonzero when "
+             "Track the entries of Ad, Bd, C, and D that are nonzero when "
              "initializeSolver() is called (the default). Entries that may "
              "become nonzero later must be nonzero then, e.g. by setting a "
              "representative model before it and the actual model after it.")
       .value(
           "Full", ampc::ModelSparsity::Full,
-          "Track every entry of Ad and Bd, so any entry may change between "
+          "Track every entry of Ad, Bd, C, and D, so any entry may change "
+          "between "
           "zero and nonzero later. Costs more per solve when the model has "
           "structural zeros. Supported by the sparse formulation only for now.")
       .finalize();

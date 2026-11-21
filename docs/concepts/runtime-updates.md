@@ -52,7 +52,7 @@ It fixes one structural choice at initialization instead: rows of $A_\mathrm{qp}
 The QP matrices $P$ and $A_\mathrm{qp}$ are affected by:
 
 - model matrices: $A$, $B$
-- weights: $Q$, $Q_{\mathrm{f}}$, $R$, $R_\Delta$, $\bm{\rho}_{x,2}$
+- weights: $Q$, $Q_{\mathrm{f}}$, $R$, $R_\Delta$, $\bm{\rho}_{x,2}$, and the output cost's $C$, $D$, $W$
 - enabled options and constraint structure
 - parameterization structure through the chosen `Parameterization`
 
@@ -63,11 +63,11 @@ The model offset $\bm{w}$ only enters the QP vectors, so it never affects sparsi
 
 ### Model Entries: Initial Nonzeros or Full
 
-`initializeSolver()` takes a `ModelSparsity` that chooses which entries of $A$ and $B$ the solver tracks:
+`initializeSolver()` takes a `ModelSparsity` that chooses which entries of $A$ and $B$, and of the output cost's $C$ and $D$, the solver tracks:
 
 - `ModelSparsity::InitialNonzeros` (the default): the entries that are nonzero in the model set when `initializeSolver()` is called.
   An entry that may become nonzero later must already be nonzero then.
-- `ModelSparsity::Full`: every entry of $A$ and $B$, so any entry may change between zero and nonzero later.
+- `ModelSparsity::Full`: every entry of $A$, $B$, $C$, and $D$ (with `OutputCostMode::StatesAndInputs`; `States` has no $D$), so any entry may change between zero and nonzero later.
   Supported by the sparse formulation only for now (the condensed formulation throws `std::invalid_argument`, `ValueError` in Python).
 
 === "Python"
@@ -138,7 +138,7 @@ the discretization $e^{A_c \Delta t}$ fills in the pattern of $A_c$
 `ModelSparsity::Full` avoids the representative model at the cost of slower solves when the model has structural zeros.
 
 The rest of the pattern does not depend on this choice.
-The sparse formulation tracks every weight position of $P$ (its diagonal, the upper triangle of the terminal state block for a dense $Q_{\mathrm{f}}$, and the banded blocks of the input rate and sampled-input costs)
+The sparse formulation tracks every weight position of $P$ (its diagonal, the upper triangle of the terminal state block for a dense $Q_{\mathrm{f}}$, the banded blocks of the input rate and sampled-input costs, and the output cost's blocks for the tracked entries of $C$ and $D$)
 and every entry of $H_x$, $H_u$, and $H_{\mathrm{f}}$, whatever their values when `initializeSolver()` is called,
 so its weights and constraint matrices may change between zero and nonzero freely.
 In the condensed formulation, the model and the weights enter $P$ and $A_\mathrm{qp}$ through matrix products,
@@ -151,9 +151,9 @@ Values outside the initialized pattern are silently dropped,
 so the solver solves a different problem than the one you set.
 If you suspect this, call `isWithinSparsityPattern()` after `solve()` or `prepare()`;
 it returns `false` when the current QP matrices have nonzeros outside the initialized pattern,
-or, for the sparse formulation, when the model has a nonzero outside its tracked entries.
+or, for the sparse formulation, when the model ($A$, $B$, $C$, or $D$) has a nonzero outside its tracked entries.
 It scans the QP matrices, so use it for debugging rather than in a control loop.
-Debug builds of the library also assert in the sparse formulation's model setters that the model stays within its tracked entries.
+Debug builds of the library also assert in the sparse formulation's model and output setters that the model stays within its tracked entries.
 
 !!! note
 
@@ -181,6 +181,8 @@ Entries related to optional constraints assume the corresponding constraint fami
 | $R$                                                  | `setWeights()`, `setInputWeights()`                       |
 | $R_\Delta$                                           | `setInputRateWeights()`                                   |
 | $\bm{q}_{x}$, $\bm{q}_{u}$                            | `setLinearCostState()`, `setLinearCostInput()`, and their `*Trajectory()` forms |
+| $C$, $D$, $W$                                        | `setOutputMatrices()`, `setOutputWeights()`               |
+| $\bm{y}_{\mathrm{ref}}$                              | `setReferenceOutput()`, `setReferenceOutputTrajectory()`  |
 | $\bm{\rho}_{x,1}$, $\bm{\rho}_{x,2}$          | `setStateBoundPenalties()`                                |
 | $\bm{\rho}_{h,1}$, $\bm{\rho}_{h,2}$ | `setGeneralConstraintPenalties()`                         |
 | $\bm{\rho}_{\mathrm{f},1}$, $\bm{\rho}_{\mathrm{f},2}$ | `setTerminalConstraintPenalties()`  |
@@ -205,7 +207,7 @@ The categories differ in cost:
 | Initial state $\bm{x}_0$ | `solve()` | $\bm{v}$, $q$, state-limit and constraint bounds | first dynamics-row bounds, general constraint bounds | No |
 | Model offset $\bm{w}$ | `setModelOffset*()` | $\bm{v}$, $q$, state-limit and constraint bounds | dynamics-row bounds | No |
 | Model $A$, $B$ | `setModelDiscrete()`, `setModelContinuous2Discrete()` | $S$, $P$, state-bound and constraint rows of $A_\mathrm{qp}$ | dynamics blocks of $A_\mathrm{qp}$ | Yes |
-| Weights | `setWeights()`, `setStateWeights()`, `setStateWeightsTerminal()`, `setInputWeights()`, `setInputRateWeights()`, `setStateBoundPenalties()`, `setGeneralConstraintPenalties()`, `setTerminalConstraintPenalties()` | $P$, $q$ | weight blocks of $P$, $q$ | Yes |
+| Weights | `setWeights()`, `setStateWeights()`, `setStateWeightsTerminal()`, `setInputWeights()`, `setInputRateWeights()`, `setStateBoundPenalties()`, `setGeneralConstraintPenalties()`, `setTerminalConstraintPenalties()`, `setOutputMatrices()`, `setOutputWeights()` | $P$, $q$ | weight blocks of $P$, $q$ | Yes |
 | References and linear costs | `setReference*()`, `setLinearCost*()` | $q$ | $q$ | No |
 | Limits and slew rates | `setInputLimits()`, `setStateLimits()`, `setSlewRate()`, `setSlewRateInitial()`, constraint bounds | $\bm{\ell}$, $\bm{\upsilon}$ | $\bm{\ell}$, $\bm{\upsilon}$ | No |
 | Constraint matrices $H_x$, $H_u$, $H_\mathrm{f}$ | `setGeneralConstraints*()`, `setTerminalConstraints*()` | constraint rows of $A_\mathrm{qp}$ (with $S$) and their bounds | constraint rows of $A_\mathrm{qp}$, general constraint bounds | Yes |
@@ -268,7 +270,7 @@ but the actual cost depends on the formulation and problem structure.
 
 | MPC Term              | $P$ | $A_\mathrm{qp}$ | $q$ | $\bm{\ell}$ | $\bm{\upsilon}$ |
 | --------------------- | --- | --------------- | --- | ------------------- | ----------------------- |
-| $\bm{x}_0$        |     |                 |     | ✓                   | ✓                       |
+| $\bm{x}_0$        |     |                 | output cost | ✓                   | ✓                       |
 | $A$                   |     | ✓               |     | ✓                   | ✓                       |
 | $B$                   |     | ✓               |     |                     |                         |
 | $\bm{w}$          |     |                 |     | ✓                   | ✓                       |
@@ -277,6 +279,8 @@ but the actual cost depends on the formulation and problem structure.
 | $H_x$                 |     | ✓               |     | ✓                   | ✓                       |
 | $H_{\mathrm{f}}$      |     | ✓               |     |                     |                         |
 | $\bm{q}_x$, $\bm{q}_u$   |     |                 | ✓   |                     |                         |
+| $C$, $D$, $W$         | ✓   |                 | ✓   |                     |                         |
+| $\bm{y}_{\mathrm{ref}}$ |     |                 | ✓   |                     |                         |
 
 **Condensed:**
 
@@ -290,6 +294,8 @@ but the actual cost depends on the formulation and problem structure.
 | $R$                   | ✓   |                 | ✓   |                     |                         |
 | $H_x$, $H_{\mathrm{f}}$, $\breve{H}_x$, $\breve{H}_{\mathrm{f}}$ |   | ✓               |     | ✓                   | ✓                       |
 | $\bm{q}_x$, $\bm{q}_u$   |     |                 | ✓   |                     |                         |
+| $C$, $D$, $W$         | ✓   |                 | ✓   |                     |                         |
+| $\bm{y}_{\mathrm{ref}}$ |     |                 | ✓   |                     |                         |
 
 !!! note
 

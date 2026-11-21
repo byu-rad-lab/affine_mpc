@@ -216,6 +216,13 @@ struct MPCData
       q_x.setZero(state_dim * horizon_steps);
       q_u.setZero(input_dim * horizon_steps);
     }
+    if (const int p{opts.num_outputs}; p > 0) {
+      C.setZero(p, state_dim);
+      if (opts.output_cost == OutputCostMode::StatesAndInputs)
+        D.setZero(p, input_dim);
+      W_diag.setOnes(p);
+      y_ref.setZero(p * horizon_steps);
+    }
     if (opts.input_cost == InputCostMode::ControlPoints)
       ctrls_ref.setZero(input_dim * num_ctrl_pts);
     else if (opts.input_cost == InputCostMode::Trajectory)
@@ -266,6 +273,11 @@ struct MPCData
   /// linear cost on the states x_1, ..., x_T and the sampled inputs
   /// u_0, ..., u_{T-1}, stacked over the horizon (`use_linear_cost`)
   Eigen::VectorXd q_x, q_u;
+  /// output cost (`output_cost`): y_k = C x_k + D u_k (D empty with
+  /// OutputCostMode::States), its diagonal weights, and the references
+  /// y_ref,0, ..., y_ref,T-1 stacked
+  Eigen::MatrixXd C, D;
+  Eigen::VectorXd W_diag, y_ref;
 
   Eigen::VectorXd x_ref; ///< stacked reference states over the horizon
   /// stacked reference control points (InputCostMode::ControlPoints)
