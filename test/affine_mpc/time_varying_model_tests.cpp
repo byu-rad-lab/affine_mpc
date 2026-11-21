@@ -36,6 +36,7 @@ public:
   ampc::detail::DataChangeSet pending() const { return this->pendingChanges(); }
   const MatrixXd& S() const { return condensed().S(); }
   const VectorXd& v() const { return condensed().v(); }
+  Eigen::Index patternP() const { return this->qp().P_csc.nonZeros(); }
   void assemble(const Ref<const VectorXd>& x0)
   {
     ASSERT_TRUE(this->qpUpdateX0(x0));
@@ -1218,4 +1219,370 @@ TEST(TimeVaryingModelTester, givenStackedOffsets_StoresTheSameOffsets)
     W_discrete.col(k) = wd;
   }
   expectOffsets(offset, W_discrete);
+}
+
+// ---- output cost ------------------------------------------------------------
+
+namespace {
+
+// Output matrices that differ per step (side by side, as the setters take
+// them), with every entry nonzero
+struct OutputTrajectory
+{
+  MatrixXd C, D; // p x nT, p x mT
+};
+
+OutputTrajectory varyingOutputs(int p, int n, int m, int T)
+{
+  OutputTrajectory out{MatrixXd(p, n * T), MatrixXd(p, m * T)};
+  for (int k{0}; k < T; ++k)
+    for (int i{0}; i < p; ++i) {
+      for (int j{0}; j < n; ++j)
+        out.C(i, k * n + j) = 0.5 + 0.4 * std::cos(0.3 * k + i + 2 * j);
+      for (int j{0}; j < m; ++j)
+        out.D(i, k * m + j) = 0.2 * std::sin(1.0 + 0.5 * k + i + j);
+    }
+  return out;
+}
+
+} // namespace
+
+// C_k = A_k, D_k = B_k, and y_ref,k = x_ref,k+1 - w_k give the state cost on
+// x_1, ..., x_T with Q = Qf = W, so each step's output matrices meet its own
+// model; the per-step and trajectory setters give the same QP. The condensed
+// QPs equal the state cost's; the sparse ones differ off the dynamics, so
+// their solutions are compared.
+TEST(TimeVaryingModelTester, givenNextStateOutputsPerStep_MatchesStateCost)
+{
+  const int n{3}, m{2}, T{10};
+  const ModelTrajectory traj{varyingModel(n, m, T)};
+  const auto param{ampc::Parameterization::bspline(T, 2, 5)};
+  const Vector3d W{1.0, 2.0, 0.5}, x0{0.4, -0.2, 0.1};
+  const VectorXd x_ref{VectorXd::LinSpaced(n * T, -1.0, 1.0)};
+  const VectorXd y_ref{x_ref - traj.W.reshaped()};
+  const ampc::Options output_opts{.state_cost = ampc::StateCostMode::Off,
+                                  .output_cost =
+                                      ampc::OutputCostMode::StatesAndInputs,
+                                  .num_outputs = n,
+                                  .model = ModelVariation::TimeVarying};
+
+  for (const Formulation f : {Formulation::Condensed, Formulation::Sparse}) {
+    SCOPED_TRACE(::testing::Message() << f);
+    ampc::MPC states{n, m, param, {.model = ModelVariation::TimeVarying}, f};
+    ampc::MPC outputs{n, m, param, output_opts, f};
+    ampc::MPC per_step{n, m, param, output_opts, f};
+    for (ampc::MPC* mpc : {&states, &outputs, &per_step}) {
+      setTrajectory(*mpc, traj);
+      mpc->setInputLimits(Vector2d::Constant(-5.0), Vector2d::Constant(5.0));
+    }
+    states.setStateWeights(W, W);
+    states.setReferenceStateTrajectory(x_ref);
+    outputs.setOutputMatricesTrajectory(traj.A, traj.B);
+    for (int k{0}; k < T; ++k)
+      per_step.setOutputMatrices(k, traj.Ak(k), traj.Bk(k));
+    for (ampc::MPC* mpc : {&outputs, &per_step}) {
+      mpc->setOutputWeights(W);
+      mpc->setReferenceOutputTrajectory(y_ref);
+    }
+
+    ampc::QuadraticProgram qp_states, qp_outputs, qp_per_step;
+    states.assembleQP(x0, qp_states);
+    outputs.assembleQP(x0, qp_outputs);
+    per_step.assembleQP(x0, qp_per_step);
+    expectSameQP(qp_per_step, qp_outputs);
+    if (f == Formulation::Condensed) {
+      EXPECT_TRUE(expectEigenNear(MatrixXd{qp_outputs.P}, MatrixXd{qp_states.P},
+                                  1e-10));
+      EXPECT_TRUE(expectEigenNear(qp_outputs.q, qp_states.q, 1e-10));
+    }
+    for (ampc::MPC* mpc : {&states, &outputs}) {
+      ASSERT_TRUE(mpc->initializeSolver(tightSettings()));
+      ASSERT_EQ(mpc->solve(x0), ampc::SolveStatus::Success);
+    }
+    EXPECT_TRUE(
+        expectEigenNear(controlPoints(outputs), controlPoints(states), 1e-6));
+  }
+}
+
+// The shared setter sets C and D at every step, so a time-varying MPC with
+// one C and D builds the time-invariant QP exactly, before and after a change
+TEST(TimeVaryingModelTester, givenSharedOutputs_MatchesTimeInvariantExactly)
+{
+  const int n{3}, m{2}, T{12}, p{2};
+  const ModelTrajectory base{varyingModel(n, m, T)};
+  const MatrixXd A{base.Ak(3)}, B{base.Bk(3)};
+  const VectorXd w{base.wk(3)};
+  const OutputTrajectory out{varyingOutputs(p, n, m, T)};
+  const MatrixXd C{out.C.leftCols(n)}, D{out.D.leftCols(m)};
+  const Vector3d x0{0.3, -0.1, 0.2};
+  const auto param{ampc::Parameterization::bspline(T, 2, 5)};
+
+  for (const Formulation f : {Formulation::Condensed, Formulation::Sparse})
+    for (ampc::Options opts : {ampc::Options{}, every_feature, every_soft}) {
+      SCOPED_TRACE(::testing::Message() << f << " " << opts);
+      opts.output_cost = ampc::OutputCostMode::StatesAndInputs;
+      opts.num_outputs = p;
+      ampc::MPC ti{n, m, param, opts, f};
+      ampc::MPC tv{n, m, param, withModel(opts, ModelVariation::TimeVarying),
+                   f};
+      for (ampc::MPC* mpc : {&ti, &tv}) {
+        mpc->setModelDiscrete(A, B, w);
+        configure(*mpc);
+        mpc->setOutputMatrices(C, D);
+        mpc->setOutputWeights(Vector2d{1.5, 0.5});
+        mpc->setReferenceOutputTrajectory(
+            VectorXd::LinSpaced(p * T, -0.5, 0.5));
+        ASSERT_TRUE(mpc->initializeSolver());
+      }
+
+      ampc::QuadraticProgram qp_ti, qp_tv;
+      for (const double s : {1.0, 1.3}) {
+        if (s != 1.0)
+          for (ampc::MPC* mpc : {&ti, &tv})
+            mpc->setOutputMatrices(s * C, s * D);
+        ASSERT_EQ(ti.solve(x0), ampc::SolveStatus::Success);
+        ASSERT_EQ(tv.solve(x0), ampc::SolveStatus::Success);
+        EXPECT_TRUE(expectEigenNear(controlPoints(tv), controlPoints(ti), 0.0));
+        ti.assembleQP(x0, qp_ti);
+        tv.assembleQP(x0, qp_tv);
+        expectSameQP(qp_tv, qp_ti);
+      }
+    }
+}
+
+// Varying outputs with every feature: the formulations agree, before and
+// after the outputs of one step change
+TEST(TimeVaryingModelTester, givenVaryingOutputs_FormulationsAgree)
+{
+  const int n{3}, m{2}, T{10}, p{2};
+  const ModelTrajectory traj{varyingModel(n, m, T)};
+  OutputTrajectory out{varyingOutputs(p, n, m, T)};
+  const Vector3d x0{0.3, -0.1, 0.2};
+  const auto param{ampc::Parameterization::bspline(T, 2, 5)};
+  for (ampc::Options opts : {ampc::Options{}, every_feature, every_soft}) {
+    SCOPED_TRACE(::testing::Message() << opts);
+    opts.output_cost = ampc::OutputCostMode::StatesAndInputs;
+    opts.num_outputs = p;
+    opts.model = ModelVariation::TimeVarying;
+    ampc::MPC condensed{n, m, param, opts, Formulation::Condensed};
+    ampc::MPC sparse{n, m, param, opts, Formulation::Sparse};
+    for (ampc::MPC* mpc : {&condensed, &sparse}) {
+      setTrajectory(*mpc, traj);
+      configure(*mpc);
+      mpc->setOutputMatricesTrajectory(out.C, out.D);
+      mpc->setReferenceOutputTrajectory(VectorXd::LinSpaced(p * T, 0.5, -0.5));
+      ASSERT_TRUE(mpc->initializeSolver(tightSettings()));
+    }
+    for (int round{0}; round < 2; ++round) {
+      if (round == 1)
+        for (ampc::MPC* mpc : {&condensed, &sparse})
+          mpc->setOutputMatrices(4, 2.0 * out.C.middleCols(4 * n, n),
+                                 -out.D.middleCols(4 * m, m));
+      ASSERT_EQ(condensed.solve(x0), ampc::SolveStatus::Success);
+      ASSERT_EQ(sparse.solve(x0), ampc::SolveStatus::Success);
+      EXPECT_TRUE(expectEigenNear(controlPoints(condensed),
+                                  controlPoints(sparse), 1e-6));
+    }
+  }
+}
+
+// The tracked entries of C_k and D_k are the union over the steps at
+// initialization, applied to every step, as for the model
+TEST(TimeVaryingModelTester, givenVaryingOutputStructure_TracksUnion)
+{
+  const int n{4}, m{2}, T{10}, p{2};
+  const auto param{ampc::Parameterization::bspline(T, 2, 5)};
+  const ampc::Options opts{.input_cost = ampc::InputCostMode::ControlPoints,
+                           .output_cost = ampc::OutputCostMode::StatesAndInputs,
+                           .num_outputs = p,
+                           .model = ModelVariation::TimeVarying};
+  const ModelTrajectory traj{structuredModel(T)};
+  // y_k = (x_0, x_2), with x_1 at step 3 and u_1 at step 6 at initialization
+  OutputTrajectory init{MatrixXd::Zero(p, n * T), MatrixXd::Zero(p, m * T)};
+  for (int k{0}; k < T; ++k) {
+    init.C(0, k * n + 0) = 1.0;
+    init.C(1, k * n + 2) = 1.0;
+  }
+  init.C(0, 3 * n + 1) = 0.5;
+  init.D(1, 6 * m + 1) = 0.2;
+
+  Inspector tracked{n, m, param, opts, Formulation::Sparse};
+  Inspector full{n, m, param, opts, Formulation::Sparse};
+  for (ampc::MPC* mpc : std::vector<ampc::MPC*>{&tracked, &full}) {
+    setTrajectory(*mpc, traj);
+    configure(*mpc);
+    mpc->setOutputMatricesTrajectory(init.C, init.D);
+  }
+  ASSERT_TRUE(tracked.initializeSolver(tightSettings()));
+  ASSERT_TRUE(full.initializeSolver(tightSettings(), ModelSparsity::Full));
+
+  // the same entries at other steps
+  OutputTrajectory later{init};
+  later.C(0, 3 * n + 1) = 0.0;
+  later.D(1, 6 * m + 1) = 0.0;
+  later.C(0, 8 * n + 1) = -0.4;
+  later.D(1, 0 * m + 1) = 0.3;
+  const Vector4d x0{0.3, -0.1, 0.2, 0.05};
+  for (ampc::MPC* mpc : std::vector<ampc::MPC*>{&tracked, &full}) {
+    mpc->setOutputMatricesTrajectory(later.C, later.D);
+    ASSERT_EQ(mpc->solve(x0), ampc::SolveStatus::Success);
+    EXPECT_TRUE(mpc->isWithinSparsityPattern());
+  }
+  EXPECT_TRUE(
+      expectEigenNear(controlPoints(tracked), controlPoints(full), 1e-6));
+
+#ifdef NDEBUG
+  // an entry zero at every step at initialization
+  MatrixXd C_out{later.C.middleCols(5 * n, n)};
+  C_out(1, 3) = 0.1;
+  tracked.setOutputMatrices(5, C_out);
+  EXPECT_FALSE(tracked.isWithinSparsityPattern());
+#endif
+}
+
+TEST(TimeVaryingModelTester, givenOutputSetters_StoreEachStep)
+{
+  const int n{2}, m{1}, T{5}, p{2};
+  const auto param{ampc::Parameterization::bspline(T, 1, 3)};
+  ampc::MPC mpc{n,
+                m,
+                param,
+                {.output_cost = ampc::OutputCostMode::StatesAndInputs,
+                 .num_outputs = p,
+                 .model = ModelVariation::TimeVarying}};
+  const OutputTrajectory out{varyingOutputs(p, n, m, T)};
+  MatrixXd C(p, n), D(p, m);
+
+  mpc.setOutputMatricesTrajectory(out.C, out.D);
+  EXPECT_TRUE(expectEigenNear(mpc.getOutputStateMatrix(), out.C, 0.0));
+  EXPECT_TRUE(expectEigenNear(mpc.getOutputInputMatrix(), out.D, 0.0));
+  mpc.getOutputMatrices(3, C, D);
+  EXPECT_TRUE(expectEigenNear(C, out.C.middleCols(3 * n, n), 0.0));
+  EXPECT_TRUE(expectEigenNear(D, out.D.middleCols(3 * m, m), 0.0));
+
+  // the C-only setters zero D
+  mpc.setOutputMatrices(3, 2.0 * C);
+  mpc.getOutputMatrices(3, C, D);
+  EXPECT_TRUE(expectEigenNear(C, 2.0 * out.C.middleCols(3 * n, n), 0.0));
+  EXPECT_TRUE(D.isZero(0.0));
+  mpc.getOutputMatrices(2, C, D);
+  EXPECT_TRUE(expectEigenNear(D, out.D.middleCols(2 * m, m), 0.0));
+  mpc.setOutputMatricesTrajectory(out.C);
+  EXPECT_TRUE(mpc.getOutputInputMatrix().isZero(0.0));
+
+  // the shared setter sets every step
+  mpc.setOutputMatrices(out.C.leftCols(n), out.D.leftCols(m));
+  EXPECT_TRUE(expectEigenNear(mpc.getOutputStateMatrix(),
+                              out.C.leftCols(n).replicate(1, T), 0.0));
+  EXPECT_TRUE(expectEigenNear(mpc.getOutputInputMatrix(),
+                              out.D.leftCols(m).replicate(1, T), 0.0));
+
+  // a shared model stores one C and D, returned for every step
+  ampc::MPC shared{
+      n,
+      m,
+      param,
+      {.output_cost = ampc::OutputCostMode::StatesAndInputs, .num_outputs = p}};
+  shared.setOutputMatrices(out.C.leftCols(n), out.D.leftCols(m));
+  EXPECT_EQ(shared.getOutputStateMatrix().cols(), n);
+  shared.getOutputMatrices(T - 1, C, D);
+  EXPECT_TRUE(expectEigenNear(C, out.C.leftCols(n), 0.0));
+  EXPECT_TRUE(expectEigenNear(D, out.D.leftCols(m), 0.0));
+}
+
+TEST(TimeVaryingModelTester, givenInvalidOutputUse_Throws)
+{
+  const int n{2}, m{1}, T{5}, p{2};
+  const auto param{ampc::Parameterization::bspline(T, 1, 3)};
+  const MatrixXd C{MatrixXd::Ones(p, n)}, D{MatrixXd::Ones(p, m)};
+  const MatrixXd C_traj{MatrixXd::Ones(p, n * T)};
+  const MatrixXd D_traj{MatrixXd::Ones(p, m * T)};
+
+  for (const ModelVariation model :
+       {ModelVariation::TimeInvariant, ModelVariation::TimeVaryingOffset}) {
+    SCOPED_TRACE(::testing::Message() << model);
+    ampc::MPC mpc{n,
+                  m,
+                  param,
+                  {.output_cost = ampc::OutputCostMode::StatesAndInputs,
+                   .num_outputs = p,
+                   .model = model}};
+    expectModeError([&] { mpc.setOutputMatrices(0, C); }, "perStep");
+    expectModeError([&] { mpc.setOutputMatrices(0, C, D); }, "perStepD");
+    expectModeError([&] { mpc.setOutputMatricesTrajectory(C_traj); },
+                    "trajectory");
+    expectModeError([&] { mpc.setOutputMatricesTrajectory(C_traj, D_traj); },
+                    "trajectoryD");
+  }
+
+  ampc::MPC no_outputs{n, m, param, {.model = ModelVariation::TimeVarying}};
+  EXPECT_THROW(no_outputs.setOutputMatrices(0, C), std::logic_error);
+  EXPECT_THROW(no_outputs.setOutputMatricesTrajectory(C_traj),
+               std::logic_error);
+
+  ampc::MPC mpc{n,
+                m,
+                param,
+                {.output_cost = ampc::OutputCostMode::StatesAndInputs,
+                 .num_outputs = p,
+                 .model = ModelVariation::TimeVarying}};
+  MatrixXd C_out(p, n), D_out(p, m);
+  EXPECT_THROW(mpc.setOutputMatrices(-1, C), std::invalid_argument);
+  EXPECT_THROW(mpc.setOutputMatrices(T, C, D), std::invalid_argument);
+  EXPECT_THROW(mpc.setOutputMatrices(0, C_traj), std::invalid_argument);
+  EXPECT_THROW(mpc.setOutputMatrices(0, C, C), std::invalid_argument);
+  EXPECT_THROW(mpc.setOutputMatricesTrajectory(C), std::invalid_argument);
+  EXPECT_THROW(mpc.setOutputMatricesTrajectory(C_traj, D),
+               std::invalid_argument);
+  EXPECT_THROW(mpc.getOutputMatrices(T, C_out, D_out), std::invalid_argument);
+  EXPECT_THROW(mpc.getOutputMatrices(0, D_out, D_out), std::invalid_argument);
+}
+
+// Without inputs (OutputCostMode::States), the per-step setters and getters
+// take C_k alone, the D forms throw, and ModelSparsity::Full tracks no input
+// entries; the formulations agree with varying C_k
+TEST(TimeVaryingModelTester, givenStatesOnlyOutputs_HaveNoD)
+{
+  const int n{3}, m{2}, T{10}, p{2};
+  const ModelTrajectory traj{varyingModel(n, m, T)};
+  const OutputTrajectory out{varyingOutputs(p, n, m, T)};
+  const Vector3d x0{0.3, -0.1, 0.2};
+  const auto param{ampc::Parameterization::bspline(T, 2, 5)};
+  ampc::Options opts{.output_cost = ampc::OutputCostMode::States,
+                     .num_outputs = p,
+                     .model = ModelVariation::TimeVarying};
+  ampc::MPC condensed{n, m, param, opts, Formulation::Condensed};
+  Inspector states{n, m, param, opts, Formulation::Sparse};
+  opts.output_cost = ampc::OutputCostMode::StatesAndInputs;
+  Inspector inputs{n, m, param, opts, Formulation::Sparse};
+  for (ampc::MPC* mpc : std::vector<ampc::MPC*>{&condensed, &states, &inputs}) {
+    setTrajectory(*mpc, traj);
+    configure(*mpc);
+    mpc->setOutputMatricesTrajectory(out.C);
+    mpc->setReferenceOutputTrajectory(VectorXd::LinSpaced(p * T, 0.5, -0.5));
+  }
+  ASSERT_TRUE(condensed.initializeSolver(tightSettings()));
+  ASSERT_TRUE(states.initializeSolver(tightSettings(), ModelSparsity::Full));
+  ASSERT_TRUE(inputs.initializeSolver(tightSettings(), ModelSparsity::Full));
+  EXPECT_GT(inputs.patternP(), states.patternP());
+
+  MatrixXd C(p, n), D(p, m);
+  EXPECT_THROW(states.setOutputMatrices(0, C, D), std::logic_error);
+  EXPECT_THROW(states.setOutputMatricesTrajectory(out.C, out.D),
+               std::logic_error);
+  EXPECT_THROW(states.getOutputMatrices(0, C, D), std::logic_error);
+  EXPECT_THROW((void)states.getOutputInputMatrix(), std::logic_error);
+
+  for (int round{0}; round < 2; ++round) {
+    if (round == 1)
+      for (ampc::MPC* mpc : std::vector<ampc::MPC*>{&condensed, &states})
+        mpc->setOutputMatrices(4, 2.0 * out.C.middleCols(4 * n, n));
+    ASSERT_EQ(condensed.solve(x0), ampc::SolveStatus::Success);
+    ASSERT_EQ(states.solve(x0), ampc::SolveStatus::Success);
+    EXPECT_TRUE(
+        expectEigenNear(controlPoints(condensed), controlPoints(states), 1e-6));
+  }
+  states.getOutputMatrices(4, C);
+  EXPECT_TRUE(expectEigenNear(C, 2.0 * out.C.middleCols(4 * n, n), 0.0));
+  ASSERT_EQ(inputs.solve(x0), ampc::SolveStatus::Success);
 }

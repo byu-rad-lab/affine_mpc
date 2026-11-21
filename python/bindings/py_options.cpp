@@ -186,7 +186,8 @@ model at every step in every mode.
              "One model A_k, B_k, w_k per step (set with "
              "MPC.setModelDiscrete(k, Ad, Bd, wd) or "
              "MPC.setModelTrajectoryDiscrete()), e.g. affine approximations "
-             "along a predicted trajectory.")
+             "along a predicted trajectory, and with an output cost one C_k, "
+             "D_k per step (MPC.setOutputMatrices(k, C, D)).")
       .finalize();
 
   py::class_<ampc::Options> opt(m, "Options", R"doc(

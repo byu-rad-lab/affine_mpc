@@ -1301,8 +1301,10 @@ void MPC::setOutputMatrices(const Ref<const MatrixXd>& C)
 {
   requireOutputCost("setOutputMatrices");
   validateShape(C, opts_.num_outputs, state_dim_, "setOutputMatrices", "C");
-  data_.C = C;
-  data_.D.setZero();
+  // every step's C, and D = 0 (one copy when they are shared)
+  for (int k{0}; k < (data_.C_stride == 0 ? 1 : horizon_steps_); ++k)
+    data_.C(k) = C;
+  data_.Dy.setZero();
   // not checked in Release, where it would cost every output update
   assert(modelWithinTrackedEntries()
          && "[MPC::setOutputMatrices] C has a nonzero entry the solver does "
@@ -1317,12 +1319,92 @@ void MPC::setOutputMatrices(const Ref<const MatrixXd>& C,
   requireOutputInputs("setOutputMatrices");
   validateShape(C, opts_.num_outputs, state_dim_, "setOutputMatrices", "C");
   validateShape(D, opts_.num_outputs, input_dim_, "setOutputMatrices", "D");
-  data_.C = C;
-  data_.D = D;
+  for (int k{0}; k < (data_.C_stride == 0 ? 1 : horizon_steps_); ++k) {
+    data_.C(k) = C;
+    data_.D(k) = D;
+  }
   // not checked in Release, where it would cost every output update
   assert(modelWithinTrackedEntries()
          && "[MPC::setOutputMatrices] C or D has a nonzero entry the solver "
             "does not track (see ModelSparsity).");
+  output_set_ = true;
+  pending_ |= DataChange::Weights;
+}
+
+// Time-varying outputs. As for the model, a change of any step marks the
+// whole category.
+
+void MPC::setOutputMatrices(const int k, const Ref<const MatrixXd>& C)
+{
+  requireOutputCost("setOutputMatrices");
+  requireModelVariation("setOutputMatrices",
+                        opts_.model == ModelVariation::TimeVarying,
+                        "ModelVariation::TimeVarying");
+  validateStep(k, "setOutputMatrices");
+  validateShape(C, opts_.num_outputs, state_dim_, "setOutputMatrices", "C");
+  data_.C(k) = C;
+  if (opts_.output_cost == OutputCostMode::StatesAndInputs)
+    data_.D(k).setZero();
+  assert(modelWithinTrackedEntries()
+         && "[MPC::setOutputMatrices] C has a nonzero entry the solver does "
+            "not track (see ModelSparsity).");
+  output_set_ = true;
+  pending_ |= DataChange::Weights;
+}
+
+void MPC::setOutputMatrices(const int k,
+                            const Ref<const MatrixXd>& C,
+                            const Ref<const MatrixXd>& D)
+{
+  requireOutputInputs("setOutputMatrices");
+  requireModelVariation("setOutputMatrices",
+                        opts_.model == ModelVariation::TimeVarying,
+                        "ModelVariation::TimeVarying");
+  validateStep(k, "setOutputMatrices");
+  validateShape(C, opts_.num_outputs, state_dim_, "setOutputMatrices", "C");
+  validateShape(D, opts_.num_outputs, input_dim_, "setOutputMatrices", "D");
+  data_.C(k) = C;
+  data_.D(k) = D;
+  assert(modelWithinTrackedEntries()
+         && "[MPC::setOutputMatrices] C or D has a nonzero entry the solver "
+            "does not track (see ModelSparsity).");
+  output_set_ = true;
+  pending_ |= DataChange::Weights;
+}
+
+void MPC::setOutputMatricesTrajectory(const Ref<const MatrixXd>& C_traj)
+{
+  requireOutputCost("setOutputMatricesTrajectory");
+  requireModelVariation("setOutputMatricesTrajectory",
+                        opts_.model == ModelVariation::TimeVarying,
+                        "ModelVariation::TimeVarying");
+  validateShape(C_traj, opts_.num_outputs, x_traj_dim_,
+                "setOutputMatricesTrajectory", "C_traj");
+  data_.Cy = C_traj;
+  data_.Dy.setZero();
+  assert(modelWithinTrackedEntries()
+         && "[MPC::setOutputMatricesTrajectory] C_traj has a nonzero entry "
+            "the solver does not track (see ModelSparsity).");
+  output_set_ = true;
+  pending_ |= DataChange::Weights;
+}
+
+void MPC::setOutputMatricesTrajectory(const Ref<const MatrixXd>& C_traj,
+                                      const Ref<const MatrixXd>& D_traj)
+{
+  requireOutputInputs("setOutputMatricesTrajectory");
+  requireModelVariation("setOutputMatricesTrajectory",
+                        opts_.model == ModelVariation::TimeVarying,
+                        "ModelVariation::TimeVarying");
+  validateShape(C_traj, opts_.num_outputs, x_traj_dim_,
+                "setOutputMatricesTrajectory", "C_traj");
+  validateShape(D_traj, opts_.num_outputs, u_traj_dim_,
+                "setOutputMatricesTrajectory", "D_traj");
+  data_.Cy = C_traj;
+  data_.Dy = D_traj;
+  assert(modelWithinTrackedEntries()
+         && "[MPC::setOutputMatricesTrajectory] C_traj or D_traj has a "
+            "nonzero entry the solver does not track (see ModelSparsity).");
   output_set_ = true;
   pending_ |= DataChange::Weights;
 }
@@ -1582,13 +1664,31 @@ const VectorXd& MPC::getLinearCostInputTrajectory() const
 const MatrixXd& MPC::getOutputStateMatrix() const
 {
   requireOutputCost("getOutputStateMatrix");
-  return data_.C;
+  return data_.Cy;
 }
 
 const MatrixXd& MPC::getOutputInputMatrix() const
 {
   requireOutputInputs("getOutputInputMatrix");
-  return data_.D;
+  return data_.Dy;
+}
+
+void MPC::getOutputMatrices(const int k, Ref<MatrixXd> C) const
+{
+  requireOutputCost("getOutputMatrices");
+  validateStep(k, "getOutputMatrices");
+  validateShape(C, opts_.num_outputs, state_dim_, "getOutputMatrices", "C");
+  C = data_.C(k);
+}
+
+void MPC::getOutputMatrices(const int k, Ref<MatrixXd> C, Ref<MatrixXd> D) const
+{
+  requireOutputInputs("getOutputMatrices");
+  validateStep(k, "getOutputMatrices");
+  validateShape(C, opts_.num_outputs, state_dim_, "getOutputMatrices", "C");
+  validateShape(D, opts_.num_outputs, input_dim_, "getOutputMatrices", "D");
+  C = data_.C(k);
+  D = data_.D(k);
 }
 
 const VectorXd& MPC::getOutputWeights() const

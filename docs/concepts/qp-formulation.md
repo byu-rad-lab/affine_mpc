@@ -977,6 +977,8 @@ Let $\Psi_k$ be the rows of $\Psi$ for $\bm{u}_k$.
 
 With $C = I$ and $D = 0$ this is the state cost on $\bm{x}_1, \dots, \bm{x}_{T-1}$ (the $k = 0$ term is then constant), and with $C = 0$ and $D = I$ it is the input cost on the sampled inputs.
 
+With time-varying outputs (`ModelVariation::TimeVarying`), each step's $C_k$ and $D_k$ replace $C$ and $D$ in its terms: the sparse blocks of step $k$ hold $C_k^\T W C_k$, $\Psi_k^\T D_k^\T W C_k$, and $\Psi_k^\T D_k^\T W D_k \Psi_k$ on the same entries at every step, and the condensed $M_k = C_k S_k + D_k \Psi_k$.
+
 ### General and Terminal Constraints
 
 The general constraints pair $\bm{x}_k$ with $\bm{u}_k$, while the stacked state $\bm{x}$ starts at $\bm{x}_1$, so the $k = 0$ rows only hold the input part, with the measured state moved into the bounds:

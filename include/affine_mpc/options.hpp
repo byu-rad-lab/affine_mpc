@@ -191,7 +191,8 @@ enum class ModelVariation
   TimeVaryingOffset,
   /// One model A_k, B_k, w_k per step (set with MPC::setModelDiscrete(int,
   /// ...) or MPC::setModelTrajectoryDiscrete()), e.g. affine approximations
-  /// along a predicted trajectory.
+  /// along a predicted trajectory, and with an output cost one C_k, D_k per
+  /// step (MPC::setOutputMatrices(int, ...)).
   TimeVarying,
 };
 

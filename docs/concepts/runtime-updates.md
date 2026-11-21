@@ -137,7 +137,7 @@ the discretization $e^{A_c \Delta t}$ fills in the pattern of $A_c$
 
 `ModelSparsity::Full` avoids the representative model at the cost of slower solves when the model has structural zeros.
 
-With a time-varying model (`ModelVariation::TimeVarying`), there is one set of tracked entries for each matrix, applied to every horizon step: with `InitialNonzeros`, the union of the nonzero entries of $A_k$ (and of $B_k$) over every step $k$ when `initializeSolver()` is called.
+With a time-varying model (`ModelVariation::TimeVarying`), there is one set of tracked entries for each matrix, applied to every horizon step: with `InitialNonzeros`, the union of the nonzero entries of $A_k$ (and of $B_k$, and of the output cost's $C_k$ and $D_k$) over every step $k$ when `initializeSolver()` is called.
 An entry that is nonzero at any one step at initialization may later be nonzero at any step.
 Set a representative model trajectory before `initializeSolver()` (e.g. the same representative model at every step with `setModelDiscrete(Ad_union, Bd_union, wd)`), or use `Full` with the sparse formulation.
 `isWithinSparsityPattern()` and the debug assertions check every step.
@@ -189,6 +189,7 @@ Entries related to optional constraints assume the corresponding constraint fami
 | $R_\Delta$                                           | `setInputRateWeights()`                                   |
 | $\bm{q}_{x}$, $\bm{q}_{u}$                            | `setLinearCostState()`, `setLinearCostInput()`, and their `*Trajectory()` forms |
 | $C$, $D$, $W$                                        | `setOutputMatrices()`, `setOutputWeights()`               |
+| $C_k$, $D_k$ per step (`ModelVariation::TimeVarying`) | `setOutputMatrices(k, ...)`, `setOutputMatricesTrajectory()` |
 | $\bm{y}_{\mathrm{ref}}$                              | `setReferenceOutput()`, `setReferenceOutputTrajectory()`  |
 | $\bm{\rho}_{x,1}$, $\bm{\rho}_{x,2}$          | `setStateBoundPenalties()`                                |
 | $\bm{\rho}_{h,1}$, $\bm{\rho}_{h,2}$ | `setGeneralConstraintPenalties()`                         |

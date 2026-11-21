@@ -382,24 +382,24 @@ void CondensedFormulation::declareOutputCost(QPLayout& /*layout*/,
   output_err_.resize(rows);
 }
 
-void CondensedFormulation::addOutputCostMatrix(const Ref<const MatrixXd>& C,
-                                               const Ref<const MatrixXd>& D,
-                                               const Ref<const VectorXd>& W)
+void CondensedFormulation::addOutputCostMatrix(const MPCData& d)
 {
-  // y_k = M_k c + C v_k, M_k = C S_k + D Psi_k (M_0 = D Psi_0, x_0 known),
-  // so P += M^T diag(W) M
-  const Index p{C.rows()};
+  // y_k = M_k c + C_k v_k, M_k = C_k S_k + D_k Psi_k (M_0 = D_0 Psi_0, x_0
+  // known), so P += M^T diag(W) M
+  const Index p{d.Cy.rows()};
   const Parameterization& param{input_param_.parameterization()};
   M_.setZero();
   for (int k{0}; k < T_; ++k) {
-    W_bar_.segment(k * p, p) = W;
+    const auto C{d.C(k)};
+    W_bar_.segment(k * p, p) = d.W_diag;
     auto M_k{M_.middleRows(k * p, p)};
     if (k >= 1) {
       const int cols{band_cols_[static_cast<std::size_t>(k - 1)]};
       M_k.leftCols(cols).noalias() = C * S_.block((k - 1) * n_, 0, n_, cols);
     }
-    if (D.size() == 0)
+    if (d.Dy.size() == 0)
       continue; // OutputCostMode::States
+    const auto D{d.D(k)};
     for (int i{0}; i < param.band_width; ++i)
       for (int ch{0}; ch < m_; ++ch)
         M_k.col(input_param_.coefficientIndex(ch, param.band_start(k) + i)) +=
@@ -410,19 +410,16 @@ void CondensedFormulation::addOutputCostMatrix(const Ref<const MatrixXd>& C,
   ownP().noalias() += M_.transpose() * weighted_M_;
 }
 
-void CondensedFormulation::addOutputCostVector(const Ref<const MatrixXd>& C,
-                                               const Ref<const MatrixXd>&,
-                                               const Ref<const VectorXd>&,
-                                               const Ref<const VectorXd>& r,
-                                               const Ref<const VectorXd>& x0)
+void CondensedFormulation::addOutputCostVector(const MPCData& d)
 {
-  // q += M^T diag(W) (C v - r), with x_0 in place of v_0 (M and the stacked
-  // W from the matrix part)
-  const Index p{C.rows()};
-  output_err_.head(p).noalias() = C * x0;
+  // q += M^T diag(W) (C_k v_k - r_k stacked), with x_0 in place of v_0 (M and
+  // the stacked W from the matrix part)
+  const Index p{d.Cy.rows()};
+  output_err_.head(p).noalias() = d.C(0) * d.x0;
   for (int k{1}; k < T_; ++k)
-    output_err_.segment(k * p, p).noalias() = C * v_.segment((k - 1) * n_, n_);
-  output_err_ -= r;
+    output_err_.segment(k * p, p).noalias() =
+        d.C(k) * v_.segment((k - 1) * n_, n_);
+  output_err_ -= d.y_ref;
   output_err_.array() *= W_bar_.array();
   startPartialWrite(q_, ownQ());
   ownQ().noalias() += M_.transpose() * output_err_;
@@ -687,8 +684,13 @@ ModelEntries ModelEntries::nonzerosOf(const MPCData& d)
     entries.Ad_full = !nonzeroIndices(d.Ad, entries.Ad);
     entries.Bd_full = !nonzeroIndices(d.Bd, entries.Bd);
   }
-  entries.C_full = !nonzeroIndices(d.C, entries.C);
-  entries.D_full = !nonzeroIndices(d.D, entries.D);
+  if (d.C_stride != 0) {
+    entries.C_full = !nonzeroIndicesOfUnion(d.Cy, d.Ad.rows(), entries.C);
+    entries.D_full = !nonzeroIndicesOfUnion(d.Dy, d.B_cols, entries.D);
+  } else {
+    entries.C_full = !nonzeroIndices(d.Cy, entries.C);
+    entries.D_full = !nonzeroIndices(d.Dy, entries.D);
+  }
   return entries;
 }
 
@@ -741,8 +743,8 @@ bool SparseFormulation::modelWithinTrackedEntries(const MPCData& d) const
 {
   return (model_entries_.Ad_full || zeroOutside(d.Ad, model_entries_.Ad))
          && (model_entries_.Bd_full || zeroOutside(d.Bd, model_entries_.Bd))
-         && (model_entries_.C_full || zeroOutside(d.C, model_entries_.C))
-         && (model_entries_.D_full || zeroOutside(d.D, model_entries_.D));
+         && (model_entries_.C_full || zeroOutside(d.Cy, model_entries_.C))
+         && (model_entries_.D_full || zeroOutside(d.Dy, model_entries_.D));
 }
 
 void SparseFormulation::declareModelBlock(QPEntries& entries,
@@ -1021,58 +1023,63 @@ void SparseFormulation::declareOutputCost(QPLayout& layout,
   output_r_weighted_.resize(num_outputs);
 }
 
-void SparseFormulation::addOutputCostMatrix(const Ref<const MatrixXd>& C,
-                                            const Ref<const MatrixXd>& D,
-                                            const Ref<const VectorXd>& W)
+void SparseFormulation::addOutputCostMatrix(const MPCData& d)
 {
-  // (C x_k + D u_k)^T diag(W) (C x_k + D u_k) with u_k = Psi_k c: C^T W C on
-  // x_k (k >= 1), D^T W C between the inputs of step k and x_k, and
-  // Psi_k^T D^T W D Psi_k on the control points (every k, x_0 is known)
+  // (C_k x_k + D_k u_k)^T diag(W) (C_k x_k + D_k u_k) with u_k = Psi_k c:
+  // C_k^T W C_k on x_k (k >= 1), D_k^T W C_k between the inputs of step k and
+  // x_k, and Psi_k^T D_k^T W D_k Psi_k on the control points (every k, x_0 is
+  // known)
   const Parameterization& param{input_param_.parameterization()};
   const int bw{param.band_width};
-  WC_.noalias() = W.asDiagonal() * C;
-  G_xx_.noalias() = C.transpose() * WC_;
+  const bool shared{d.C_stride == 0};
+  // OutputCostMode::States has no D and declares no input entries
+  const bool with_inputs{d.Dy.size() != 0};
 
   startStateBlockWrite(P_output_state_);
   const bool assign_state{P_state_.stale};
-  Index e{0};
-  for (int k{1}; k < T_; ++k)
-    for (Index j{0}; j < n_; ++j)
-      for (Index i{0}; i <= j; ++i) {
-        if (!xx_mask_(i, j))
-          continue;
-        if (assign_state)
-          P_output_state_.set(e++, G_xx_(i, j));
-        else
-          P_output_state_.add(e++, G_xx_(i, j));
-      }
-  P_state_.stale = false;
-  P_state_.written = true;
-  if (D.size() == 0)
-    return; // OutputCostMode::States declares no input entries
-
-  WD_.noalias() = W.asDiagonal() * D;
-  G_ux_.noalias() = D.transpose() * WC_;
-  G_uu_.noalias() = D.transpose() * WD_;
   // every entry is written, so a stale part is assigned
   const bool assign_cross{P_cross_.stale};
-  e = 0;
-  for (int k{1}; k < T_; ++k)
-    for (int i{0}; i < bw; ++i)
-      for (Index ch{0}; ch < m_; ++ch)
-        for (Index s{0}; s < n_; ++s) {
-          if (!ux_mask_(ch, s))
-            continue;
-          const double value{param.band_weights(i, k) * G_ux_(ch, s)};
-          if (assign_cross)
-            P_output_cross_.set(e++, value);
-          else
-            P_output_cross_.add(e++, value);
-        }
-  P_cross_.stale = false;
-  P_cross_.written = true;
+  Index e_state{0}, e_cross{0};
+  for (int k{0}; k < T_; ++k) {
+    if (k == 0 || !shared) {
+      const auto C{d.C(k)};
+      WC_.noalias() = d.W_diag.asDiagonal() * C;
+      G_xx_.noalias() = C.transpose() * WC_;
+      if (with_inputs) {
+        const auto D{d.D(k)};
+        WD_.noalias() = d.W_diag.asDiagonal() * D;
+        G_ux_.noalias() = D.transpose() * WC_;
+        G_uu_.noalias() = D.transpose() * WD_;
+      }
+    }
 
-  for (int k{0}; k < T_; ++k)
+    if (k >= 1) {
+      for (Index j{0}; j < n_; ++j)
+        for (Index i{0}; i <= j; ++i) {
+          if (!xx_mask_(i, j))
+            continue;
+          if (assign_state)
+            P_output_state_.set(e_state++, G_xx_(i, j));
+          else
+            P_output_state_.add(e_state++, G_xx_(i, j));
+        }
+      if (!with_inputs)
+        continue;
+      for (int i{0}; i < bw; ++i)
+        for (Index ch{0}; ch < m_; ++ch)
+          for (Index s{0}; s < n_; ++s) {
+            if (!ux_mask_(ch, s))
+              continue;
+            const double value{param.band_weights(i, k) * G_ux_(ch, s)};
+            if (assign_cross)
+              P_output_cross_.set(e_cross++, value);
+            else
+              P_output_cross_.add(e_cross++, value);
+          }
+    }
+    if (!with_inputs)
+      continue;
+
     for (int i1{0}; i1 < bw; ++i1)
       for (int i2{0}; i2 < bw; ++i2) {
         const double w{param.band_weights(i1, k) * param.band_weights(i2, k)};
@@ -1084,6 +1091,14 @@ void SparseFormulation::addOutputCostMatrix(const Ref<const MatrixXd>& C,
                   input_param_.coefficientIndex(
                       ch2, param.band_start(k) + i2)) += w * G_uu_(ch1, ch2);
       }
+  }
+  P_state_.stale = false;
+  P_state_.written = true;
+  if (!with_inputs)
+    return;
+  P_cross_.stale = false;
+  P_cross_.written = true;
+
   for (Index i{0}; i < P_output_ctrl_.size(); ++i) {
     double& value{P_output_c_(P_output_ctrl_.row(i), P_output_ctrl_.col(i))};
     P_output_ctrl_values_(i) = value;
@@ -1092,38 +1107,37 @@ void SparseFormulation::addOutputCostMatrix(const Ref<const MatrixXd>& C,
   addControlMatrix(P_output_ctrl_, P_output_ctrl_values_);
 }
 
-void SparseFormulation::addOutputCostVector(const Ref<const MatrixXd>& C,
-                                            const Ref<const MatrixXd>& D,
-                                            const Ref<const VectorXd>& W,
-                                            const Ref<const VectorXd>& r,
-                                            const Ref<const VectorXd>& x0)
+void SparseFormulation::addOutputCostVector(const MPCData& d)
 {
-  // with e_k = W (C x_0 - r_0) for k = 0 and -W r_k for k >= 1: C^T e_k on
-  // x_k (k >= 1) and Psi_k^T D^T e_k on the control points
+  // with e_k = W (C_0 x_0 - r_0) for k = 0 and -W r_k for k >= 1: C_k^T e_k
+  // on x_k (k >= 1) and Psi_k^T D_k^T e_k on the control points
   const Parameterization& param{input_param_.parameterization()};
-  const Index p{C.rows()};
+  const Index p{d.Cy.rows()};
+  const bool with_inputs{d.Dy.size() != 0}; // not OutputCostMode::States
   output_q_c_.setZero();
   startPartialWrite(q_state_, qp_.q.segment(nc_, nx_));
   for (int k{0}; k < T_; ++k) {
+    const auto C{d.C(k)};
     VectorXd& e_k{output_r_weighted_};
     if (k == 0) {
-      e_k.noalias() = C * x0;
-      e_k -= r.head(p);
+      e_k.noalias() = C * d.x0;
+      e_k -= d.y_ref.head(p);
     } else {
-      e_k = -r.segment(k * p, p);
+      e_k = -d.y_ref.segment(k * p, p);
     }
-    e_k.array() *= W.array();
+    e_k.array() *= d.W_diag.array();
     if (k >= 1)
       qp_.q.segment(nc_ + (k - 1) * n_, n_).noalias() += C.transpose() * e_k;
-    if (D.size() == 0)
-      continue; // OutputCostMode::States
+    if (!with_inputs)
+      continue;
+    const auto D{d.D(k)};
     for (int i{0}; i < param.band_width; ++i)
       for (int ch{0}; ch < m_; ++ch)
         output_q_c_(
             input_param_.coefficientIndex(ch, param.band_start(k) + i)) +=
             param.band_weights(i, k) * D.col(ch).dot(e_k);
   }
-  if (D.size() != 0)
+  if (with_inputs)
     addControlLinear(output_q_c_);
 }
 
@@ -1265,8 +1279,10 @@ bool TimeVaryingSparseFormulation::modelWithinTrackedEntries(
           || everyBlockZeroOutside(d.Ad, d.Ad.rows(), model_entries_.Ad))
          && (model_entries_.Bd_full
              || everyBlockZeroOutside(d.Bd, d.B_cols, model_entries_.Bd))
-         && (model_entries_.C_full || zeroOutside(d.C, model_entries_.C))
-         && (model_entries_.D_full || zeroOutside(d.D, model_entries_.D));
+         && (model_entries_.C_full
+             || everyBlockZeroOutside(d.Cy, d.Ad.rows(), model_entries_.C))
+         && (model_entries_.D_full
+             || everyBlockZeroOutside(d.Dy, d.B_cols, model_entries_.D));
 }
 
 void TimeVaryingSparseFormulation::setVaryingDynamicsMatrixBlocks(

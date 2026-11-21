@@ -267,3 +267,93 @@ def test_empty_model_matches_the_stored_model(model):
     # each call allocates new arrays
     A2 = mpc.emptyModel()[0]
     assert not np.shares_memory(A, A2)
+
+
+def test_varying_outputs_match_state_cost():
+    # C_k = A_k, D_k = B_k, and y_ref,k = x_ref - w_k track x_{k+1} with W = Q
+    A, B, W = model_trajectory()
+    x_ref = np.array([1.0, 0.0])
+    states = build(ampc.ModelVariation.TimeVarying)
+    opts = ampc.Options(
+        input_cost=ampc.InputCostMode.ControlPoints,
+        state_cost=ampc.StateCostMode.Off,
+        output_cost=ampc.OutputCostMode.StatesAndInputs,
+        num_outputs=N,
+        model=ampc.ModelVariation.TimeVarying,
+    )
+    outputs = ampc.MPC(N, M, ampc.Parameterization.bspline(T, 2, NC), opts)
+    for mpc in (states, outputs):
+        mpc.setModelTrajectoryDiscrete(A, B, W)
+        mpc.setInputLimits(np.array([-1.0]), np.array([1.0]))
+        mpc.setInputWeights(np.array([0.01]))
+    states.setStateWeights(np.array([1.0, 0.1]), np.array([1.0, 0.1]))
+    states.setReferenceState(x_ref)
+    outputs.setOutputMatricesTrajectory(A, B)
+    outputs.setOutputWeights(np.array([1.0, 0.1]))
+    outputs.setReferenceOutputTrajectory(x_ref - W)
+    qp_states, qp_outputs = ampc.QuadraticProgram(), ampc.QuadraticProgram()
+    states.assembleQP(X0, qp_states)
+    outputs.assembleQP(X0, qp_outputs)
+    np.testing.assert_allclose(
+        qp_outputs.P.toarray(), qp_states.P.toarray(), atol=1e-12
+    )
+    np.testing.assert_allclose(qp_outputs.q, qp_states.q, atol=1e-12)
+
+
+def test_output_setters_store_each_step():
+    p = 2
+    opts = ampc.Options(
+        output_cost=ampc.OutputCostMode.StatesAndInputs,
+        num_outputs=p,
+        model=ampc.ModelVariation.TimeVarying,
+    )
+    mpc = ampc.MPC(N, M, ampc.Parameterization.bspline(T, 2, NC), opts)
+    rng = np.random.default_rng(0)
+    C, D = rng.standard_normal((T, p, N)), rng.standard_normal((T, p, M))
+    mpc.setOutputMatricesTrajectory(C, D)
+    np.testing.assert_array_equal(mpc.getOutputStateMatrix(), C)
+    np.testing.assert_array_equal(mpc.getOutputInputMatrix(), D)
+    mpc.setOutputMatrices(4, 2.0 * C[4])
+    Ck, Dk = mpc.getOutputMatrices(4)
+    np.testing.assert_array_equal(Ck, 2.0 * C[4])
+    np.testing.assert_array_equal(Dk, np.zeros((p, M)))
+    mpc.setOutputMatrices(5, C[0], D[0])
+    np.testing.assert_array_equal(mpc.getOutputMatrices(5)[1], D[0])
+    mpc.setOutputMatrices(C[1])  # every step
+    np.testing.assert_array_equal(mpc.getOutputStateMatrix(), np.stack([C[1]] * T))
+    with pytest.raises(ValueError):
+        mpc.setOutputMatrices(T, C[0])
+    with pytest.raises(ValueError):
+        mpc.setOutputMatricesTrajectory(C[:-1])
+
+    shared = ampc.MPC(
+        N,
+        M,
+        ampc.Parameterization.bspline(T, 2, NC),
+        ampc.Options(output_cost=ampc.OutputCostMode.StatesAndInputs, num_outputs=p),
+    )
+    assert shared.getOutputStateMatrix().shape == (p, N)
+    with pytest.raises(RuntimeError, match="Options::model"):
+        shared.setOutputMatrices(0, C[0])
+    with pytest.raises(RuntimeError, match="Options::model"):
+        shared.setOutputMatricesTrajectory(C, D)
+
+
+def test_outputs_of_the_states_have_no_d():
+    p = 2
+    opts = ampc.Options(
+        output_cost=ampc.OutputCostMode.States,
+        num_outputs=p,
+        model=ampc.ModelVariation.TimeVarying,
+    )
+    mpc = ampc.MPC(N, M, ampc.Parameterization.bspline(T, 2, NC), opts)
+    C = np.random.default_rng(1).standard_normal((T, p, N))
+    mpc.setOutputMatricesTrajectory(C)
+    mpc.setOutputMatrices(3, 2.0 * C[3])
+    Ck, Dk = mpc.getOutputMatrices(3)
+    np.testing.assert_array_equal(Ck, 2.0 * C[3])
+    assert Dk is None
+    with pytest.raises(RuntimeError, match="not StatesAndInputs"):
+        mpc.setOutputMatrices(0, C[0], np.zeros((p, M)))
+    with pytest.raises(RuntimeError, match="not StatesAndInputs"):
+        mpc.getOutputInputMatrix()

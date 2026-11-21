@@ -14,7 +14,7 @@ where $\bm{w}$ is the model offset.
 It holds everything that does not depend on the state or input, such as gravity, the operating point of an affine approximation, or a disturbance estimate (see [Modeling Patterns](modeling-patterns.md)).
 
 This is the default (`ModelVariation::TimeInvariant`).
-With `Options::model`, each horizon step can instead have its own offset $\bm{w}_k$ (`TimeVaryingOffset`) or its own model (`TimeVarying`), $\bm{x}_{k+1} = A_k \bm{x}_k + B_k \bm{u}_k + \bm{w}_k$ for $k = 0, \dots, T-1$; the rest of this page is unchanged with $A_k$, $B_k$, $\bm{w}_k$ in place of $A$, $B$, $\bm{w}$ (see [QP Formulation](qp-formulation.md)).
+With `Options::model`, each horizon step can instead have its own offset $\bm{w}_k$ (`TimeVaryingOffset`) or its own model (`TimeVarying`), $\bm{x}_{k+1} = A_k \bm{x}_k + B_k \bm{u}_k + \bm{w}_k$ for $k = 0, \dots, T-1$; the rest of this page is unchanged with $A_k$, $B_k$, $\bm{w}_k$ in place of $A$, $B$, $\bm{w}$ (see [QP Formulation](qp-formulation.md)), and with `TimeVarying` the output cost's $C_k$, $D_k$ in place of $C$, $D$ (see [Output Cost](#output-cost)).
 
 ## Base Problem
 
@@ -173,6 +173,12 @@ The states, inputs, and the model stay in absolute coordinates, as with the mode
 The output offset $\bm{w}_y$ only shifts the reference, since $\bm{y}_{\mathrm{ref}} - (C \bm{x} + D \bm{u} + \bm{w}_y) = (\bm{y}_{\mathrm{ref}} - \bm{w}_y) - (C \bm{x} + D \bm{u})$, so the output cost has no offset term: pass $\bm{y}_{\mathrm{ref}} - \bm{w}_y$ to `setReferenceOutput()`, or $\bm{y}_{\mathrm{ref},k} - \bm{w}_{y,k}$ for each step to `setReferenceOutputTrajectory()`, which only updates $\bm{q}$.
 With $D = 0$ (`States`), drop the $D$ terms.
 Update $C$ and $D$ with the model when the operating point changes, and initialize with a representative $C$ and $D$ whose entries are nonzero wherever they may become nonzero later (e.g. a Jacobian entry that is zero at some angle).
+
+**Time-varying outputs.**
+With a time-varying model (`ModelVariation::TimeVarying`), each step also has its own outputs, $\bm{y}_k = C_k \bm{x}_k + D_k \bm{u}_k$, e.g. the Jacobians of $h$ along the same predicted trajectory as $A_k$ and $B_k$.
+Set them with `setOutputMatrices(k, C)` or `setOutputMatricesTrajectory(C_traj)` (`States`), or with `setOutputMatrices(k, C, D)` or `setOutputMatricesTrajectory(C_traj, D_traj)` (`StatesAndInputs`); the setters without `k` set the same matrices at every step.
+Each step's offset $\bm{w}_{y,k}$ goes into its reference, $\bm{y}_{\mathrm{ref},k} - \bm{w}_{y,k}$.
+As for the model, the tracked entries of $C_k$ and $D_k$ are the union over every step at initialization, applied to every step, and a change of any step rebuilds the cost matrix.
 
 **A terminal output cost.**
 $\bm{x}_T$ has no input, so a terminal output cost $\lVert \bm{y}_{\mathrm{ref},T} - C \bm{x}_T \rVert^2_{W_{\mathrm{f}}}$, with any symmetric positive semidefinite $W_{\mathrm{f}}$, is the terminal state cost with $Q_{\mathrm{f}} = C^\T W_{\mathrm{f}} C$ and a reference $\bm{x}_{\mathrm{ref},T}$ that solves $C^\T W_{\mathrm{f}} C \, \bm{x}_{\mathrm{ref},T} = C^\T W_{\mathrm{f}} \bm{y}_{\mathrm{ref},T}$ (the least-squares solution of $W_{\mathrm{f}}^{1/2} C \bm{x} = W_{\mathrm{f}}^{1/2} \bm{y}_{\mathrm{ref},T}$ always does).

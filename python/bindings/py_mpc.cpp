@@ -164,6 +164,22 @@ static py::array_t<double> modelMatrices(const py::ssize_t steps,
   return zeros({steps, rows, cols}, {rows * cols, 1, rows});
 }
 
+// A copy of the stored output matrix C or D (side by side with
+// ModelVariation::TimeVarying) as a (rows, cols) matrix, or a
+// (T, rows, cols) array with step k at index k
+static py::array_t<double> outputMatrices(const ampc::MPC& self,
+                                          const Eigen::MatrixXd& M,
+                                          const py::ssize_t cols)
+{
+  if (self.getOptions().model != ampc::ModelVariation::TimeVarying)
+    return py::cast(M).cast<py::array_t<double>>();
+  const py::ssize_t rows{M.rows()};
+  py::array_t<double> arr{
+      zeros({self.getHorizonSteps(), rows, cols}, {rows * cols, 1, rows})};
+  std::copy_n(M.data(), M.size(), arr.mutable_data());
+  return arr;
+}
+
 static Eigen::Map<Eigen::VectorXd> stackedView(py::array_t<double>& arr)
 {
   return {arr.mutable_data(), static_cast<Eigen::Index>(arr.size())};
@@ -1355,7 +1371,8 @@ Ad and Bd: with the default ModelSparsity.InitialNonzeros, an entry of C or D
 that may become nonzero later must be nonzero when initializeSolver() is called
 (set a representative C and D before it, e.g. for Jacobians of a nonlinear
 output updated with the model). An output offset, as in an affine approximation
-C x + D u + w_y, is tracked by subtracting w_y from the references.
+C x + D u + w_y, is tracked by subtracting w_y from the references. With
+ModelVariation.TimeVarying, this sets the same C and D at every horizon step.
 
 Args:
     C: Output state matrix (num_outputs x state_dim).
@@ -1395,6 +1412,92 @@ Note:
     failures.
            )doc",
            py::arg("C"), py::arg("D"));
+  base.def("setOutputMatrices",
+           py::overload_cast<int, CMatRef>(&ampc::MPC::setOutputMatrices),
+           R"doc(
+Set the output state matrix C_k of horizon step k, with D_k = 0 with
+OutputCostMode.StatesAndInputs (ModelVariation.TimeVarying).
+
+As for the model, the tracked entries of C_k and D_k with
+ModelSparsity.InitialNonzeros are the union of every step's nonzero entries
+when initializeSolver() is called, and changing any step rebuilds the QP
+matrices in the next prepare() or solve().
+
+Args:
+    k: Horizon step (0 <= k < horizon_steps).
+    C: Output state matrix C_k (num_outputs x state_dim).
+
+Raises:
+    ValueError: If k is out of range or C has the wrong shape.
+    RuntimeError: If `output_cost` is Off, or unless Options.model is
+        ModelVariation.TimeVarying.
+           )doc",
+           py::arg("k"), py::arg("C"));
+  base.def(
+      "setOutputMatrices",
+      py::overload_cast<int, CMatRef, CMatRef>(&ampc::MPC::setOutputMatrices),
+      R"doc(
+Set the output matrices C_k and D_k of horizon step k
+(ModelVariation.TimeVarying; see the overload without D).
+
+Args:
+    k: Horizon step (0 <= k < horizon_steps).
+    C: Output state matrix C_k (num_outputs x state_dim).
+    D: Output input matrix D_k (num_outputs x input_dim).
+
+Raises:
+    ValueError: If k is out of range or a shape is wrong.
+    RuntimeError: Unless `output_cost` is StatesAndInputs and Options.model is
+        ModelVariation.TimeVarying.
+           )doc",
+      py::arg("k"), py::arg("C"), py::arg("D"));
+  base.def(
+      "setOutputMatricesTrajectory",
+      [](ampc::MPC& self, StepArray C_traj) {
+        const char* func{"setOutputMatricesTrajectory"};
+        const int p{self.getOptions().num_outputs}, n{self.getStateDim()},
+            T{self.getHorizonSteps()};
+        const StepStack C{C_traj, T, p, n, false, func, "C_traj"};
+        self.setOutputMatricesTrajectory(C.matrix());
+      },
+      R"doc(
+Set the output state matrix of every horizon step, with every D_k = 0 with
+OutputCostMode.StatesAndInputs (ModelVariation.TimeVarying), with step k at
+index k: C_traj[k] is C_k.
+
+Args:
+    C_traj: C_0, ..., C_{T-1} (T x num_outputs x state_dim).
+
+Raises:
+    ValueError: If the shape is wrong.
+    RuntimeError: If `output_cost` is Off, or unless Options.model is
+        ModelVariation.TimeVarying.
+      )doc",
+      py::arg("C_traj"));
+  base.def(
+      "setOutputMatricesTrajectory",
+      [](ampc::MPC& self, StepArray C_traj, StepArray D_traj) {
+        const char* func{"setOutputMatricesTrajectory"};
+        const int p{self.getOptions().num_outputs}, n{self.getStateDim()},
+            m{self.getInputDim()}, T{self.getHorizonSteps()};
+        const StepStack C{C_traj, T, p, n, false, func, "C_traj"};
+        const StepStack D{D_traj, T, p, m, false, func, "D_traj"};
+        self.setOutputMatricesTrajectory(C.matrix(), D.matrix());
+      },
+      R"doc(
+Set the output matrices of every horizon step (ModelVariation.TimeVarying), with
+step k at index k: C_traj[k] is C_k and D_traj[k] is D_k.
+
+Args:
+    C_traj: C_0, ..., C_{T-1} (T x num_outputs x state_dim).
+    D_traj: D_0, ..., D_{T-1} (T x num_outputs x input_dim).
+
+Raises:
+    ValueError: If a shape is wrong.
+    RuntimeError: Unless `output_cost` is StatesAndInputs and Options.model is
+        ModelVariation.TimeVarying.
+      )doc",
+      py::arg("C_traj"), py::arg("D_traj"));
   base.def("setOutputWeights", &ampc::MPC::setOutputWeights,
            R"doc(
 Set the weights W of the output cost, one per output. Defaults to ones.
@@ -2177,22 +2280,62 @@ q_u,k (zero until set).
 Raises:
     RuntimeError: If `use_linear_cost` is False.
       )doc");
-  base.def("getOutputStateMatrix", &ampc::MPC::getOutputStateMatrix,
-           py::return_value_policy::copy,
-           R"doc(
-Get the output state matrix C (zero until setOutputMatrices()).
+  base.def(
+      "getOutputStateMatrix",
+      [](const ampc::MPC& self) {
+        return outputMatrices(self, self.getOutputStateMatrix(),
+                              self.getStateDim());
+      },
+      R"doc(
+Get the output state matrix C (zero until setOutputMatrices()), or C_0, ...,
+C_{T-1} as a (T, num_outputs, state_dim) array with ModelVariation.TimeVarying.
 
 Raises:
     RuntimeError: If `output_cost` is Off.
-           )doc");
-  base.def("getOutputInputMatrix", &ampc::MPC::getOutputInputMatrix,
-           py::return_value_policy::copy,
-           R"doc(
-Get the output input matrix D (zero unless set with setOutputMatrices()).
+      )doc");
+  base.def(
+      "getOutputInputMatrix",
+      [](const ampc::MPC& self) {
+        return outputMatrices(self, self.getOutputInputMatrix(),
+                              self.getInputDim());
+      },
+      R"doc(
+Get the output input matrix D (zero unless set with setOutputMatrices()), or
+D_0, ..., D_{T-1} as a (T, num_outputs, input_dim) array with
+ModelVariation.TimeVarying.
 
 Raises:
     RuntimeError: If `output_cost` is not StatesAndInputs.
-           )doc");
+      )doc");
+  base.def(
+      "getOutputMatrices",
+      [](const ampc::MPC& self, const int k) -> py::tuple {
+        const int p{self.getOptions().num_outputs};
+        Eigen::MatrixXd C{p, self.getStateDim()};
+        if (self.getOptions().output_cost
+            != ampc::OutputCostMode::StatesAndInputs) {
+          self.getOutputMatrices(k, C);
+          return py::make_tuple(C, py::none());
+        }
+        Eigen::MatrixXd D{p, self.getInputDim()};
+        self.getOutputMatrices(k, C, D);
+        return py::make_tuple(C, D);
+      },
+      R"doc(
+Get the output matrices C_k and D_k of horizon step k, as last set (the shared C
+and D unless ModelVariation.TimeVarying).
+
+Args:
+    k: Horizon step (0 <= k < horizon_steps).
+
+Returns:
+    (C, D): C_k and D_k (None with OutputCostMode.States).
+
+Raises:
+    RuntimeError: If `output_cost` is Off.
+    ValueError: If k is out of range.
+      )doc",
+      py::arg("k"));
   base.def("getOutputWeights", &ampc::MPC::getOutputWeights,
            py::return_value_policy::copy,
            R"doc(

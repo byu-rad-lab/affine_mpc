@@ -1742,21 +1742,36 @@ class MPC:
         Get a copy of the options enabled at construction.
         """
 
-    def getOutputInputMatrix(
-        self,
-    ) -> typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, n]"]:
+    def getOutputInputMatrix(self) -> numpy.typing.NDArray[numpy.float64]:
         """
-        Get the output input matrix D (zero unless set with setOutputMatrices()).
+        Get the output input matrix D (zero unless set with setOutputMatrices()), or
+        D_0, ..., D_{T-1} as a (T, num_outputs, input_dim) array with
+        ModelVariation.TimeVarying.
 
         Raises:
             RuntimeError: If `output_cost` is not StatesAndInputs.
         """
 
-    def getOutputStateMatrix(
-        self,
-    ) -> typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, n]"]:
+    def getOutputMatrices(self, k: int) -> tuple:
         """
-        Get the output state matrix C (zero until setOutputMatrices()).
+        Get the output matrices C_k and D_k of horizon step k, as last set (the shared C
+        and D unless ModelVariation.TimeVarying).
+
+        Args:
+            k: Horizon step (0 <= k < horizon_steps).
+
+        Returns:
+            (C, D): C_k and D_k (None with OutputCostMode.States).
+
+        Raises:
+            RuntimeError: If `output_cost` is Off.
+            ValueError: If k is out of range.
+        """
+
+    def getOutputStateMatrix(self) -> numpy.typing.NDArray[numpy.float64]:
+        """
+        Get the output state matrix C (zero until setOutputMatrices()), or C_0, ...,
+        C_{T-1} as a (T, num_outputs, state_dim) array with ModelVariation.TimeVarying.
 
         Raises:
             RuntimeError: If `output_cost` is Off.
@@ -2888,7 +2903,8 @@ class MPC:
         that may become nonzero later must be nonzero when initializeSolver() is called
         (set a representative C and D before it, e.g. for Jacobians of a nonlinear
         output updated with the model). An output offset, as in an affine approximation
-        C x + D u + w_y, is tracked by subtracting w_y from the references.
+        C x + D u + w_y, is tracked by subtracting w_y from the references. With
+        ModelVariation.TimeVarying, this sets the same C and D at every horizon step.
 
         Args:
             C: Output state matrix (num_outputs x state_dim).
@@ -2932,6 +2948,97 @@ class MPC:
         Note:
             The QP is updated in the next prepare() or solve(), which report update
             failures.
+        """
+
+    @typing.overload
+    def setOutputMatrices(
+        self,
+        k: int,
+        C: typing.Annotated[
+            numpy.typing.NDArray[numpy.float64], "[m, n]", "flags.f_contiguous"
+        ],
+    ) -> None:
+        """
+        Set the output state matrix C_k of horizon step k, with D_k = 0 with
+        OutputCostMode.StatesAndInputs (ModelVariation.TimeVarying).
+
+        As for the model, the tracked entries of C_k and D_k with
+        ModelSparsity.InitialNonzeros are the union of every step's nonzero entries
+        when initializeSolver() is called, and changing any step rebuilds the QP
+        matrices in the next prepare() or solve().
+
+        Args:
+            k: Horizon step (0 <= k < horizon_steps).
+            C: Output state matrix C_k (num_outputs x state_dim).
+
+        Raises:
+            ValueError: If k is out of range or C has the wrong shape.
+            RuntimeError: If `output_cost` is Off, or unless Options.model is
+                ModelVariation.TimeVarying.
+        """
+
+    @typing.overload
+    def setOutputMatrices(
+        self,
+        k: int,
+        C: typing.Annotated[
+            numpy.typing.NDArray[numpy.float64], "[m, n]", "flags.f_contiguous"
+        ],
+        D: typing.Annotated[
+            numpy.typing.NDArray[numpy.float64], "[m, n]", "flags.f_contiguous"
+        ],
+    ) -> None:
+        """
+        Set the output matrices C_k and D_k of horizon step k
+        (ModelVariation.TimeVarying; see the overload without D).
+
+        Args:
+            k: Horizon step (0 <= k < horizon_steps).
+            C: Output state matrix C_k (num_outputs x state_dim).
+            D: Output input matrix D_k (num_outputs x input_dim).
+
+        Raises:
+            ValueError: If k is out of range or a shape is wrong.
+            RuntimeError: Unless `output_cost` is StatesAndInputs and Options.model is
+                ModelVariation.TimeVarying.
+        """
+
+    @typing.overload
+    def setOutputMatricesTrajectory(
+        self, C_traj: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]
+    ) -> None:
+        """
+        Set the output state matrix of every horizon step, with every D_k = 0 with
+        OutputCostMode.StatesAndInputs (ModelVariation.TimeVarying), with step k at
+        index k: C_traj[k] is C_k.
+
+        Args:
+            C_traj: C_0, ..., C_{T-1} (T x num_outputs x state_dim).
+
+        Raises:
+            ValueError: If the shape is wrong.
+            RuntimeError: If `output_cost` is Off, or unless Options.model is
+                ModelVariation.TimeVarying.
+        """
+
+    @typing.overload
+    def setOutputMatricesTrajectory(
+        self,
+        C_traj: typing.Annotated[numpy.typing.ArrayLike, numpy.float64],
+        D_traj: typing.Annotated[numpy.typing.ArrayLike, numpy.float64],
+    ) -> None:
+        """
+        Set the output matrices of every horizon step (ModelVariation.TimeVarying), with
+        step k at index k: C_traj[k] is C_k and D_traj[k] is D_k.
+
+        Args:
+            C_traj: C_0, ..., C_{T-1} (T x num_outputs x state_dim).
+            D_traj: D_0, ..., D_{T-1} (T x num_outputs x input_dim).
+
+        Raises:
+            ValueError: If a shape is wrong.
+            RuntimeError: Unless `output_cost` is StatesAndInputs and Options.model is
+                ModelVariation.TimeVarying.
         """
 
     def setOutputWeights(

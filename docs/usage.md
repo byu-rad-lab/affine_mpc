@@ -240,6 +240,7 @@ A setter used in a mode that does not allow it raises `std::logic_error` (`Runti
 The continuous offset setters reuse the discretization of the last `setModelContinuous2Discrete()` call, which only exists once when every step shares $A$ and $B$.
 `setModelTrajectoryContinuous2Discrete()` computes one matrix exponential per step with a shared `dt`.
 As with a time-invariant model, entries of $A_k$ and $B_k$ that may become nonzero later must be nonzero when `initializeSolver()` is called: the tracked entries are the union of the nonzeros over every step, applied to every step, so set a representative model trajectory before initializing (or use `ModelSparsity::Full` with the sparse formulation; see [Model Entries](concepts/runtime-updates.md#model-entries-initial-nonzeros-or-full)).
+With an output cost, `TimeVarying` also gives each step its own output matrices $C_k$, $D_k$, set with `setOutputMatrices(k, C[, D])` or `setOutputMatricesTrajectory(C_traj[, D_traj])` (`(T, n_y, n)` and `(T, n_y, m)` arrays in Python, side by side in C++; $D_k$ with `OutputCostMode::StatesAndInputs`), and they follow the same rule (see [Output Cost](concepts/problem-formulation.md#output-cost)).
 [Model Update Strategies](concepts/model-updates.md#time-varying-models) shows where a time-varying model fits in the control loop.
 
 The same discretization is available on its own as `Discretizer`, e.g. to simulate the plant or to discretize a model before passing it to several MPC objects:

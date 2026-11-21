@@ -202,6 +202,8 @@ struct MPCData
       A_stride{model == ModelVariation::TimeVarying ? state_dim : 0},
       B_stride{model == ModelVariation::TimeVarying ? input_dim : 0},
       w_stride{model == ModelVariation::TimeInvariant ? 0 : state_dim},
+      C_stride{model == ModelVariation::TimeVarying ? state_dim : 0},
+      D_stride{model == ModelVariation::TimeVarying ? input_dim : 0},
       B_cols{input_dim},
       wd_size{state_dim},
       Q_diag{Eigen::VectorXd::Ones(state_dim)},
@@ -227,9 +229,9 @@ struct MPCData
       q_u.setZero(input_dim * horizon_steps);
     }
     if (const int p{opts.num_outputs}; p > 0) {
-      C.setZero(p, state_dim);
+      Cy.setZero(p, Ad.cols());
       if (opts.output_cost == OutputCostMode::StatesAndInputs)
-        D.setZero(p, input_dim);
+        Dy.setZero(p, Bd.cols());
       W_diag.setOnes(p);
       y_ref.setZero(p * horizon_steps);
     }
@@ -291,6 +293,9 @@ struct MPCData
   /// The offset between consecutive steps' models in Ad's and Bd's columns
   /// and wd's entries: zero where every step shares one model or offset
   const Eigen::Index A_stride, B_stride, w_stride;
+  /// The offset between consecutive steps' output matrices in Cy's and Dy's
+  /// columns: zero where every step shares one
+  const Eigen::Index C_stride, D_stride;
   /// The columns of B (input_dim) and the size of w (state_dim)
   const Eigen::Index B_cols, wd_size;
 
@@ -324,11 +329,24 @@ struct MPCData
   /// linear cost on the states x_1, ..., x_T and the sampled inputs
   /// u_0, ..., u_{T-1}, stacked over the horizon (`use_linear_cost`)
   Eigen::VectorXd q_x, q_u;
-  /// output cost (`output_cost`): y_k = C x_k + D u_k (D empty with
-  /// OutputCostMode::States), its diagonal weights, and the references
+  /// output cost (`output_cost`): y_k = C_k x_k + D_k u_k, with C (p x n)
+  /// and D (p x m), or C_0, ..., C_{T-1} and D_0, ..., D_{T-1} side by side
+  /// with ModelVariation::TimeVarying (as Ad and Bd); D is empty with
+  /// OutputCostMode::States
+  Eigen::MatrixXd Cy, Dy;
+  /// the output cost's diagonal weights and the references
   /// y_ref,0, ..., y_ref,T-1 stacked
-  Eigen::MatrixXd C, D;
   Eigen::VectorXd W_diag, y_ref;
+
+  /// The output matrices C_k and D_k of step k (C and D themselves when they
+  /// are shared).
+  auto C(Eigen::Index k) const
+  {
+    return Cy.middleCols(k * C_stride, Ad.rows());
+  }
+  auto D(Eigen::Index k) const { return Dy.middleCols(k * D_stride, B_cols); }
+  auto C(Eigen::Index k) { return Cy.middleCols(k * C_stride, Ad.rows()); }
+  auto D(Eigen::Index k) { return Dy.middleCols(k * D_stride, B_cols); }
 
   Eigen::VectorXd x_ref; ///< stacked reference states over the horizon
   /// stacked reference control points (InputCostMode::ControlPoints)

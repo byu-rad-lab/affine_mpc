@@ -846,7 +846,8 @@ public:
    *   representative C and D before it, e.g. for Jacobians of a nonlinear
    *   output updated with the model). An output offset, as in an affine
    *   approximation C x + D u + w_y, is tracked by subtracting w_y from the
-   *   references.
+   *   references. With ModelVariation::TimeVarying, this sets the same C and
+   *   D at every horizon step.
    * @param C Output state matrix (num_outputs x state_dim).
    * @throws std::logic_error if `output_cost` is Off.
    * @throws std::invalid_argument if C has the wrong shape.
@@ -872,6 +873,79 @@ public:
    */
   void setOutputMatrices(const Eigen::Ref<const Eigen::MatrixXd>& C,
                          const Eigen::Ref<const Eigen::MatrixXd>& D);
+
+  /**
+   * @name Time-varying outputs
+   * Setters for one pair of output matrices per horizon step,
+   * `y_k = C_k x_k + D_k u_k` (k = 0, ..., T-1), with
+   * ModelVariation::TimeVarying, e.g. the Jacobians of a nonlinear output
+   * along a predicted trajectory, alongside the model's A_k and B_k. The
+   * setters above set the same C and D at every step in every mode.
+   *
+   * With ModelSparsity::InitialNonzeros, the tracked entries of C_k and D_k
+   * are the union of the nonzero entries over every step when
+   * initializeSolver() is called, and they apply to every step, as for the
+   * model. Changing any step rebuilds the QP matrices, as setOutputMatrices()
+   * does. An output offset w_y,k is tracked by subtracting it from the
+   * reference y_ref,k.
+   */
+  /// @{
+
+  /**
+   * @brief Set the output state matrix C_k of horizon step k, with D_k = 0
+   *   with OutputCostMode::StatesAndInputs (ModelVariation::TimeVarying).
+   * @param k Horizon step (0 <= k < horizon_steps).
+   * @param C Output state matrix C_k (num_outputs x state_dim).
+   * @throws std::invalid_argument if k is out of range or C has the wrong
+   *   shape.
+   * @throws std::logic_error if `output_cost` is Off, or unless
+   *   Options::model is ModelVariation::TimeVarying.
+   */
+  void setOutputMatrices(int k, const Eigen::Ref<const Eigen::MatrixXd>& C);
+
+  /**
+   * @brief Set the output matrices C_k and D_k of horizon step k
+   *   (ModelVariation::TimeVarying).
+   * @param k Horizon step (0 <= k < horizon_steps).
+   * @param C Output state matrix C_k (num_outputs x state_dim).
+   * @param D Output input matrix D_k (num_outputs x input_dim).
+   * @throws std::invalid_argument if k is out of range or a shape is wrong.
+   * @throws std::logic_error unless `output_cost` is StatesAndInputs and
+   *   Options::model is ModelVariation::TimeVarying.
+   */
+  void setOutputMatrices(int k,
+                         const Eigen::Ref<const Eigen::MatrixXd>& C,
+                         const Eigen::Ref<const Eigen::MatrixXd>& D);
+
+  /**
+   * @brief Set the output state matrix of every horizon step from stacked
+   *   matrices, with every D_k = 0 with OutputCostMode::StatesAndInputs
+   *   (ModelVariation::TimeVarying).
+   * @param C_traj C_0, ..., C_{T-1} side by side (num_outputs x
+   *   state_dim * horizon_steps).
+   * @throws std::invalid_argument if the shape is wrong.
+   * @throws std::logic_error if `output_cost` is Off, or unless
+   *   Options::model is ModelVariation::TimeVarying.
+   */
+  void
+  setOutputMatricesTrajectory(const Eigen::Ref<const Eigen::MatrixXd>& C_traj);
+
+  /**
+   * @brief Set the output matrices of every horizon step from stacked
+   *   matrices (ModelVariation::TimeVarying).
+   * @param C_traj C_0, ..., C_{T-1} side by side (num_outputs x
+   *   state_dim * horizon_steps).
+   * @param D_traj D_0, ..., D_{T-1} side by side (num_outputs x
+   *   input_dim * horizon_steps).
+   * @throws std::invalid_argument if a shape is wrong.
+   * @throws std::logic_error unless `output_cost` is StatesAndInputs and
+   *   Options::model is ModelVariation::TimeVarying.
+   */
+  void
+  setOutputMatricesTrajectory(const Eigen::Ref<const Eigen::MatrixXd>& C_traj,
+                              const Eigen::Ref<const Eigen::MatrixXd>& D_traj);
+
+  /// @}
 
   /**
    * @brief Set the weights W of the output cost, one per output. Defaults to
@@ -1458,17 +1532,42 @@ public:
   const Eigen::VectorXd& getLinearCostInputTrajectory() const;
 
   /**
-   * @brief Get the output state matrix C (zero until setOutputMatrices()).
+   * @brief Get the output state matrix C (zero until setOutputMatrices()), or
+   *   C_0, ..., C_{T-1} side by side with ModelVariation::TimeVarying.
    * @throws std::logic_error if `output_cost` is Off.
    */
   const Eigen::MatrixXd& getOutputStateMatrix() const;
 
   /**
    * @brief Get the output input matrix D (zero unless set with
-   *   setOutputMatrices()).
+   *   setOutputMatrices()), or D_0, ..., D_{T-1} side by side with
+   *   ModelVariation::TimeVarying.
    * @throws std::logic_error if `output_cost` is not StatesAndInputs.
    */
   const Eigen::MatrixXd& getOutputInputMatrix() const;
+
+  /**
+   * @brief Get the output state matrix C_k of horizon step k, as last set
+   *   (the shared C unless ModelVariation::TimeVarying).
+   * @param k Horizon step (0 <= k < horizon_steps).
+   * @param C Output for C_k (num_outputs x state_dim).
+   * @throws std::logic_error if `output_cost` is Off.
+   * @throws std::invalid_argument if k is out of range or the size is wrong.
+   */
+  void getOutputMatrices(int k, Eigen::Ref<Eigen::MatrixXd> C) const;
+
+  /**
+   * @brief Get the output matrices C_k and D_k of horizon step k, as last set
+   *   (the shared C and D unless ModelVariation::TimeVarying).
+   * @param k Horizon step (0 <= k < horizon_steps).
+   * @param C Output for C_k (num_outputs x state_dim).
+   * @param D Output for D_k (num_outputs x input_dim).
+   * @throws std::logic_error if `output_cost` is not StatesAndInputs.
+   * @throws std::invalid_argument if k is out of range or a size is wrong.
+   */
+  void getOutputMatrices(int k,
+                         Eigen::Ref<Eigen::MatrixXd> C,
+                         Eigen::Ref<Eigen::MatrixXd> D) const;
 
   /**
    * @brief Get the output weights (ones until setOutputWeights()).

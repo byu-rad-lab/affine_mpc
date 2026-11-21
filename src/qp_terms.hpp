@@ -224,11 +224,11 @@ public:
   }
   void updateMatrix(const MPCData& d, FormulationImpl& f, QP&) override
   {
-    f.addOutputCostMatrix(d.C, d.D, d.W_diag);
+    f.addOutputCostMatrix(d);
   }
   void updateVector(const MPCData& d, FormulationImpl& f, QP&) override
   {
-    f.addOutputCostVector(d.C, d.D, d.W_diag, d.y_ref, d.x0);
+    f.addOutputCostVector(d);
   }
 
 private:
