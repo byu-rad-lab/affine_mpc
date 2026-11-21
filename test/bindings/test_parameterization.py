@@ -201,7 +201,8 @@ def _custom_basis_mpc(formulation, param, opts):
     A = np.array([[0.0, 1.0], [-0.6, -0.1]])
     mpc.setModelContinuous2Discrete(A, np.array([0.0, 0.2]), np.zeros(2), 0.1)
     mpc.setInputLimits(np.array([0.0]), np.array([3.0]))
-    mpc.setWeights(np.array([1.0, 0.1]), np.array([1e-3]))
+    mpc.setStateWeights(np.array([1.0, 0.1]))
+    mpc.setInputWeights(np.array([1e-3]))
     mpc.setReferenceState(np.array([1.0, 0.0]))
     settings = ampc.OSQPSettings()
     settings.polishing = True

@@ -421,32 +421,7 @@ public:
       const Eigen::Ref<const Eigen::VectorXd>& wc);
 
   /**
-   * @brief Set state and input weights for the cost function.
-   *
-   *   The terminal state weight is also set to Q_diag (see
-   *   setStateWeights(Q_diag)). This method can only be called if
-   *   `input_cost` is not Off.
-   * @param Q_diag Vector for diagonal of state weight matrix (non-negative).
-   * @param R_diag Vector for diagonal of input weight matrix (non-negative).
-   */
-  void setWeights(const Eigen::Ref<const Eigen::VectorXd>& Q_diag,
-                  const Eigen::Ref<const Eigen::VectorXd>& R_diag);
-
-  /**
-   * @brief Set state, input, and terminal state weights for the cost function.
-   *
-   *   This method can only be called if `input_cost` is not Off.
-   * @param Q_diag Vector for diagonal of state weight matrix (non-negative).
-   * @param R_diag Vector for diagonal of input weight matrix (non-negative).
-   * @param Qf Terminal state weight, its diagonal or the full matrix (see
-   *   setStateWeightsTerminal()).
-   */
-  void setWeights(const Eigen::Ref<const Eigen::VectorXd>& Q_diag,
-                  const Eigen::Ref<const Eigen::VectorXd>& R_diag,
-                  const Eigen::Ref<const Eigen::MatrixXd>& Qf);
-
-  /**
-   * @brief Set only the state weights for the cost function.
+   * @brief Set the state weights Q of the state cost.
    *
    *   The terminal state weight is also set to Q_diag, replacing one set
    *   before, so call setStateWeightsTerminal() after this one for a different
@@ -459,7 +434,7 @@ public:
   void setStateWeights(const Eigen::Ref<const Eigen::VectorXd>& Q_diag);
 
   /**
-   * @brief Set only the state and terminal state weights for the cost function.
+   * @brief Set the state weights Q and the terminal state weight Q_f.
    * @param Q_diag Vector for diagonal of state weight matrix (non-negative).
    * @param Qf Terminal state weight, its diagonal or the full matrix (see
    *   setStateWeightsTerminal()).
@@ -500,7 +475,7 @@ public:
   void setStateWeightsTerminal(const Eigen::Ref<const Eigen::MatrixXd>& Qf);
 
   /**
-   * @brief Set only the input weights for the cost function.
+   * @brief Set the input weights R of the input cost.
    *
    *   This method can only be called if `input_cost` is not Off. The same
    *   R weights every control point (InputCostMode::ControlPoints) or every

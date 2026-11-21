@@ -674,44 +674,11 @@ Raises:
            )doc",
            py::arg("wc"));
 
-  base.def("setWeights",
-           py::overload_cast<const Eigen::Ref<const Eigen::VectorXd>&,
-                             const Eigen::Ref<const Eigen::VectorXd>&>(
-               &ampc::MPC::setWeights),
-           R"doc(
-Set state and input weights for the cost function.
-
-The terminal state weight is also set to Q_diag (see setStateWeights(Q_diag)).
-This method can only be called if `input_cost` is not Off.
-
-Args:
-    Q_diag: Vector for diagonal of state weight matrix (non-negative).
-    R_diag: Vector for diagonal of input weight matrix (non-negative).
-      )doc",
-           py::arg("Q_diag"), py::arg("R_diag"));
-  base.def("setWeights",
-           py::overload_cast<const Eigen::Ref<const Eigen::VectorXd>&,
-                             const Eigen::Ref<const Eigen::VectorXd>&,
-                             const Eigen::Ref<const Eigen::MatrixXd>&>(
-               &ampc::MPC::setWeights),
-           R"doc(
-Set state, input, and terminal state weights for the cost function.
-
-This method can only be called if `input_cost` is not Off.
-
-Args:
-    Q_diag: Vector for diagonal of state weight matrix (non-negative).
-    R_diag: Vector for diagonal of input weight matrix (non-negative).
-    Qf: Terminal state weight, its diagonal or the full matrix (see
-        setStateWeightsTerminal()).
-      )doc",
-           py::arg("Q_diag"), py::arg("R_diag"), py::arg("Qf"));
-
   base.def("setStateWeights",
            py::overload_cast<const Eigen::Ref<const Eigen::VectorXd>&>(
                &ampc::MPC::setStateWeights),
            R"doc(
-Set only the state weights for the cost function.
+Set the state weights Q of the state cost.
 
 The terminal state weight is also set to Q_diag, replacing one set before, so
 call setStateWeightsTerminal() after this one for a different terminal weight.
@@ -731,7 +698,7 @@ Raises:
                              const Eigen::Ref<const Eigen::MatrixXd>&>(
                &ampc::MPC::setStateWeights),
            R"doc(
-Set only the state and terminal state weights for the cost function.
+Set the state weights Q and the terminal state weight Q_f.
 
 Args:
     Q_diag: Vector for diagonal of state weight matrix (non-negative).
@@ -774,7 +741,7 @@ Raises:
 
   base.def("setInputWeights", &ampc::MPC::setInputWeights,
            R"doc(
-Set only the input weights for the cost function.
+Set the input weights R of the input cost.
 
 This method can only be called if `input_cost` is not Off. The same R weights
 every control point (InputCostMode.ControlPoints) or every sampled input

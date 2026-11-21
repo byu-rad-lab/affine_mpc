@@ -392,7 +392,8 @@ u_ss = np.linalg.lstsq(B[:, None], -(A @ x_ref + w), rcond=None)[0]  # [3.0]
 
 mpc.setModelContinuous2Discrete(A, B, w + B * u_ss[0], ts)  # offset w + B u_ss
 mpc.setInputLimits(u_min - u_ss, u_max - u_ss)  # limits on u - u_ss
-mpc.setWeights(np.array([1.0, 0.1]), np.array([1e-3]))  # R weights the coefficients
+mpc.setStateWeights(np.array([1.0, 0.1]))
+mpc.setInputWeights(np.array([1e-3]))  # R weights the coefficients
 mpc.setReferenceState(x_ref)  # coefficient reference stays at zero
 mpc.initializeSolver()
 

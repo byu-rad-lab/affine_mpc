@@ -125,7 +125,8 @@ TEST(MPCTester, givenConfiguration_GettersReturnSetValues)
   EXPECT_TRUE(base.getPreviousInput().isZero());
 
   const Vector2d Q{1.0, 2.0}, Qf{3.0, 4.0}, R{0.5, 0.6};
-  base.setWeights(Q, R, Qf);
+  base.setStateWeights(Q, Qf);
+  base.setInputWeights(R);
   ASSERT_TRUE(expectEigenNear(base.getStateWeights(), Q, 0.0));
   ASSERT_TRUE(expectEigenNear(base.getStateWeightsTerminal(),
                               MatrixXd{Qf.asDiagonal()}, 0.0));
@@ -227,10 +228,6 @@ TEST(MPCTester, givenSetters_MarkTheirChangeCategoriesOnly)
               "setStateWeights(Q, Qf)");
   expectMarks([&] { base.setInputWeights(v1); }, DataChange::Weights,
               "setInputWeights");
-  expectMarks([&] { base.setWeights(v2, v1); }, DataChange::Weights,
-              "setWeights");
-  expectMarks([&] { base.setWeights(v2, v1, v2); }, DataChange::Weights,
-              "setWeights(Q, R, Qf)");
   expectMarks([&] { base.setStateWeightsTerminal(v2); }, DataChange::Weights,
               "setStateWeightsTerminal");
   expectMarks([&] { base.setReferenceState(v2); }, DataChange::References,
@@ -728,14 +725,6 @@ TEST(MPCTester, givenInputWeights_StacksThemOverControlPoints)
   mpc.setInputWeights(R);
   EXPECT_TRUE(
       expectEigenNear(R_bar, sparseCostDiagonal(mpc, "control_points"), 1e-15));
-
-  // through setWeights too, with and without Qf
-  mpc.setWeights(Vector2d::Ones(), 2.0 * R);
-  EXPECT_TRUE(expectEigenNear(
-      2.0 * R_bar, sparseCostDiagonal(mpc, "control_points"), 1e-15));
-  mpc.setWeights(Vector2d::Ones(), 3.0 * R, Vector2d::Ones());
-  EXPECT_TRUE(expectEigenNear(
-      3.0 * R_bar, sparseCostDiagonal(mpc, "control_points"), 1e-15));
 }
 
 TEST(MPCTester, givenInvalidStateDim_Throws)
@@ -840,7 +829,8 @@ TEST(MPCTester, givenTrajectoryInputCost_SettersMarkTheirChangeCategoriesOnly)
   base.setInputWeights(v1);
   EXPECT_EQ(base.getPendingChanges(), DataChange::Weights);
   base.applyChanges();
-  base.setWeights(Vector2d::Ones(), v1);
+  base.setStateWeights(Vector2d::Ones());
+  base.setInputWeights(v1);
   EXPECT_EQ(base.getPendingChanges(), DataChange::Weights);
   base.applyChanges();
   base.setReferenceInput(v1);

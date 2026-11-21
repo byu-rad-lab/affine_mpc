@@ -730,16 +730,19 @@ TEST(ConsistencyTester, givenZeroWeightsAtInit_SparseMPCAppliesLaterWeights)
 
   ampc::MPC late{n, m, param, opts, ampc::Formulation::Sparse};
   configureMsd(late, opts);
-  late.setWeights(Vector2d{1, 0}, VectorXd::Zero(m));
+  late.setStateWeights(Vector2d{1, 0});
+  late.setInputWeights(VectorXd::Zero(m));
   ASSERT_TRUE(late.initializeSolver(settings));
 
   const Vector2d Q{1, 0.5};
   const VectorXd R{VectorXd::Constant(m, 1e-2)};
-  late.setWeights(Q, R);
+  late.setStateWeights(Q);
+  late.setInputWeights(R);
 
   ampc::MPC reference{n, m, param, opts, ampc::Formulation::Sparse};
   configureMsd(reference, opts);
-  reference.setWeights(Q, R);
+  reference.setStateWeights(Q);
+  reference.setInputWeights(R);
   ASSERT_TRUE(reference.initializeSolver(settings));
 
   const Vector2d x0{0.5, -0.2};
@@ -1024,7 +1027,8 @@ TEST(ConsistencyTester, askedForQPCostMatrix_ReflectsLastSolve)
   // sparse: P is diagonal with R on the control points and Q on the states
   ampc::MPC sparse{n, m, param, opts, ampc::Formulation::Sparse};
   configureMsd(sparse, opts);
-  sparse.setWeights(Q, R);
+  sparse.setStateWeights(Q);
+  sparse.setInputWeights(R);
   ASSERT_TRUE(sparse.initializeSolver());
 
   const int ctrls_dim{m * nc}, x_traj_dim{n * T};
@@ -1041,7 +1045,8 @@ TEST(ConsistencyTester, askedForQPCostMatrix_ReflectsLastSolve)
   // solve after a weight change
   ampc::MPC condensed{n, m, param, opts};
   configureMsd(condensed, opts);
-  condensed.setWeights(Q, R);
+  condensed.setStateWeights(Q);
+  condensed.setInputWeights(R);
   ASSERT_TRUE(condensed.initializeSolver());
   ASSERT_EQ(condensed.solve(x0), ampc::SolveStatus::Success);
 
@@ -1382,7 +1387,8 @@ TEST(ConsistencyTester, givenClosedLoopSimulation_ConvergesToReference)
     setMsdModel(mpc);
     mpc.setInputLimits(VectorXd::Constant(m, -5.0), VectorXd::Constant(m, 5.0));
     mpc.setSlewRateInitial(VectorXd::Constant(m, 1.0));
-    mpc.setWeights(Vector2d{10.0, 1.0}, VectorXd::Constant(m, 1e-3));
+    mpc.setStateWeights(Vector2d{10.0, 1.0});
+    mpc.setInputWeights(VectorXd::Constant(m, 1e-3));
     mpc.setReferenceState(x_ref);
     mpc.setReferenceInput(VectorXd::Constant(m, 3.0)); // holds x = x_ref
     ASSERT_TRUE(mpc.initializeSolver());
@@ -1457,7 +1463,8 @@ TEST(ConsistencyTester, givenNoActiveConstraints_SolutionMatchesLeastSquares)
     mpc.setModelDiscrete(A, B, w);
     const double inf{std::numeric_limits<double>::infinity()};
     mpc.setInputLimits(VectorXd::Constant(m, -inf), VectorXd::Constant(m, inf));
-    mpc.setWeights(Q, R, Qf);
+    mpc.setStateWeights(Q, Qf);
+    mpc.setInputWeights(R);
     mpc.setReferenceStateTrajectory(x_ref);
     mpc.setReferenceInputControlPoints(c_ref);
     auto settings{ampc::OSQPSolver::getRecommendedSettings(true)};

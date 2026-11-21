@@ -76,7 +76,8 @@ void configure(ampc::MPC& mpc)
   mpc.setInputLimits(Vector2d::Constant(-1.0), Vector2d::Constant(1.0));
   mpc.setStateLimits(Vector4d::Constant(-3.0), Vector4d::Constant(3.0));
   mpc.setSlewRateInitial(Vector2d::Constant(0.5));
-  mpc.setWeights(Vector4d{10.0, 1.0, 10.0, 1.0}, Vector2d::Constant(0.1));
+  mpc.setStateWeights(Vector4d{10.0, 1.0, 10.0, 1.0});
+  mpc.setInputWeights(Vector2d::Constant(0.1));
   mpc.setReferenceState(Vector4d{1.0, 0.0, -0.5, 0.0});
 }
 

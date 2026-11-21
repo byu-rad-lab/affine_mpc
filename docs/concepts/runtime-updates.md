@@ -177,8 +177,8 @@ Entries related to optional constraints assume the corresponding constraint fami
 | $\bm{w}$ only                                    | `setModelOffsetDiscrete()`, `setModelOffsetContinuous2Discrete()` |
 | $\bm{x}_{\mathrm{ref}}$                          | `setReferenceState()`, `setReferenceStateTrajectory()`    |
 | $\bm{c}_{\mathrm{ref}}$ or $\bm{u}_{\mathrm{ref}}$   | `setReferenceInput()`, `setReferenceInputControlPoints()`, `setReferenceInputTrajectory()` |
-| $Q$, $Q_{\mathrm{f}}$                                | `setWeights()`, `setStateWeights()`, `setStateWeightsTerminal()` |
-| $R$                                                  | `setWeights()`, `setInputWeights()`                       |
+| $Q$, $Q_{\mathrm{f}}$                                | `setStateWeights()`, `setStateWeightsTerminal()` |
+| $R$                                                  | `setInputWeights()`                                       |
 | $R_\Delta$                                           | `setInputRateWeights()`                                   |
 | $\bm{q}_{x}$, $\bm{q}_{u}$                            | `setLinearCostState()`, `setLinearCostInput()`, and their `*Trajectory()` forms |
 | $C$, $D$, $W$                                        | `setOutputMatrices()`, `setOutputWeights()`               |
@@ -207,7 +207,7 @@ The categories differ in cost:
 | Initial state $\bm{x}_0$ | `solve()` | $\bm{v}$, $q$, state-limit and constraint bounds | first dynamics-row bounds, general constraint bounds | No |
 | Model offset $\bm{w}$ | `setModelOffset*()` | $\bm{v}$, $q$, state-limit and constraint bounds | dynamics-row bounds | No |
 | Model $A$, $B$ | `setModelDiscrete()`, `setModelContinuous2Discrete()` | $S$, $P$, state-bound and constraint rows of $A_\mathrm{qp}$ | dynamics blocks of $A_\mathrm{qp}$ | Yes |
-| Weights | `setWeights()`, `setStateWeights()`, `setStateWeightsTerminal()`, `setInputWeights()`, `setInputRateWeights()`, `setStateBoundPenalties()`, `setGeneralConstraintPenalties()`, `setTerminalConstraintPenalties()`, `setOutputMatrices()`, `setOutputWeights()` | $P$, $q$ | weight blocks of $P$, $q$ | Yes |
+| Weights | `setStateWeights()`, `setStateWeightsTerminal()`, `setInputWeights()`, `setInputRateWeights()`, `setStateBoundPenalties()`, `setGeneralConstraintPenalties()`, `setTerminalConstraintPenalties()`, `setOutputMatrices()`, `setOutputWeights()` | $P$, $q$ | weight blocks of $P$, $q$ | Yes |
 | References and linear costs | `setReference*()`, `setLinearCost*()` | $q$ | $q$ | No |
 | Limits and slew rates | `setInputLimits()`, `setStateLimits()`, `setSlewRate()`, `setSlewRateInitial()`, constraint bounds | $\bm{\ell}$, $\bm{\upsilon}$ | $\bm{\ell}$, $\bm{\upsilon}$ | No |
 | Constraint matrices $H_x$, $H_u$, $H_\mathrm{f}$ | `setGeneralConstraints*()`, `setTerminalConstraints*()` | constraint rows of $A_\mathrm{qp}$ (with $S$) and their bounds | constraint rows of $A_\mathrm{qp}$, general constraint bounds | Yes |

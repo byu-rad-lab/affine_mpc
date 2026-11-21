@@ -95,7 +95,8 @@ TEST(TerminalWeightTester, givenQfInEverySetter_SetsIt)
   mpc.setStateWeights(Q2, Qf);
   EXPECT_TRUE(expectEigenNear(mpc.getStateWeights(), VectorXd{Q2}, 0.0));
   EXPECT_TRUE(expectEigenNear(mpc.getStateWeightsTerminal(), Qf, 0.0));
-  mpc.setWeights(Q_diag, VectorXd::Constant(m, 2 * r), Vector2d{3.0, 4.0});
+  mpc.setStateWeights(Q_diag, Vector2d{3.0, 4.0});
+  mpc.setInputWeights(VectorXd::Constant(m, 2 * r));
   EXPECT_TRUE(expectEigenNear(mpc.getStateWeights(), VectorXd{Q_diag}, 0.0));
   EXPECT_TRUE(expectEigenNear(mpc.getInputWeights(),
                               VectorXd::Constant(m, 2 * r), 0.0));

@@ -127,8 +127,6 @@ TEST(StateCostModeTester, givenOff_TerminalWeightDefaultsToZero)
   EXPECT_THROW(off.setStateWeights(Vector3d::Ones()), std::logic_error);
   EXPECT_THROW(off.setStateWeights(Vector3d::Ones(), Vector3d::Ones()),
                std::logic_error);
-  EXPECT_THROW(off.setWeights(Vector3d::Ones(), Vector2d::Ones()),
-               std::logic_error);
   EXPECT_THROW((void)off.getStateWeights(), std::logic_error);
   off.setStateWeightsTerminal(Vector3d::Ones()); // still allowed
 }

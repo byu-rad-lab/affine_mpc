@@ -873,21 +873,6 @@ void MPC::setModelOffsetContinuous2Discrete(const Ref<const VectorXd>& wc)
   pending_ |= DataChange::ModelOffset;
 }
 
-void MPC::setWeights(const Ref<const VectorXd>& Q_diag,
-                     const Ref<const VectorXd>& R_diag)
-{
-  setStateWeights(Q_diag);
-  setInputWeights(R_diag);
-}
-
-void MPC::setWeights(const Ref<const VectorXd>& Q_diag,
-                     const Ref<const VectorXd>& R_diag,
-                     const Ref<const MatrixXd>& Qf)
-{
-  setStateWeights(Q_diag, Qf);
-  setInputWeights(R_diag);
-}
-
 void MPC::setStateWeights(const Ref<const VectorXd>& Q_diag)
 {
   requireStateCost("setStateWeights");

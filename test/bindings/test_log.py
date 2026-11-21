@@ -64,7 +64,8 @@ def _make_mpc(input_cost=ampc.InputCostMode.ControlPoints):
     )
     mpc.setInputLimits(np.array([-1.0]), np.array([1.0]))
     if input_cost != ampc.InputCostMode.Off:
-        mpc.setWeights(np.array([1.0, 0.1]), np.array([1e-3]))
+        mpc.setStateWeights(np.array([1.0, 0.1]))
+        mpc.setInputWeights(np.array([1e-3]))
     else:
         mpc.setStateWeights(np.array([1.0, 0.1]))
     mpc.setReferenceState(np.array([0.5, 0.0]))

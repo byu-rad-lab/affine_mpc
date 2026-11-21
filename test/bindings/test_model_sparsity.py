@@ -33,7 +33,8 @@ def build(formulation, init_tilt, **init_kwargs):
     mpc.setModelDiscrete(*model(init_tilt), np.zeros(N))
     mpc.setInputLimits(-np.ones(M), np.ones(M))
     mpc.setStateLimits(np.full(N, -3.0), np.full(N, 3.0))
-    mpc.setWeights(np.array([10.0, 1.0, 10.0, 1.0]), np.full(M, 0.1))
+    mpc.setStateWeights(np.array([10.0, 1.0, 10.0, 1.0]))
+    mpc.setInputWeights(np.full(M, 0.1))
     mpc.setReferenceState(np.array([1.0, 0.0, -0.5, 0.0]))
     settings = ampc.OSQPSettings()
     settings.eps_abs = settings.eps_rel = 1e-9

@@ -36,7 +36,8 @@ protected:
     mpc_->setModelContinuous2Discrete(A, B, w, 0.1);
     mpc_->setInputLimits(Eigen::VectorXd::Constant(m, -1),
                          Eigen::VectorXd::Constant(m, 1));
-    mpc_->setWeights(Eigen::VectorXd::Ones(n), Eigen::VectorXd::Ones(m));
+    mpc_->setStateWeights(Eigen::VectorXd::Ones(n));
+    mpc_->setInputWeights(Eigen::VectorXd::Ones(m));
     mpc_->setReferenceState(Eigen::VectorXd::Zero(n));
 
     ASSERT_TRUE(mpc_->initializeSolver());

@@ -32,8 +32,10 @@ def test_mpc_interface():
         x_next = mpc.propagateModel(x=np.zeros(n), u=np.ones(m))
         mpc.propagateModel(x=np.zeros(n), u=np.ones(m), x_next=x_next)
 
-        mpc.setWeights(Q_diag=np.ones(n), R_diag=np.ones(m))
-        mpc.setWeights(Q_diag=np.ones(n), R_diag=np.ones(m), Qf=np.ones(n))
+        mpc.setStateWeights(np.ones(n))
+        mpc.setInputWeights(np.ones(m))
+        mpc.setStateWeights(np.ones(n), np.ones(n))
+        mpc.setInputWeights(np.ones(m))
         mpc.setStateWeights(Q_diag=np.ones(n))
         mpc.setStateWeights(Q_diag=np.ones(n), Qf=np.ones(n))
         mpc.setStateWeightsTerminal(Qf=np.ones(n))
@@ -113,16 +115,15 @@ def test_mpc_getters_return_set_values():
     assert np.all(mpc.getSlewRate() == np.inf)
 
     Q, Qf, R = np.array([1.0, 2.0]), np.array([3.0, 4.0]), np.array([0.5, 0.6])
-    mpc.setWeights(Q_diag=Q, R_diag=R, Qf=Qf)
+    mpc.setStateWeights(Q, Qf)
+    mpc.setInputWeights(R)
     np.testing.assert_array_equal(mpc.getStateWeights(), Q)
-    # the 3-argument setWeights used to drop Qf_diag
     np.testing.assert_array_equal(mpc.getStateWeightsTerminal(), np.diag(Qf))
     np.testing.assert_array_equal(mpc.getInputWeights(), R)
     # Qf is its diagonal, as an (n,) or (n, 1) array, or the full matrix
     for shape in [(n,), (n, 1)]:
         for i, set_Qf in enumerate(
             [
-                lambda Qf: mpc.setWeights(Q_diag=Q, R_diag=R, Qf=Qf),
                 lambda Qf: mpc.setStateWeights(Q_diag=Q, Qf=Qf),
                 lambda Qf: mpc.setStateWeightsTerminal(Qf=Qf),
             ]
@@ -143,9 +144,9 @@ def test_mpc_getters_return_set_values():
         mpc.setStateWeightsTerminal(np.array([[1.0, 2.0], [2.0, 1.0]]))
     with pytest.raises(ValueError, match=r"2x1 \(its diagonal\) or 2x2, got 1x2"):
         mpc.setStateWeightsTerminal(np.array([[3.0, 4.0]]))
-    with pytest.raises(TypeError):
-        mpc.setWeights(Q_diag=Q, Qf_diag=Qf, R_diag=R)  # renamed to Qf
-    mpc.setWeights(Q_diag=Q, R_diag=R, Qf=Qf)
+    assert not hasattr(mpc, "setWeights")  # one setter per weight
+    mpc.setStateWeights(Q, Qf)
+    mpc.setInputWeights(R)
 
     mpc.setInputLimits(u_min=-np.ones(m), u_max=np.ones(m))
     mpc.setStateLimits(x_min=-5 * np.ones(n), x_max=5 * np.ones(n))

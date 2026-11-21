@@ -777,7 +777,8 @@ void setConstrainedMsd(ampc::MPC& mpc)
 {
   mpc.setModelContinuous2Discrete(Matrix2d{{0, 1}, {-0.6, -0.1}},
                                   Vector2d{0, 0.2}, Vector2d::Zero(), 0.1);
-  mpc.setWeights(Vector2d{1, 0.1}, Matrix<double, 1, 1>{1e-3});
+  mpc.setStateWeights(Vector2d{1, 0.1});
+  mpc.setInputWeights(Matrix<double, 1, 1>{1e-3});
   mpc.setInputRateWeights(Matrix<double, 1, 1>{1e-2});
   mpc.setReferenceState(Vector2d{1, 0});
   mpc.setReferenceInput(Matrix<double, 1, 1>{3});

@@ -335,30 +335,20 @@ With input cost:
 === "Python"
 
     ```python
-    # set together
-    mpc.setWeights(Q_diag, R_diag, Qf)
-    mpc.setWeights(Q_diag, R_diag)  # Qf = Q
-
-    # OR set individually
-    mpc.setStateWeights(Q_diag, Qf)
+    mpc.setStateWeights(Q_diag, Qf)  # or setStateWeights(Q_diag): Qf = Q
     mpc.setInputWeights(R_diag)
     ```
 
 === "C++"
 
     ```cpp
-    // set together
-    mpc.setWeights(Q_diag, R_diag, Qf);
-    mpc.setWeights(Q_diag, R_diag); // Qf = Q
-
-    // OR set individually
-    mpc.setStateWeights(Q_diag, Qf);
+    mpc.setStateWeights(Q_diag, Qf); // or setStateWeights(Q_diag): Qf = Q
     mpc.setInputWeights(R_diag);
     ```
 
 The terminal weight `Qf` is either its diagonal (a vector of size $n$) or the full $n \times n$ matrix, which may be dense, such as the solution of the discrete algebraic Riccati equation (see [Terminal Cost](concepts/problem-formulation.md#terminal-cost)).
 `setStateWeightsTerminal()` sets it alone, keeping $Q$.
-`setStateWeights(Q_diag)` and `setWeights(Q_diag, R_diag)` reset it to $Q$, so call `setStateWeightsTerminal()` after them:
+`setStateWeights(Q_diag)` resets it to $Q$, so call `setStateWeightsTerminal()` after it:
 
 === "Python"
 

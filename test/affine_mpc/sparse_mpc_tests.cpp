@@ -354,7 +354,8 @@ TEST(SparseMPCProtectedTester,
       n, m, ampc::Parameterization::linearInterp(T, nc),
       ampc::Options{.input_cost = ampc::InputCostMode::ControlPoints}};
   mpc.setModel();
-  mpc.setWeights(Vector2d{1.0, 0.0}, VectorXd::Zero(m));
+  mpc.setStateWeights(Vector2d{1.0, 0.0});
+  mpc.setInputWeights(VectorXd::Zero(m));
   mpc.setInputLimits(VectorXd::Constant(m, -1.0), VectorXd::Constant(m, 1.0));
 
   // initializeSolver() hands OSQP the weights as set: the zero weights are in
@@ -364,7 +365,8 @@ TEST(SparseMPCProtectedTester,
   P_expected.diagonal().tail(n * T) = Vector2d{1.0, 0.0}.replicate(T, 1);
   ASSERT_TRUE(expectEigenNear(mpc.getP(), P_expected, 0.0));
 
-  mpc.setWeights(Vector2d{1.0, 2.0}, VectorXd::Constant(m, 0.5));
+  mpc.setStateWeights(Vector2d{1.0, 2.0});
+  mpc.setInputWeights(VectorXd::Constant(m, 0.5));
   ASSERT_EQ(mpc.prepare(), ampc::SolveStatus::Success);
   P_expected.diagonal().head(m * nc).setConstant(0.5);
   P_expected.diagonal().tail(n * T) = Vector2d{1.0, 2.0}.replicate(T, 1);
@@ -387,7 +389,8 @@ TEST(SparseMPCProtectedTester, givenInputCost_FormsCorrectCostTerms)
   const VectorXd R_diag = VectorXd::Constant(m, 0.5);
   const VectorXd u_goal = VectorXd::Constant(m, 2.0);
   const Vector2d x_goal_step{1.0, 0.1};
-  mpc.setWeights(Q_diag, R_diag);
+  mpc.setStateWeights(Q_diag);
+  mpc.setInputWeights(R_diag);
   mpc.setReferenceInput(u_goal);
   mpc.setReferenceState(x_goal_step);
 
@@ -425,7 +428,8 @@ TEST(SparseMPCProtectedTester,
   const VectorXd R_diag = VectorXd::Constant(m, 0.5);
   const Vector2d x_goal_step{1.0, 0.1};
   const VectorXd u_goal = VectorXd::Constant(m, 2.0);
-  mpc.setWeights(Q_diag, R_diag);
+  mpc.setStateWeights(Q_diag);
+  mpc.setInputWeights(R_diag);
   mpc.setReferenceState(x_goal_step);
   mpc.setReferenceInput(u_goal);
   mpc.setInputLimits(VectorXd::Constant(m, -10.0), VectorXd::Constant(m, 10.0));
@@ -439,7 +443,8 @@ TEST(SparseMPCProtectedTester,
   const VectorXd R_diag2 = VectorXd::Constant(m, 4.0);
   const Vector2d x_goal_step2{0.5, -0.5};
   const VectorXd u_goal2 = VectorXd::Constant(m, 0.5);
-  mpc.setWeights(Q_diag2, R_diag2);    // marks Weights
+  mpc.setStateWeights(Q_diag2);
+  mpc.setInputWeights(R_diag2);        // marks Weights
   mpc.setReferenceState(x_goal_step2); // marks References
   mpc.setReferenceInput(u_goal2);      // marks References
 
@@ -471,7 +476,8 @@ TEST(SparseMPCProtectedTester, initializedAndAskedToSolve_SolvesCorrectly)
 
   Vector2d Q_diag{1.0, 0.1};
   VectorXd R_diag = VectorXd::Constant(m, 1e-4);
-  mpc.setWeights(Q_diag, R_diag);
+  mpc.setStateWeights(Q_diag);
+  mpc.setInputWeights(R_diag);
 
   Vector2d x_goal{1.0, 0.0};
   mpc.setReferenceState(x_goal);
@@ -515,7 +521,8 @@ TEST(SparseMPCProtectedTester, initializedAndAskedToSolve_RespectsSlewRate)
 
   Vector2d Q_diag{1.0, 0.11};
   VectorXd R_diag = VectorXd::Constant(m, 1e-4);
-  mpc.setWeights(Q_diag, R_diag);
+  mpc.setStateWeights(Q_diag);
+  mpc.setInputWeights(R_diag);
 
   Vector2d x_goal{1.0, 0.0};
   mpc.setReferenceState(x_goal);
@@ -555,7 +562,8 @@ TEST(SparseMPCProtectedTester, initializedAndAskedToSolve_RespectsStateBounds)
                     .state_bounds = ampc::StateBoundMode::Hard}};
   mpc.setModel();
 
-  mpc.setWeights(Vector2d{1.0, 0.1}, VectorXd::Constant(m, 1e-4));
+  mpc.setStateWeights(Vector2d{1.0, 0.1});
+  mpc.setInputWeights(VectorXd::Constant(m, 1e-4));
   mpc.setReferenceState(Vector2d{1.0, 0.0});
   mpc.setInputLimits(VectorXd::Constant(m, -3.0), VectorXd::Constant(m, 3.0));
 
@@ -587,7 +595,8 @@ TEST(SparseMPCProtectedTester,
       ampc::Options{.input_cost = ampc::InputCostMode::ControlPoints}};
   mpc.setModel();
 
-  mpc.setWeights(Vector2d{1.0, 0.1}, VectorXd::Constant(m, 1e-4));
+  mpc.setStateWeights(Vector2d{1.0, 0.1});
+  mpc.setInputWeights(VectorXd::Constant(m, 1e-4));
   mpc.setReferenceState(Vector2d{1.0, 0.0});
   mpc.setInputLimits(VectorXd::Constant(m, 0.0), VectorXd::Constant(m, 3.0));
   mpc.setReferenceInput(VectorXd::Zero(m));
@@ -600,7 +609,8 @@ TEST(SparseMPCProtectedTester,
   mpc.getNextInput(u_first);
 
   // Heavy input penalty: solution should move away from saturation
-  mpc.setWeights(Vector2d{1.0, 0.1}, VectorXd::Constant(m, 1.0));
+  mpc.setStateWeights(Vector2d{1.0, 0.1});
+  mpc.setInputWeights(VectorXd::Constant(m, 1.0));
   ASSERT_EQ(mpc.solve(x0), ampc::SolveStatus::Success);
   VectorXd u_second{m};
   mpc.getNextInput(u_second);

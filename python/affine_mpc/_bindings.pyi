@@ -2343,7 +2343,7 @@ class MPC:
         self, R_diag: typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"]
     ) -> None:
         """
-        Set only the input weights for the cost function.
+        Set the input weights R of the input cost.
 
         This method can only be called if `input_cost` is not Off. The same R weights
         every control point (InputCostMode.ControlPoints) or every sampled input
@@ -2911,7 +2911,7 @@ class MPC:
         self, Q_diag: typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"]
     ) -> None:
         """
-        Set only the state weights for the cost function.
+        Set the state weights Q of the state cost.
 
         The terminal state weight is also set to Q_diag, replacing one set before, so
         call setStateWeightsTerminal() after this one for a different terminal weight.
@@ -2935,7 +2935,7 @@ class MPC:
         ],
     ) -> None:
         """
-        Set only the state and terminal state weights for the cost function.
+        Set the state weights Q and the terminal state weight Q_f.
 
         Args:
             Q_diag: Vector for diagonal of state weight matrix (non-negative).
@@ -3070,44 +3070,6 @@ class MPC:
         Note:
             The QP is updated in the next prepare() or solve(), which report update
             failures.
-        """
-
-    @typing.overload
-    def setWeights(
-        self,
-        Q_diag: typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"],
-        R_diag: typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"],
-    ) -> None:
-        """
-        Set state and input weights for the cost function.
-
-        The terminal state weight is also set to Q_diag (see setStateWeights(Q_diag)).
-        This method can only be called if `input_cost` is not Off.
-
-        Args:
-            Q_diag: Vector for diagonal of state weight matrix (non-negative).
-            R_diag: Vector for diagonal of input weight matrix (non-negative).
-        """
-
-    @typing.overload
-    def setWeights(
-        self,
-        Q_diag: typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"],
-        R_diag: typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"],
-        Qf: typing.Annotated[
-            numpy.typing.NDArray[numpy.float64], "[m, n]", "flags.f_contiguous"
-        ],
-    ) -> None:
-        """
-        Set state, input, and terminal state weights for the cost function.
-
-        This method can only be called if `input_cost` is not Off.
-
-        Args:
-            Q_diag: Vector for diagonal of state weight matrix (non-negative).
-            R_diag: Vector for diagonal of input weight matrix (non-negative).
-            Qf: Terminal state weight, its diagonal or the full matrix (see
-                setStateWeightsTerminal()).
         """
 
     def solve(

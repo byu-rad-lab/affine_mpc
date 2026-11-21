@@ -26,7 +26,8 @@ def _make_mpc(
     mpc.setModelContinuous2Discrete(A, B, w, ts)
     mpc.setInputLimits(np.array([-1.0]), np.array([1.0]))
     if input_cost != ampc.InputCostMode.Off:
-        mpc.setWeights(np.ones(2), np.ones(1))
+        mpc.setStateWeights(np.ones(2))
+        mpc.setInputWeights(np.ones(1))
     else:
         mpc.setStateWeights(np.ones(2))
     mpc.setReferenceState(np.zeros(2))

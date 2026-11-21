@@ -391,9 +391,6 @@ TEST(InputCostTester, givenOff_InputCostSettersThrow)
   expectLogicErrorWithMessage([&]() { mpc.setInputWeights(Vector2d::Ones()); },
                               "Input cost is not enabled");
   expectLogicErrorWithMessage(
-      [&]() { mpc.setWeights(Vector2d::Ones(), Vector2d::Ones()); },
-      "Input cost is not enabled");
-  expectLogicErrorWithMessage(
       [&]() { mpc.setReferenceInput(Vector2d::Ones()); },
       "[MPC::setReferenceInput] Input cost is not enabled");
   expectLogicErrorWithMessage(
