@@ -105,7 +105,27 @@ With `Off`, the problem has no cost on $\bm{x}_1, \dots, \bm{x}_{T-1}$, and `set
 
 **When you may want to use it:**
 
-- Your objective is an input cost or a terminal cost (e.g. reach a target set by $Q_{\mathrm{f}}$ with little input), with constraints
+- Your objective is a [linear cost](#linear-cost), an input cost, or a terminal cost (e.g. reach a target set by $Q_{\mathrm{f}}$ with little input), with constraints
+
+### Linear Cost
+
+$$
+J_\ell = \sum_{k=1}^{T} \bm{q}_{x,k}^\T \bm{x}_k + \sum_{k=0}^{T-1} \bm{q}_{u,k}^\T \bm{u}_k
+$$
+
+Enable it with `use_linear_cost` and set it with `setLinearCostState()` and `setLinearCostInput()` (constant over the horizon) or `setLinearCostStateTrajectory()` and `setLinearCostInputTrajectory()` (one vector per step); it defaults to zero.
+A linear cost pulls in one direction instead of toward a reference: it only changes the QP vector $\bm{q}$, so updating it never makes the solver refactor, even at every solve.
+
+**When you may want to use it:**
+
+- You want to minimize a resource that is linear in the inputs, such as fuel or energy for an input that keeps one sign, possibly with a price that changes over the horizon
+- You want to maximize progress or a state within its limits, e.g. a speed or the distance along a path, alongside the tracking terms
+- You approximate a nonlinear cost by its gradient at the operating point
+
+!!! warning
+
+    A direction with only a linear cost must be bounded by constraints, or the QP is unbounded.
+    OSQP also converges slowly on such directions, so add a small quadratic term on them, such as an input rate cost, which also avoids inputs that jump between their limits.
 
 ### Input Trajectory Saturation Constraint
 

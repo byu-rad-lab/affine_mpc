@@ -212,6 +212,10 @@ struct MPCData
   {
     if (opts.input_cost != InputCostMode::Off)
       R_diag.setOnes(input_dim);
+    if (opts.use_linear_cost) {
+      q_x.setZero(state_dim * horizon_steps);
+      q_u.setZero(input_dim * horizon_steps);
+    }
     if (opts.input_cost == InputCostMode::ControlPoints)
       ctrls_ref.setZero(input_dim * num_ctrl_pts);
     else if (opts.input_cost == InputCostMode::Trajectory)
@@ -258,6 +262,10 @@ struct MPCData
   Eigen::VectorXd R_diag;
   /// diagonal input rate weights, one per input (`use_input_rate_cost`)
   Eigen::VectorXd R_rate;
+
+  /// linear cost on the states x_1, ..., x_T and the sampled inputs
+  /// u_0, ..., u_{T-1}, stacked over the horizon (`use_linear_cost`)
+  Eigen::VectorXd q_x, q_u;
 
   Eigen::VectorXd x_ref; ///< stacked reference states over the horizon
   /// stacked reference control points (InputCostMode::ControlPoints)

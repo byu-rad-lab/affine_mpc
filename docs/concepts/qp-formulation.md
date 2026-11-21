@@ -930,6 +930,13 @@ A reference change only updates $\bm{q}$, accumulated sample by sample from the 
 With `StateCostMode::Off`, $\bar{Q}$ is zero except its last block, $Q_{\mathrm{f}}$.
 The sparse formulation writes the same diagonal with zeros, and the condensed formulation computes $S^\T \bar{Q} S$ and $S^\T \bar{Q} (\bm{v} - \bm{x}_{\mathrm{ref}})$ only over the rows of $S$ for $\bm{x}_T$, instead of multiplying zeros.
 
+### Linear Cost
+
+The linear cost $\bm{q}_x^\T \bm{x} + \bm{q}_u^\T \bm{u}$ (stacked over the horizon) only adds to $\bm{q}$.
+With $\bm{u} = \Psi \bm{c}$, its control point part is $\Psi^\T \bm{q}_u$, accumulated sample by sample from the band of $\Phi$ as for the sampled reference above.
+Its state part is $\bm{q}_x$ on the state columns in the sparse formulation, and $S^\T \bm{q}_x$ in the condensed one, since $\bm{x} = S \bm{c} + \bm{v}$ and $\bm{q}_x^\T \bm{v}$ does not depend on $\bm{c}$.
+So a change of $\bm{q}_x$ or $\bm{q}_u$ never touches $P$, and only a model change recomputes the condensed $S^\T \bm{q}_x$.
+
 ### General and Terminal Constraints
 
 The general constraints pair $\bm{x}_k$ with $\bm{u}_k$, while the stacked state $\bm{x}$ starts at $\bm{x}_1$, so the $k = 0$ rows only hold the input part, with the measured state moved into the bounds:

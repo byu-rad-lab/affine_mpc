@@ -224,6 +224,12 @@ void checkNoAllocationsAfterInitialize(const ampc::Parameterization& param,
   EXPECT_EQ(countAllocations([&] { status = solve(); }), 0u) << "offset";
   mpc.setReferenceState(Vector2d{0.5, 0.0});
   EXPECT_EQ(countAllocations([&] { status = solve(); }), 0u) << "references";
+  if (opts.use_linear_cost) {
+    mpc.setLinearCostState(Vector2d{0.1, 0.0});
+    mpc.setLinearCostInputTrajectory(
+        VectorXd::LinSpaced(m * param.horizon_steps, -0.1, 0.1));
+    EXPECT_EQ(countAllocations([&] { status = solve(); }), 0u) << "linear cost";
+  }
   if (opts.input_cost == ampc::InputCostMode::Trajectory) {
     const VectorXd u_ref{
         VectorXd::LinSpaced(m * param.horizon_steps, -0.5, 0.5)};
@@ -298,6 +304,9 @@ std::vector<AllocationCase> allocationCases()
                                            ampc::InputCostMode::ControlPoints,
                                        .num_general_constraints_soft = 1,
                                        .num_terminal_constraints_soft = 1};
+  const ampc::Options linear{.state_cost = ampc::StateCostMode::Off,
+                             .input_cost = ampc::InputCostMode::Trajectory,
+                             .use_linear_cost = true};
   const ampc::Options slew_exact{.input_cost = ampc::InputCostMode::Trajectory,
                                  .slew_initial_input = true,
                                  .slew_bounds =
@@ -326,6 +335,7 @@ std::vector<AllocationCase> allocationCases()
        constraints},
       {"softConstraints", ampc::Parameterization::bspline(10, 2, 5),
        soft_constraints},
+      {"linearCost", ampc::Parameterization::bspline(10, 2, 5), linear},
       // large enough that the condensed state cost uses one matrix-vector
       // product per column (the cases above use dot products)
       {"longHorizon", ampc::Parameterization::bspline(100, 2, 30), {}},

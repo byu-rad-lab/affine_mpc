@@ -9,6 +9,7 @@ def test_options_interface():
     assert repr(opts) == "Options()"
     opts = ampc.Options(input_cost=ampc.InputCostMode.Off)
     opts = ampc.Options(use_input_rate_cost=False)
+    opts = ampc.Options(use_linear_cost=False)
     opts = ampc.Options(slew_initial_input=False)
     opts = ampc.Options(slew_bounds=ampc.SlewBoundMode.Off)
     opts = ampc.Options(input_bounds=ampc.InputBoundMode.ControlPoints)
@@ -19,6 +20,13 @@ def test_options_interface():
     opts = ampc.Options(num_general_constraints_soft=0)
     opts = ampc.Options(num_terminal_constraints_hard=0)
     opts = ampc.Options(num_terminal_constraints_soft=0)
+
+
+def test_options_linear_cost():
+    opts = ampc.Options(state_cost=ampc.StateCostMode.Off, use_linear_cost=True)
+    assert opts.use_linear_cost
+    assert repr(opts) == ("Options(state_cost=StateCostMode.Off, use_linear_cost=True)")
+    assert "use_linear_cost=True" in str(opts)
 
 
 def test_options_soft_constraints():

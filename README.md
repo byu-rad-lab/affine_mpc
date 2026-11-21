@@ -19,7 +19,7 @@ Researchers and engineers often need an MPC tool that sits between low-level QP 
 
 - Condensed and sparse MPC formulations behind a common interface
 - Move-blocking, linear-interpolation, B-spline, and custom-basis (e.g. Laguerre) input parameterizations
-- Input limits enforced on the control points or the sampled inputs, and optional input and input-rate costs, per-sample slew-rate bounds, hard or soft state bounds, and hard or soft general and terminal linear constraints
+- Input limits enforced on the control points or the sampled inputs, and optional input, input-rate, and linear costs, per-sample slew-rate bounds, hard or soft state bounds, and hard or soft general and terminal linear constraints
 - Efficient OSQP updates when the QP sparsity pattern is unchanged, with DAQP as an optional dense solver
 - Binary logging via `MPCLogger`, read in Python with `load_log()` for plotting and analysis
 

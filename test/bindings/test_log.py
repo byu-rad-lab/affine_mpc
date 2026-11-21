@@ -184,6 +184,7 @@ def test_load_log_with_every_option(tmp_path):
     options = ampc.Options(
         input_cost=ampc.InputCostMode.Trajectory,
         use_input_rate_cost=True,
+        use_linear_cost=True,
         input_bounds=ampc.InputBoundMode.Refined,
         min_refined_intervals=3,
         slew_initial_input=True,

@@ -135,6 +135,9 @@ Case drawCase(Draw& draw)
   const ampc::InputCostMode cost_modes[]{ampc::InputCostMode::Off,
                                          ampc::InputCostMode::ControlPoints,
                                          ampc::InputCostMode::Trajectory};
+  o.state_cost =
+      draw.coin() ? ampc::StateCostMode::States : ampc::StateCostMode::Off;
+  o.use_linear_cost = draw.coin();
   o.input_cost = cost_modes[draw.integer(0, 2)];
   o.use_input_rate_cost = draw.coin();
   const ampc::InputBoundMode input_modes[]{ampc::InputBoundMode::ControlPoints,
@@ -183,7 +186,14 @@ void setAll(ampc::MPC& mpc,
   if (Bd_mask != nullptr)
     Bd = Bd.cwiseProduct(Bd_mask->cast<double>());
   mpc.setModelDiscrete(Ad, Bd, draw.sparse(n, 1));
-  mpc.setStateWeights(draw.weights(n), draw.weights(n));
+  if (o.state_cost == ampc::StateCostMode::States)
+    mpc.setStateWeights(draw.weights(n), draw.weights(n));
+  else
+    mpc.setStateWeightsTerminal(draw.weights(n));
+  if (o.use_linear_cost) {
+    mpc.setLinearCostStateTrajectory(draw.sparse(n * T, 1));
+    mpc.setLinearCostInputTrajectory(draw.sparse(m * T, 1));
+  }
   if (o.input_cost != ampc::InputCostMode::Off)
     mpc.setInputWeights(draw.weights(m));
   if (o.input_cost == ampc::InputCostMode::ControlPoints)
@@ -234,6 +244,8 @@ std::string describe(const Case& c)
                 + std::to_string(c.param.horizon_steps) + " nc"
                 + std::to_string(c.param.num_control_points) + " deg"
                 + std::to_string(c.param.degree) + " opts "};
+  s += "state_cost " + std::to_string(static_cast<int>(o.state_cost))
+       + " linear " + std::to_string(o.use_linear_cost) + " ";
   s += std::to_string(static_cast<int>(o.input_cost));
   for (const bool b : {o.use_input_rate_cost, o.slew_initial_input})
     s += b ? '1' : '0';

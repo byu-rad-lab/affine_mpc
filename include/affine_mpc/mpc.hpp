@@ -595,6 +595,62 @@ public:
   setReferenceInputTrajectory(const Eigen::Ref<const Eigen::MatrixXd>& u_traj);
 
   /**
+   * @brief Set a constant linear cost q_x^T x_k on every predicted state
+   *   x_1, ..., x_T.
+   *
+   *   This method can only be called if `use_linear_cost` is enabled. A
+   *   linear cost pulls in one direction (e.g. to minimize fuel or energy, or
+   *   to maximize progress) instead of toward a reference. A direction with
+   *   only a linear cost must be bounded by constraints, or the QP is
+   *   unbounded, and OSQP converges slowly on such directions, so a small
+   *   quadratic weight on them helps. It only changes the cost vector, so it
+   *   never makes the solver refactor. Defaults to zero.
+   * @param q_x Linear cost per state (size state_dim).
+   * @throws std::logic_error if `use_linear_cost` is false.
+   * @note The QP is updated in the next prepare() or solve(), which report
+   *   update failures.
+   */
+  void setLinearCostState(const Eigen::Ref<const Eigen::VectorXd>& q_x);
+
+  /**
+   * @brief Set the linear cost sum_k q_x,k^T x_k on the predicted states, one
+   *   vector per step (see setLinearCostState()).
+   * @param q_x_traj q_x,1, ..., q_x,T: a stacked vector
+   *   (state_dim * horizon_steps) or a state_dim x horizon_steps matrix whose
+   *   column k is q_x,k+1 (the same memory).
+   * @throws std::logic_error if `use_linear_cost` is false.
+   * @throws std::invalid_argument if q_x_traj has neither shape.
+   * @note The QP is updated in the next prepare() or solve(), which report
+   *   update failures.
+   */
+  void setLinearCostStateTrajectory(
+      const Eigen::Ref<const Eigen::MatrixXd>& q_x_traj);
+
+  /**
+   * @brief Set a constant linear cost q_u^T u_k on every sampled input
+   *   u_0, ..., u_{T-1} (see setLinearCostState()).
+   * @param q_u Linear cost per input (size input_dim).
+   * @throws std::logic_error if `use_linear_cost` is false.
+   * @note The QP is updated in the next prepare() or solve(), which report
+   *   update failures.
+   */
+  void setLinearCostInput(const Eigen::Ref<const Eigen::VectorXd>& q_u);
+
+  /**
+   * @brief Set the linear cost sum_k q_u,k^T u_k on the sampled inputs, one
+   *   vector per step (see setLinearCostState()), e.g. a price forecast.
+   * @param q_u_traj q_u,0, ..., q_u,T-1: a stacked vector
+   *   (input_dim * horizon_steps) or an input_dim x horizon_steps matrix
+   *   whose column k is q_u,k (the same memory).
+   * @throws std::logic_error if `use_linear_cost` is false.
+   * @throws std::invalid_argument if q_u_traj has neither shape.
+   * @note The QP is updated in the next prepare() or solve(), which report
+   *   update failures.
+   */
+  void setLinearCostInputTrajectory(
+      const Eigen::Ref<const Eigen::MatrixXd>& q_u_traj);
+
+  /**
    * @brief Set input saturation limits.
    *
    *   This function must be called prior to `initializeSolver()`, but can also
@@ -1129,6 +1185,20 @@ public:
   const Eigen::VectorXd& getReferenceInputTrajectory() const;
 
   /**
+   * @brief Get the stacked linear state cost q_x,1, ..., q_x,T (zero until
+   *   set).
+   * @throws std::logic_error if `use_linear_cost` is false.
+   */
+  const Eigen::VectorXd& getLinearCostStateTrajectory() const;
+
+  /**
+   * @brief Get the stacked linear input cost q_u,0, ..., q_u,T-1 (zero until
+   *   set).
+   * @throws std::logic_error if `use_linear_cost` is false.
+   */
+  const Eigen::VectorXd& getLinearCostInputTrajectory() const;
+
+  /**
    * @brief Get the dual solution (Lagrange multipliers) of the QP from the
    *   previous solve: one value per row of the QP's constraint matrix A,
    *   in the order of getQPConstraintBlocks().
@@ -1341,8 +1411,9 @@ protected:
   bool qpUpdateX0(const Eigen::Ref<const Eigen::VectorXd>& x0);
 
 private:
-  // Throw std::logic_error from `func` if the state cost is not enabled
+  // Throw std::logic_error from `func` if the cost is not enabled
   void requireStateCost(const char* func) const;
+  void requireLinearCost(const char* func) const;
   // Throw std::logic_error, naming the caller and the action, if a setter
   // that the solver or the options require has not been called
   void checkSetup(const char* caller, const char* action) const;

@@ -166,6 +166,10 @@ enum class SlewBoundMode
  *     InputCostMode).
  * - use_input_rate_cost: Enables a cost on the change of the sampled inputs
  *     ((u_k - u_{k-1})^T R_rate (u_k - u_{k-1}) with u_{-1} = u_prev).
+ * - use_linear_cost: Enables the linear cost
+ *     sum_k q_x,k^T x_k + q_u,k^T u_k on the predicted states and sampled
+ *     inputs (set with MPC::setLinearCostState() and
+ *     MPC::setLinearCostInput()).
  *
  * Input constraints (the input limits are always enforced):
  * - input_bounds: Bound the control points (ControlPoints, the default), the
@@ -214,6 +218,13 @@ struct Options
   /// Enables a cost on the change of the sampled inputs (u_k - u_{k-1}),
   /// starting from the previous input (i.e. u_0 - u_prev)
   bool use_input_rate_cost = false;
+
+  /// Enables the linear cost sum_k q_x,k^T x_k + q_u,k^T u_k on the predicted
+  /// states x_1, ..., x_T and the sampled inputs u_0, ..., u_{T-1} (set with
+  /// MPC::setLinearCostState() and MPC::setLinearCostInput(); zero until
+  /// set). It only changes the cost vector, so updating it never makes the
+  /// solver refactor.
+  bool use_linear_cost = false;
 
   /// @}
   /// @name Input constraints

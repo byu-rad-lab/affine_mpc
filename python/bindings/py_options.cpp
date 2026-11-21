@@ -158,6 +158,8 @@ Costs:
         control points (ControlPoints), or on the sampled inputs (Trajectory).
     use_input_rate_cost: Enables a cost on the change of the sampled inputs
         ((u_k - u_{k-1})^T R_rate (u_k - u_{k-1}) with u_{-1} = u_prev).
+    use_linear_cost: Enables the linear cost sum_k q_x,k^T x_k + q_u,k^T u_k
+        (set with setLinearCostState() and setLinearCostInput()).
 
 Input constraints (the input limits are always enforced):
     input_bounds: Bound the control points (InputBoundMode.ControlPoints, the
@@ -195,36 +197,38 @@ General constraints:
         default) disables them.
                           )doc");
 
-  opt.def(py::init([](const ampc::StateCostMode state_cost,
-                      const ampc::InputCostMode input_cost,
-                      const bool use_input_rate_cost,
-                      const ampc::InputBoundMode input_bounds,
-                      const int min_refined_intervals,
-                      const bool slew_initial_input,
-                      const ampc::SlewBoundMode slew_bounds,
-                      const ampc::StateBoundMode state_bounds,
-                      const std::vector<int>& bounded_states,
-                      const int num_general_constraints_hard,
-                      const int num_general_constraints_soft,
-                      const int num_terminal_constraints_hard,
-                      const int num_terminal_constraints_soft) {
-            ampc::Options opts;
-            opts.state_cost = state_cost;
-            opts.input_cost = input_cost;
-            opts.use_input_rate_cost = use_input_rate_cost;
-            opts.input_bounds = input_bounds;
-            opts.min_refined_intervals = min_refined_intervals;
-            opts.slew_initial_input = slew_initial_input;
-            opts.slew_bounds = slew_bounds;
-            opts.state_bounds = state_bounds;
-            opts.bounded_states = bounded_states;
-            opts.num_general_constraints_hard = num_general_constraints_hard;
-            opts.num_general_constraints_soft = num_general_constraints_soft;
-            opts.num_terminal_constraints_hard = num_terminal_constraints_hard;
-            opts.num_terminal_constraints_soft = num_terminal_constraints_soft;
-            return opts;
-          }),
-          R"doc(
+  opt.def(
+      py::init([](const ampc::StateCostMode state_cost,
+                  const ampc::InputCostMode input_cost,
+                  const bool use_input_rate_cost, const bool use_linear_cost,
+                  const ampc::InputBoundMode input_bounds,
+                  const int min_refined_intervals,
+                  const bool slew_initial_input,
+                  const ampc::SlewBoundMode slew_bounds,
+                  const ampc::StateBoundMode state_bounds,
+                  const std::vector<int>& bounded_states,
+                  const int num_general_constraints_hard,
+                  const int num_general_constraints_soft,
+                  const int num_terminal_constraints_hard,
+                  const int num_terminal_constraints_soft) {
+        ampc::Options opts;
+        opts.state_cost = state_cost;
+        opts.input_cost = input_cost;
+        opts.use_input_rate_cost = use_input_rate_cost;
+        opts.use_linear_cost = use_linear_cost;
+        opts.input_bounds = input_bounds;
+        opts.min_refined_intervals = min_refined_intervals;
+        opts.slew_initial_input = slew_initial_input;
+        opts.slew_bounds = slew_bounds;
+        opts.state_bounds = state_bounds;
+        opts.bounded_states = bounded_states;
+        opts.num_general_constraints_hard = num_general_constraints_hard;
+        opts.num_general_constraints_soft = num_general_constraints_soft;
+        opts.num_terminal_constraints_hard = num_terminal_constraints_hard;
+        opts.num_terminal_constraints_soft = num_terminal_constraints_soft;
+        return opts;
+      }),
+      R"doc(
 Construct an Options struct defining optional MPC configuration features. All
 arguments are keyword-only.
 
@@ -235,6 +239,8 @@ Args:
         control points (ControlPoints), or on the sampled inputs (Trajectory).
     use_input_rate_cost: Enables a cost on the change of the sampled inputs
         ((u_k - u_{k-1})^T R_rate (u_k - u_{k-1}) with u_{-1} = u_prev).
+    use_linear_cost: Enables the linear cost sum_k q_x,k^T x_k + q_u,k^T u_k
+        (set with setLinearCostState() and setLinearCostInput()).
     input_bounds: Bound the control points (InputBoundMode.ControlPoints, the
         default), the sampled inputs (InputBoundMode.Trajectory), or the control
         points after knot insertion (InputBoundMode.Refined).
@@ -265,24 +271,25 @@ Args:
         with one slack, set with setTerminalConstraintsSoft(). Zero (the
         default) disables them.
       )doc",
-          py::kw_only(), py::arg("state_cost") = ampc::StateCostMode::States,
-          py::arg("input_cost") = ampc::InputCostMode::Off,
-          py::arg("use_input_rate_cost") = false,
-          py::arg("input_bounds") = ampc::InputBoundMode::ControlPoints,
-          py::arg("min_refined_intervals") =
-              ampc::Options{}.min_refined_intervals,
-          py::arg("slew_initial_input") = false,
-          py::arg("slew_bounds") = ampc::SlewBoundMode::Off,
-          py::arg("state_bounds") = ampc::StateBoundMode::Off,
-          py::arg("bounded_states") = std::vector<int>{},
-          py::arg("num_general_constraints_hard") = 0,
-          py::arg("num_general_constraints_soft") = 0,
-          py::arg("num_terminal_constraints_hard") = 0,
-          py::arg("num_terminal_constraints_soft") = 0);
+      py::kw_only(), py::arg("state_cost") = ampc::StateCostMode::States,
+      py::arg("input_cost") = ampc::InputCostMode::Off,
+      py::arg("use_input_rate_cost") = false,
+      py::arg("use_linear_cost") = false,
+      py::arg("input_bounds") = ampc::InputBoundMode::ControlPoints,
+      py::arg("min_refined_intervals") = ampc::Options{}.min_refined_intervals,
+      py::arg("slew_initial_input") = false,
+      py::arg("slew_bounds") = ampc::SlewBoundMode::Off,
+      py::arg("state_bounds") = ampc::StateBoundMode::Off,
+      py::arg("bounded_states") = std::vector<int>{},
+      py::arg("num_general_constraints_hard") = 0,
+      py::arg("num_general_constraints_soft") = 0,
+      py::arg("num_terminal_constraints_hard") = 0,
+      py::arg("num_terminal_constraints_soft") = 0);
 
   opt.def_readwrite("state_cost", &ampc::Options::state_cost);
   opt.def_readwrite("input_cost", &ampc::Options::input_cost);
   opt.def_readwrite("use_input_rate_cost", &ampc::Options::use_input_rate_cost);
+  opt.def_readwrite("use_linear_cost", &ampc::Options::use_linear_cost);
   opt.def_readwrite("input_bounds", &ampc::Options::input_bounds);
   opt.def_readwrite("min_refined_intervals",
                     &ampc::Options::min_refined_intervals);
@@ -328,6 +335,7 @@ Args:
       prev = true;
     }
     addField(opts.use_input_rate_cost, "use_input_rate_cost");
+    addField(opts.use_linear_cost, "use_linear_cost");
     if (opts.input_bounds != ampc::InputBoundMode::ControlPoints) {
       oss << (prev ? ", " : "") << "input_bounds=InputBoundMode."
           << opts.input_bounds;

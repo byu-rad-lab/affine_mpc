@@ -1000,12 +1000,54 @@ void MPC::setReferenceInputTrajectory(const Ref<const MatrixXd>& u_traj)
   pending_ |= DataChange::References;
 }
 
+void MPC::setLinearCostState(const Ref<const VectorXd>& q_x)
+{
+  requireLinearCost("setLinearCostState");
+  validateSize(q_x.size(), state_dim_, "setLinearCostState", "q_x");
+  data_.q_x = q_x.replicate(horizon_steps_, 1);
+  pending_ |= DataChange::References;
+}
+
+void MPC::setLinearCostStateTrajectory(const Ref<const MatrixXd>& q_x_traj)
+{
+  requireLinearCost("setLinearCostStateTrajectory");
+  copySteps(stepView(q_x_traj, state_dim_, horizon_steps_,
+                     "setLinearCostStateTrajectory", "q_x_traj"),
+            data_.q_x);
+  pending_ |= DataChange::References;
+}
+
+void MPC::setLinearCostInput(const Ref<const VectorXd>& q_u)
+{
+  requireLinearCost("setLinearCostInput");
+  validateSize(q_u.size(), input_dim_, "setLinearCostInput", "q_u");
+  data_.q_u = q_u.replicate(horizon_steps_, 1);
+  pending_ |= DataChange::References;
+}
+
+void MPC::setLinearCostInputTrajectory(const Ref<const MatrixXd>& q_u_traj)
+{
+  requireLinearCost("setLinearCostInputTrajectory");
+  copySteps(stepView(q_u_traj, input_dim_, horizon_steps_,
+                     "setLinearCostInputTrajectory", "q_u_traj"),
+            data_.q_u);
+  pending_ |= DataChange::References;
+}
+
 void MPC::requireStateCost(const char* func) const
 {
   if (opts_.state_cost == StateCostMode::Off)
     throw std::logic_error(std::string{"[MPC::"} + func
                            + "] The state cost is not enabled (state_cost "
                              "is Off).");
+}
+
+void MPC::requireLinearCost(const char* func) const
+{
+  if (!opts_.use_linear_cost)
+    throw std::logic_error(std::string{"[MPC::"} + func
+                           + "] The linear cost is not enabled "
+                             "(use_linear_cost is false).");
 }
 
 void MPC::setInputLimits(const Ref<const VectorXd>& u_min,
@@ -1185,6 +1227,18 @@ VectorXd MPC::getStateWeights() const
 {
   requireStateCost("getStateWeights");
   return data_.Q_diag;
+}
+
+const VectorXd& MPC::getLinearCostStateTrajectory() const
+{
+  requireLinearCost("getLinearCostStateTrajectory");
+  return data_.q_x;
+}
+
+const VectorXd& MPC::getLinearCostInputTrajectory() const
+{
+  requireLinearCost("getLinearCostInputTrajectory");
+  return data_.q_u;
 }
 
 MatrixXd MPC::getStateWeightsTerminal() const { return data_.Qf; }

@@ -257,6 +257,8 @@ public:
   addStateQuadraticVector(const Eigen::Ref<const Eigen::VectorXd>& Q,
                           const Eigen::Ref<const Eigen::VectorXd>& r,
                           Eigen::Index first = 0) = 0;
+  /// g^T x on the predicted states, g stacked over the horizon.
+  virtual void addStateLinear(const Eigen::Ref<const Eigen::VectorXd>& g) = 0;
   /// Matrix part of 1/2 (x_T - r_T)^T Q_o (x_T - r_T) on the terminal state,
   /// Q_o symmetric with a zero diagonal (the off-diagonal part of a dense
   /// terminal weight, whose diagonal is in addStateQuadraticMatrix()).
@@ -387,6 +389,7 @@ public:
   void addStateQuadraticVector(const Eigen::Ref<const Eigen::VectorXd>& Q,
                                const Eigen::Ref<const Eigen::VectorXd>& r,
                                Eigen::Index first) override;
+  void addStateLinear(const Eigen::Ref<const Eigen::VectorXd>& g) override;
   void addTerminalStateQuadraticMatrix(
       const Eigen::Ref<const Eigen::MatrixXd>& Q_o) override;
   void addTerminalStateQuadraticVector(
@@ -498,6 +501,7 @@ public:
   void addStateQuadraticVector(const Eigen::Ref<const Eigen::VectorXd>& Q,
                                const Eigen::Ref<const Eigen::VectorXd>& r,
                                Eigen::Index first) override;
+  void addStateLinear(const Eigen::Ref<const Eigen::VectorXd>& g) override;
   void addTerminalStateQuadraticMatrix(
       const Eigen::Ref<const Eigen::MatrixXd>& Q_o) override;
   void addTerminalStateQuadraticVector(

@@ -111,6 +111,8 @@ class Options:
             control points (ControlPoints), or on the sampled inputs (Trajectory).
         use_input_rate_cost: Enables a cost on the change of the sampled inputs
             ((u_k - u_{k-1})^T R_rate (u_k - u_{k-1}) with u_{-1} = u_prev).
+        use_linear_cost: Enables the linear cost sum_k q_x,k^T x_k + q_u,k^T u_k
+            (set with setLinearCostState() and setLinearCostInput()).
 
     Input constraints (the input limits are always enforced):
         input_bounds: Bound the control points (InputBoundMode.ControlPoints, the
@@ -156,12 +158,14 @@ class Options:
     state_bounds: StateBoundMode
     state_cost: StateCostMode
     use_input_rate_cost: bool
+    use_linear_cost: bool
     def __init__(
         self,
         *,
         state_cost: StateCostMode = StateCostMode.States,
         input_cost: InputCostMode = InputCostMode.Off,
         use_input_rate_cost: bool = False,
+        use_linear_cost: bool = False,
         input_bounds: InputBoundMode = InputBoundMode.ControlPoints,
         min_refined_intervals: int = 16,
         slew_initial_input: bool = False,
@@ -184,6 +188,8 @@ class Options:
                 control points (ControlPoints), or on the sampled inputs (Trajectory).
             use_input_rate_cost: Enables a cost on the change of the sampled inputs
                 ((u_k - u_{k-1})^T R_rate (u_k - u_{k-1}) with u_{-1} = u_prev).
+            use_linear_cost: Enables the linear cost sum_k q_x,k^T x_k + q_u,k^T u_k
+                (set with setLinearCostState() and setLinearCostInput()).
             input_bounds: Bound the control points (InputBoundMode.ControlPoints, the
                 default), the sampled inputs (InputBoundMode.Trajectory), or the control
                 points after knot insertion (InputBoundMode.Refined).
@@ -1541,6 +1547,24 @@ class MPC:
             RuntimeError: If `input_cost` is InputCostMode.Off.
         """
 
+    def getLinearCostInputTrajectory(self) -> numpy.typing.NDArray[numpy.float64]:
+        """
+        Get the linear input cost as a (horizon_steps, input_dim) array, row k holding
+        q_u,k (zero until set).
+
+        Raises:
+            RuntimeError: If `use_linear_cost` is False.
+        """
+
+    def getLinearCostStateTrajectory(self) -> numpy.typing.NDArray[numpy.float64]:
+        """
+        Get the linear state cost as a (horizon_steps, state_dim) array, row k holding
+        q_x,k+1 (zero until set).
+
+        Raises:
+            RuntimeError: If `use_linear_cost` is False.
+        """
+
     def getModelSparsity(self) -> ModelSparsity:
         """
         The model sparsity passed to initializeSolver() (the default, ModelSparsity.InitialNonzeros, before it is called).
@@ -2252,6 +2276,89 @@ class MPC:
 
         Args:
             R_diag: Vector for diagonal of input weight matrix (non-negative).
+        """
+
+    def setLinearCostInput(
+        self, q_u: typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"]
+    ) -> None:
+        """
+        Set a constant linear cost q_u^T u_k on every sampled input u_0, ..., u_{T-1}
+        (see setLinearCostState()).
+
+        Args:
+            q_u: Linear cost per input (size input_dim).
+
+        Raises:
+            RuntimeError: If `use_linear_cost` is False.
+
+        Note:
+            The QP is updated in the next prepare() or solve(), which report update
+            failures.
+        """
+
+    def setLinearCostInputTrajectory(
+        self, q_u_traj: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]
+    ) -> None:
+        """
+        Set the linear cost sum_k q_u,k^T u_k on the sampled inputs, one vector per
+        step (see setLinearCostState()), e.g. a price forecast.
+
+        Args:
+            q_u_traj: q_u,0, ..., q_u,T-1, as a (horizon_steps, input_dim) array with row k
+                holding q_u,k, or flat (horizon_steps * input_dim,) as in C++.
+
+        Raises:
+            ValueError: If the shape is wrong.
+            RuntimeError: If `use_linear_cost` is False.
+
+        Note:
+            The QP is updated in the next prepare() or solve(), which report update
+            failures.
+        """
+
+    def setLinearCostState(
+        self, q_x: typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"]
+    ) -> None:
+        """
+        Set a constant linear cost q_x^T x_k on every predicted state x_1, ..., x_T.
+
+        This method can only be called if `use_linear_cost` is enabled. A linear cost
+        pulls in one direction (e.g. to minimize fuel or energy, or to maximize
+        progress) instead of toward a reference. A direction with only a linear cost
+        must be bounded by constraints, or the QP is unbounded, and OSQP converges
+        slowly on such directions, so a small quadratic weight on them helps. It only
+        changes the cost vector, so it never makes the solver refactor. Defaults to
+        zero.
+
+        Args:
+            q_x: Linear cost per state (size state_dim).
+
+        Raises:
+            RuntimeError: If `use_linear_cost` is False.
+
+        Note:
+            The QP is updated in the next prepare() or solve(), which report update
+            failures.
+        """
+
+    def setLinearCostStateTrajectory(
+        self, q_x_traj: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]
+    ) -> None:
+        """
+        Set the linear cost sum_k q_x,k^T x_k on the predicted states, one vector per
+        step (see setLinearCostState()).
+
+        Args:
+            q_x_traj: q_x,1, ..., q_x,T, as a (horizon_steps, state_dim) array with row k
+                holding q_x,k+1, or flat (horizon_steps * state_dim,) as in C++.
+
+        Raises:
+            ValueError: If the shape is wrong.
+            RuntimeError: If `use_linear_cost` is False.
+
+        Note:
+            The QP is updated in the next prepare() or solve(), which report update
+            failures.
         """
 
     def setModelContinuous2Discrete(

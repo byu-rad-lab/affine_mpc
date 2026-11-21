@@ -22,6 +22,7 @@ print(std::ostream& os, const Options& opts, bool capitalize_bools)
   os << "Options(state_cost=" << opts.state_cost
      << ", input_cost=" << opts.input_cost
      << ", use_input_rate_cost=" << boolStr(opts.use_input_rate_cost)
+     << ", use_linear_cost=" << boolStr(opts.use_linear_cost)
      << ", input_bounds=" << opts.input_bounds
      << ", min_refined_intervals=" << opts.min_refined_intervals
      << ", slew_initial_input=" << boolStr(opts.slew_initial_input)

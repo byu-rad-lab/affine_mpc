@@ -42,6 +42,10 @@ $$
         }_{ \textcolor{red}{\text{input rate cost}} } \\
     &\qquad\quad + \:
         \underbrace{
+            \sum_{k=1}^{T} \bm{q}_{x,k}^\T \bm{x}_k + \sum_{k=0}^{T-1} \bm{q}_{u,k}^\T \bm{u}_k
+        }_{ \textcolor{red}{\text{linear cost}} } \\
+    &\qquad\quad + \:
+        \underbrace{
             \bm{\rho}_{x,1}^\T \bm{s}_x + \lVert \bm{s}_x \rVert^2_{\diag(\bm{\rho}_{x,2})}
         }_{ \textcolor{red}{\text{soft state bounds}} }
         + \underbrace{
@@ -125,6 +129,7 @@ A breve marks the matrices and bounds of the soft constraints ($\breve{H}_x$ is 
     | `state_cost`                    | `StateCostMode`  | `States` (default) → $\textcolor{red}{\text{state cost}}$<br>`Off`                                                                                      |
     | `input_cost`                    | `InputCostMode`  | `Off` (default)<br>`ControlPoints` → $\textcolor{red}{\text{control point cost}}$<br>`Trajectory` → $\textcolor{red}{\text{input trajectory cost}}$         |
     | `use_input_rate_cost`           | `bool`           | `false` (default)<br>`true` → $\textcolor{red}{\text{input rate cost}}$                                                                                     |
+    | `use_linear_cost`               | `bool`           | `false` (default)<br>`true` → $\textcolor{red}{\text{linear cost}}$                                                                                         |
     | `input_bounds`                  | `InputBoundMode` | `ControlPoints` (default)<br>`Refined` → $\textcolor{red}{\text{refined input bounds}}$<br>`Trajectory` → $\textcolor{red}{\text{trajectory input bounds}}$ |
     | `slew_initial_input`            | `bool`           | `false` (default)<br>`true` → $\textcolor{red}{\text{initial slew rate}}$                                                                                   |
     | `slew_bounds`                   | `SlewBoundMode`  | `Off` (default)<br>`ControlPoints` → $\textcolor{red}{\text{control point slew bounds}}$<br>`Trajectory` → $\textcolor{red}{\text{trajectory slew bounds}}$ |

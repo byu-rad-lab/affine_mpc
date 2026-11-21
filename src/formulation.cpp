@@ -301,6 +301,13 @@ void CondensedFormulation::addStateQuadraticVector(const Ref<const VectorXd>& Q,
   q_.written = true;
 }
 
+void CondensedFormulation::addStateLinear(const Ref<const VectorXd>& g)
+{
+  // g^T (S c + v): v does not depend on c
+  startPartialWrite(q_, ownQ());
+  ownQ().noalias() += S_.transpose() * g;
+}
+
 void CondensedFormulation::addTerminalStateQuadraticMatrix(
     const Ref<const MatrixXd>& Q_o)
 {
@@ -673,6 +680,11 @@ void SparseFormulation::addStateQuadraticVector(const Ref<const VectorXd>& Q,
 {
   // Products with a DiagonalMatrix copy it (a heap allocation) in Eigen 3.4
   assignOrAdd(q_state_, qp_.q.segment(nc_, nx_), -Q.cwiseProduct(r));
+}
+
+void SparseFormulation::addStateLinear(const Ref<const VectorXd>& g)
+{
+  assignOrAdd(q_state_, qp_.q.segment(nc_, nx_), g);
 }
 
 void SparseFormulation::addTerminalStateQuadraticMatrix(

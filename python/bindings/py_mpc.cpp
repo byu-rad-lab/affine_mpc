@@ -934,6 +934,95 @@ Note:
       )doc",
       py::arg("u_traj"));
 
+  base.def("setLinearCostState", &ampc::MPC::setLinearCostState,
+           R"doc(
+Set a constant linear cost q_x^T x_k on every predicted state x_1, ..., x_T.
+
+This method can only be called if `use_linear_cost` is enabled. A linear cost
+pulls in one direction (e.g. to minimize fuel or energy, or to maximize
+progress) instead of toward a reference. A direction with only a linear cost
+must be bounded by constraints, or the QP is unbounded, and OSQP converges
+slowly on such directions, so a small quadratic weight on them helps. It only
+changes the cost vector, so it never makes the solver refactor. Defaults to
+zero.
+
+Args:
+    q_x: Linear cost per state (size state_dim).
+
+Raises:
+    RuntimeError: If `use_linear_cost` is False.
+
+Note:
+    The QP is updated in the next prepare() or solve(), which report update
+    failures.
+           )doc",
+           py::arg("q_x"));
+  base.def(
+      "setLinearCostStateTrajectory",
+      [](ampc::MPC& self, StepArray q_x_traj) {
+        const StepStack v{
+            q_x_traj, self.getHorizonSteps(),         self.getStateDim(), 1,
+            true,     "setLinearCostStateTrajectory", "q_x_traj"};
+        self.setLinearCostStateTrajectory(v.vector());
+      },
+      R"doc(
+Set the linear cost sum_k q_x,k^T x_k on the predicted states, one vector per
+step (see setLinearCostState()).
+
+Args:
+    q_x_traj: q_x,1, ..., q_x,T, as a (horizon_steps, state_dim) array with row k
+        holding q_x,k+1, or flat (horizon_steps * state_dim,) as in C++.
+
+Raises:
+    ValueError: If the shape is wrong.
+    RuntimeError: If `use_linear_cost` is False.
+
+Note:
+    The QP is updated in the next prepare() or solve(), which report update
+    failures.
+      )doc",
+      py::arg("q_x_traj"));
+  base.def("setLinearCostInput", &ampc::MPC::setLinearCostInput,
+           R"doc(
+Set a constant linear cost q_u^T u_k on every sampled input u_0, ..., u_{T-1}
+(see setLinearCostState()).
+
+Args:
+    q_u: Linear cost per input (size input_dim).
+
+Raises:
+    RuntimeError: If `use_linear_cost` is False.
+
+Note:
+    The QP is updated in the next prepare() or solve(), which report update
+    failures.
+           )doc",
+           py::arg("q_u"));
+  base.def(
+      "setLinearCostInputTrajectory",
+      [](ampc::MPC& self, StepArray q_u_traj) {
+        const StepStack v{
+            q_u_traj, self.getHorizonSteps(),         self.getInputDim(), 1,
+            true,     "setLinearCostInputTrajectory", "q_u_traj"};
+        self.setLinearCostInputTrajectory(v.vector());
+      },
+      R"doc(
+Set the linear cost sum_k q_u,k^T u_k on the sampled inputs, one vector per
+step (see setLinearCostState()), e.g. a price forecast.
+
+Args:
+    q_u_traj: q_u,0, ..., q_u,T-1, as a (horizon_steps, input_dim) array with row k
+        holding q_u,k, or flat (horizon_steps * input_dim,) as in C++.
+
+Raises:
+    ValueError: If the shape is wrong.
+    RuntimeError: If `use_linear_cost` is False.
+
+Note:
+    The QP is updated in the next prepare() or solve(), which report update
+    failures.
+      )doc",
+      py::arg("q_u_traj"));
   base.def("setInputLimits", &ampc::MPC::setInputLimits,
            R"doc(
 Set input saturation limits.
@@ -1623,6 +1712,37 @@ array, row k holding u_ref,k.
 
 Raises:
     RuntimeError: If `input_cost` is not InputCostMode.Trajectory.
+      )doc");
+
+  base.def(
+      "getLinearCostStateTrajectory",
+      [](const ampc::MPC& self) {
+        const Eigen::VectorXd& stacked{self.getLinearCostStateTrajectory()};
+        auto traj{stepRows(self.getHorizonSteps(), self.getStateDim())};
+        stackedView(traj) = stacked;
+        return traj;
+      },
+      R"doc(
+Get the linear state cost as a (horizon_steps, state_dim) array, row k holding
+q_x,k+1 (zero until set).
+
+Raises:
+    RuntimeError: If `use_linear_cost` is False.
+      )doc");
+  base.def(
+      "getLinearCostInputTrajectory",
+      [](const ampc::MPC& self) {
+        const Eigen::VectorXd& stacked{self.getLinearCostInputTrajectory()};
+        auto traj{stepRows(self.getHorizonSteps(), self.getInputDim())};
+        stackedView(traj) = stacked;
+        return traj;
+      },
+      R"doc(
+Get the linear input cost as a (horizon_steps, input_dim) array, row k holding
+q_u,k (zero until set).
+
+Raises:
+    RuntimeError: If `use_linear_cost` is False.
       )doc");
 
   base.def(

@@ -243,6 +243,8 @@ The same discretization is available on its own as `Discretizer`, e.g. to simula
     if opts.num_terminal_constraints_soft > 0:
         mpc.setTerminalConstraintsSoft(Hf_s, hf_min_s, hf_max_s)
         mpc.setTerminalConstraintPenalties(l1_hf, l2_hf)  # one entry per soft constraint
+    if opts.use_linear_cost:
+        mpc.setLinearCostInput(q_u)  # defaults to zero; also setLinearCostState()
     ```
 
 === "C++"
@@ -279,6 +281,9 @@ The same discretization is available on its own as `Discretizer`, e.g. to simula
       mpc.setTerminalConstraintsSoft(Hf_s, hf_min_s, hf_max_s);
       mpc.setTerminalConstraintPenalties(l1_hf, l2_hf); // one entry per soft constraint
     }
+    if (opts.use_linear_cost) {
+      mpc.setLinearCostInput(q_u); // defaults to zero; also setLinearCostState()
+    }
     ```
 
 To limit only some states, list them in the options, e.g. `bounded_states=[3, 4]` in Python or `opts.bounded_states = {3, 4};` in C++ (see [State Saturation](concepts/problem-formulation.md#state-saturation-constraint)).
@@ -287,6 +292,7 @@ For linear constraints on combinations of states and inputs, set the numbers of 
 Soft constraints, e.g. `num_general_constraints_soft=1`, have their own matrices and bounds ($1 \times n$ and $1 \times m$ here), set with `setGeneralConstraintsSoft()`, and each one gets a slack priced by `setGeneralConstraintPenalties()`; the terminal constraints work the same way with `setTerminalConstraintsHard()`, `setTerminalConstraintsSoft()`, and `setTerminalConstraintPenalties()`.
 
 To drop the state cost on $\bm{x}_1, \dots, \bm{x}_{T-1}$ and keep only the terminal cost, use `state_cost=StateCostMode.Off` (`StateCostMode::Off` in C++; see [State Cost](concepts/problem-formulation.md#state-cost)).
+A [linear cost](concepts/problem-formulation.md#linear-cost) (`use_linear_cost`) adds $\bm{q}_{x,k}^\T \bm{x}_k + \bm{q}_{u,k}^\T \bm{u}_k$, e.g. to minimize fuel or energy.
 
 #### Set weights
 

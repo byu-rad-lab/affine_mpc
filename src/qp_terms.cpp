@@ -82,6 +82,27 @@ void ControlPointTrackingCost::updateVector(const MPCData& d,
   f.addControlQuadraticVector(R_bar_, d.ctrls_ref);
 }
 
+// ---- LinearCost -------------------------------------------------------------
+
+LinearCost::LinearCost(const VectorParameterization& input_param) :
+    input_param_{input_param}, q_c_{input_param.numCoefficients()}
+{}
+
+void LinearCost::updateVector(const MPCData& d, FormulationImpl& f, QP&)
+{
+  f.addStateLinear(d.q_x);
+  // sum_k q_u,k^T u_k with u_k = Psi_k c, accumulated from each sample's band
+  const Parameterization& param{input_param_.parameterization()};
+  const int m{input_param_.inputDim()};
+  q_c_.setZero();
+  for (int k{0}; k < param.horizon_steps; ++k)
+    for (int i{0}; i < param.band_width; ++i)
+      for (int ch{0}; ch < m; ++ch)
+        q_c_(input_param_.coefficientIndex(ch, param.band_start(k) + i)) +=
+            param.band_weights(i, k) * d.q_u(k * m + ch);
+  f.addControlLinear(q_c_);
+}
+
 // ---- ChannelMatrix ----------------------------------------------------------
 
 ChannelMatrix::ChannelMatrix(const MatrixXd& G)

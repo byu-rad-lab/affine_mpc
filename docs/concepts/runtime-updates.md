@@ -180,6 +180,7 @@ Entries related to optional constraints assume the corresponding constraint fami
 | $Q$, $Q_{\mathrm{f}}$                                | `setWeights()`, `setStateWeights()`, `setStateWeightsTerminal()` |
 | $R$                                                  | `setWeights()`, `setInputWeights()`                       |
 | $R_\Delta$                                           | `setInputRateWeights()`                                   |
+| $\bm{q}_{x}$, $\bm{q}_{u}$                            | `setLinearCostState()`, `setLinearCostInput()`, and their `*Trajectory()` forms |
 | $\bm{\rho}_{x,1}$, $\bm{\rho}_{x,2}$          | `setStateBoundPenalties()`                                |
 | $\bm{\rho}_{h,1}$, $\bm{\rho}_{h,2}$ | `setGeneralConstraintPenalties()`                         |
 | $\bm{\rho}_{\mathrm{f},1}$, $\bm{\rho}_{\mathrm{f},2}$ | `setTerminalConstraintPenalties()`  |
@@ -205,7 +206,7 @@ The categories differ in cost:
 | Model offset $\bm{w}$ | `setModelOffset*()` | $\bm{v}$, $q$, state-limit and constraint bounds | dynamics-row bounds | No |
 | Model $A$, $B$ | `setModelDiscrete()`, `setModelContinuous2Discrete()` | $S$, $P$, state-bound and constraint rows of $A_\mathrm{qp}$ | dynamics blocks of $A_\mathrm{qp}$ | Yes |
 | Weights | `setWeights()`, `setStateWeights()`, `setStateWeightsTerminal()`, `setInputWeights()`, `setInputRateWeights()`, `setStateBoundPenalties()`, `setGeneralConstraintPenalties()`, `setTerminalConstraintPenalties()` | $P$, $q$ | weight blocks of $P$, $q$ | Yes |
-| References | `setReference*()` | $q$ | $q$ | No |
+| References and linear costs | `setReference*()`, `setLinearCost*()` | $q$ | $q$ | No |
 | Limits and slew rates | `setInputLimits()`, `setStateLimits()`, `setSlewRate()`, `setSlewRateInitial()`, constraint bounds | $\bm{\ell}$, $\bm{\upsilon}$ | $\bm{\ell}$, $\bm{\upsilon}$ | No |
 | Constraint matrices $H_x$, $H_u$, $H_\mathrm{f}$ | `setGeneralConstraints*()`, `setTerminalConstraints*()` | constraint rows of $A_\mathrm{qp}$ (with $S$) and their bounds | constraint rows of $A_\mathrm{qp}$, general constraint bounds | Yes |
 | Previous input | `setPreviousInput()` | initial-slew bounds, $q$ (rate cost) | initial-slew bounds, $q$ (rate cost) | No |
@@ -275,6 +276,7 @@ but the actual cost depends on the formulation and problem structure.
 | $R$                   | ✓   |                 | ✓   |                     |                         |
 | $H_x$                 |     | ✓               |     | ✓                   | ✓                       |
 | $H_{\mathrm{f}}$      |     | ✓               |     |                     |                         |
+| $\bm{q}_x$, $\bm{q}_u$   |     |                 | ✓   |                     |                         |
 
 **Condensed:**
 
@@ -287,6 +289,7 @@ but the actual cost depends on the formulation and problem structure.
 | $Q$, $Q_{\mathrm{f}}$ | ✓   |                 | ✓   |                     |                         |
 | $R$                   | ✓   |                 | ✓   |                     |                         |
 | $H_x$, $H_{\mathrm{f}}$, $\breve{H}_x$, $\breve{H}_{\mathrm{f}}$ |   | ✓               |     | ✓                   | ✓                       |
+| $\bm{q}_x$, $\bm{q}_u$   |     |                 | ✓   |                     |                         |
 
 !!! note
 

@@ -174,6 +174,30 @@ private:
   Eigen::VectorXd R_bar_; // R repeated for every control point
 };
 
+/// q_x,k^T x_k + q_u,k^T u_k on the predicted states x_1, ..., x_T and the
+/// sampled inputs u_0, ..., u_{T-1} (`use_linear_cost`). Only the cost vector:
+/// per input channel, the input part is Phi^T q_u on the control points.
+class LinearCost final : public QPTerm
+{
+public:
+  explicit LinearCost(const VectorParameterization& input_param);
+  bool isCost() const noexcept override { return true; }
+  DataChangeSet matrixDependsOn(const FormulationImpl&) const override
+  {
+    return {};
+  }
+  DataChangeSet vectorDependsOn(const FormulationImpl& f) const override
+  {
+    return DataChangeSet{DataChange::References} | f.stateMatrixDependsOn();
+  }
+  void updateMatrix(const MPCData&, FormulationImpl&, QP&) override {}
+  void updateVector(const MPCData& d, FormulationImpl& f, QP& qp) override;
+
+private:
+  const VectorParameterization& input_param_;
+  Eigen::VectorXd q_c_; // the input part, on all coefficients
+};
+
 /// A symmetric matrix G on one input channel's control points, added on every
 /// channel's control points times that channel's weight (G (x) diag(w) in the
 /// interleaved layout). G depends only on the basis, so its nonzero entries
