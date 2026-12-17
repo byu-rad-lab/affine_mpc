@@ -95,9 +95,11 @@ set_target_properties(${PROJECT_NAME} PROPERTIES
   POSITION_INDEPENDENT_CODE ON
 )
 if(NOT AFFINE_MPC_BUILD_BINDINGS)
+  # Minor releases may change the ABI (public types such as MPC and Options
+  # hold their data by value), so the soname names the major and minor version
   set_target_properties(${PROJECT_NAME} PROPERTIES
     VERSION ${PROJECT_VERSION}
-    SOVERSION ${PROJECT_VERSION_MAJOR}
+    SOVERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}
   )
 endif()
 
