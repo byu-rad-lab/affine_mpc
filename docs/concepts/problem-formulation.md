@@ -100,16 +100,29 @@ The previous input is stored after every solve that returns `Success` or `Solved
 - You want smooth inputs, e.g. to limit actuator wear or excite fewer high-frequency modes, without the hard limit of a slew rate constraint
 - You compare parameterizations: like $R$ with `InputCostMode::Trajectory`, $R_\Delta$ acts on the sampled inputs, so it penalizes the same input change equally for every basis, including a [custom basis](input-parameterization.md#custom-bases)
 
-### State Cost
+### State and Output Tracking
 
-The stage term of $J_x$, $\sum_{k=1}^{T-1} \lVert \bm{x}_{\mathrm{ref},k} - \bm{x}_k \rVert^2_Q$, is chosen with `Options::state_cost` (`StateCostMode`): `States` (the default) or `Off`.
-With `Off`, the problem has no cost on $\bm{x}_1, \dots, \bm{x}_{T-1}$, and `setStateWeights()` throws; the terminal cost stays, set with `setStateWeightsTerminal()`, and its weight $Q_{\mathrm{f}}$ defaults to zero instead of $Q$.
-`Off` skips the term's work rather than computing it with zero weights.
+`Options::state_output_cost` (`StateOutputCostMode`) chooses what the problem tracks: the states (`States`, the default), the [outputs](#output-cost) (`Outputs`), both (`StatesAndOutputs`), or neither (`Off`).
+Each tracked kind has a stage cost and a terminal cost at $k = T$ that replaces the stage cost there:
 
-**When you may want to use it:**
+| Mode               | Stage costs                         | Terminal weights (defaults)                                     |
+| ------------------ | ----------------------------------- | --------------------------------------------------------------- |
+| `States`           | $Q$ on $\bm{x}_1, \dots, \bm{x}_{T-1}$ | $Q_{\mathrm{f}} = Q$                                             |
+| `Outputs`          | $W$ on $\bm{y}_0, \dots, \bm{y}_{T-1}$ | $W_{\mathrm{f}} = W$, $Q_{\mathrm{f}} = 0$                        |
+| `StatesAndOutputs` | both                                | $Q_{\mathrm{f}} = Q$, $W_{\mathrm{f}} = W$                        |
+| `Off`              | none                                | $Q_{\mathrm{f}} = 0$                                             |
 
-- You track outputs instead of states with the [output cost](#output-cost)
-- Your objective is only a [linear cost](#linear-cost), an input cost, or a terminal cost (e.g. reach a target set by $Q_{\mathrm{f}}$ with little input), with constraints
+The terminal state cost exists in every mode, so `setStateWeightsTerminal()` and the state references work in every mode; without tracked states, only $\bm{x}_{\mathrm{ref},T}$ is used (set it alone with `setReferenceStateTerminal()`).
+`setStateWeights()` throws unless the states are tracked, and the output setters throw unless the outputs are.
+`setStateWeights()` also sets $Q_{\mathrm{f}} = Q$, and `setOutputWeights()` also sets $W_{\mathrm{f}} = W$, so set a different terminal weight after them.
+Without tracked states, the stage state cost's work is skipped rather than computed with zero weights.
+`num_outputs` must be positive exactly when the outputs are tracked, so turning on outputs means choosing whether the states stay tracked.
+
+**When you may want each mode:**
+
+- `Outputs`: you track a combination of states, such as a position, and leave the rest free
+- `StatesAndOutputs`: you track outputs and keep the states near an operating point with a small $Q$
+- `Off`: your objective is only a [linear cost](#linear-cost), an input cost, or a terminal cost (e.g. reach a target set by $Q_{\mathrm{f}}$ with little input), with constraints
 
 ### Linear Cost
 
@@ -134,26 +147,36 @@ A linear cost pulls in one direction instead of toward a reference: it only chan
 ### Output Cost
 
 $$
-J_y = \sum_{k=0}^{T-1} \left\lVert \bm{y}_{\mathrm{ref},k} - \bm{y}_k \right\rVert^2_W,
+J_y = \sum_{k=0}^{T-1} \left\lVert \bm{y}_{\mathrm{ref},k} - \bm{y}_k \right\rVert^2_W
++ \left\lVert \bm{y}_{\mathrm{ref},T} - \bm{y}_T \right\rVert^2_{W_{\mathrm{f}}},
 \qquad
-\bm{y}_k = C \bm{x}_k + D \bm{u}_k
+\bm{y}_k = C \bm{x}_k + D \bm{u}_k,
+\quad
+\bm{y}_T = C \bm{x}_T
 $$
 
-Set `output_cost`, `num_outputs` ($n_y$), and the outputs: `OutputCostMode::States` has outputs of the states alone ($D = 0$), set with `setOutputMatrices(C)`, and `OutputCostMode::StatesAndInputs` adds a direct feedthrough $D$ of the inputs, set with `setOutputMatrices(C, D)`.
-Most outputs depend on the states alone, and `States` then never adds entries for $D$ to the QP, which `ModelSparsity::Full` would otherwise track (and OSQP pay for) although they stay zero.
-Set the diagonal weight $W$ with `setOutputWeights()` (it defaults to ones), and the references with `setReferenceOutput()` or `setReferenceOutputTrajectory()`.
-The output cost adds to the other costs, so outputs can be tracked alongside the states or, with `StateCostMode::Off`, instead of them.
-$\bm{x}_0$ is the measured state, so the $k = 0$ term acts only through $D \bm{u}_0$, and $\bm{x}_T$ keeps the terminal cost; with outputs instead of states, `solveDARE(A, B, C^T diag(W) C, R)` gives a matching terminal weight when $D = 0$.
+Track the outputs with `state_output_cost` (`Outputs` or `StatesAndOutputs`, see [State and Output Tracking](#state-and-output-tracking)), set `num_outputs` ($n_y$), and set the outputs with `setOutputMatrices(C)`.
+With `use_output_feedthrough`, the outputs also have a direct feedthrough $D$ of the inputs, set with `setOutputMatrices(C, D)`.
+Most outputs depend on the states alone, and without `use_output_feedthrough` no entries for $D$ are added to the QP, which `ModelSparsity::Full` would otherwise track (and OSQP pay for) although they stay zero.
+Set the diagonal weight $W$ with `setOutputWeights()` (it defaults to ones, and also sets $W_{\mathrm{f}}$), the terminal weight $W_{\mathrm{f}}$ with `setOutputWeightsTerminal()`, and the references $\bm{y}_{\mathrm{ref},0}, \dots, \bm{y}_{\mathrm{ref},T}$ with `setReferenceOutput()` or `setReferenceOutputTrajectory()`.
+$\bm{x}_0$ is the measured state, so the $k = 0$ term acts only through $D \bm{u}_0$, and the terminal output $\bm{y}_T$ has no input.
+The terminal output cost keeps $\bm{u}_{T-1}$, which reaches only $\bm{x}_T$, from being free when nothing else weights $\bm{x}_T$.
+A larger $W_{\mathrm{f}}$ weights arriving at the reference at the end of the horizon more.
 A dense output weight $W = L L^\T$ needs no special support: use the outputs $L^\T C$ and $L^\T D$ with unit weights.
+
+!!! note "A terminal weight from the DARE"
+
+    The solution $P$ of the DARE for the output stage cost (`solveDARE(A, B, C^T diag(W) C, R)` when $D = 0$) is the cost after the horizon, including the stage cost at $k = T$.
+    To use it, set $Q_{\mathrm{f}} = P$ with `setStateWeightsTerminal()` and $W_{\mathrm{f}} = 0$ with `setOutputWeightsTerminal()`; with the default $W_{\mathrm{f}} = W$, the last step is counted twice.
 
 **When you may want to use it:**
 
 - You track a quantity that is a combination of states, such as an end-effector position or a look-ahead point, without changing the state coordinates (which would also change the model, references, and limits)
-- An output depends on the input directly ($D \neq 0$, `StatesAndInputs`): an acceleration, a force, or a power, which no change of state coordinates gives
+- An output depends on the input directly ($D \neq 0$, `use_output_feedthrough`): an acceleration, a force, or a power, which no change of state coordinates gives
 - You want to weight combinations of inputs (rows of $D$ with $C = 0$), such as the total and differential thrust of two actuators, or reproduce an LQR cost with state-input cross terms
 
 $C$ and $D$ are part of the model, so they follow the same sparsity rule as $A$ and $B$ (`ModelSparsity`, see [Runtime Updates](runtime-updates.md#model-entries-initial-nonzeros-or-full)): with the default `InitialNonzeros`, an entry that may become nonzero later must be nonzero when the solver is initialized.
-In the sparse formulation, the output cost then adds only the entries its nonzero columns reach, e.g. one entry per step for the stretch $x_1 - x_2$; with `ModelSparsity::Full` it tracks a dense $n \times n$ block per step, and with `StatesAndInputs` the input blocks of every entry of $D$.
+In the sparse formulation, the output cost then adds only the entries its nonzero columns reach, e.g. one entry per step for the stretch $x_1 - x_2$; with `ModelSparsity::Full` it tracks a dense $n \times n$ block per step, and with `use_output_feedthrough` the input blocks of every entry of $D$.
 Changing $C$, $D$, or $W$ updates the cost matrix and makes OSQP refactor, like a weight change; changing a reference only updates $\bm{q}$.
 
 **Outputs of a nonlinear model.**
@@ -171,18 +194,15 @@ $$
 
 The states, inputs, and the model stay in absolute coordinates, as with the model offset $\bm{w}$.
 The output offset $\bm{w}_y$ only shifts the reference, since $\bm{y}_{\mathrm{ref}} - (C \bm{x} + D \bm{u} + \bm{w}_y) = (\bm{y}_{\mathrm{ref}} - \bm{w}_y) - (C \bm{x} + D \bm{u})$, so the output cost has no offset term: pass $\bm{y}_{\mathrm{ref}} - \bm{w}_y$ to `setReferenceOutput()`, or $\bm{y}_{\mathrm{ref},k} - \bm{w}_{y,k}$ for each step to `setReferenceOutputTrajectory()`, which only updates $\bm{q}$.
-With $D = 0$ (`States`), drop the $D$ terms.
+With $D = 0$ (no `use_output_feedthrough`), drop the $D$ terms.
 Update $C$ and $D$ with the model when the operating point changes, and initialize with a representative $C$ and $D$ whose entries are nonzero wherever they may become nonzero later (e.g. a Jacobian entry that is zero at some angle).
 
 **Time-varying outputs.**
-With a time-varying model (`ModelVariation::TimeVarying`), each step also has its own outputs, $\bm{y}_k = C_k \bm{x}_k + D_k \bm{u}_k$, e.g. the Jacobians of $h$ along the same predicted trajectory as $A_k$ and $B_k$.
-Set them with `setOutputMatrices(k, C)` or `setOutputMatricesTrajectory(C_traj)` (`States`), or with `setOutputMatrices(k, C, D)` or `setOutputMatricesTrajectory(C_traj, D_traj)` (`StatesAndInputs`); the setters without `k` set the same matrices at every step.
+With a time-varying model (`ModelVariation::TimeVarying`), each step also has its own outputs, $\bm{y}_k = C_k \bm{x}_k + D_k \bm{u}_k$ and $\bm{y}_T = C_T \bm{x}_T$, e.g. the Jacobians of $h$ along the same predicted trajectory as $A_k$ and $B_k$.
+Set them with `setOutputMatrices(k, C)` ($k = 0, \dots, T$) or `setOutputMatricesTrajectory(C_traj)` ($C_0, \dots, C_T$), or with a feedthrough with `setOutputMatrices(k, C, D)` ($k < T$) or `setOutputMatricesTrajectory(C_traj, D_traj)`; the setters without `k` set the same matrices at every step.
 Each step's offset $\bm{w}_{y,k}$ goes into its reference, $\bm{y}_{\mathrm{ref},k} - \bm{w}_{y,k}$.
 As for the model, the tracked entries of $C_k$ and $D_k$ are the union over every step at initialization, applied to every step, and a change of any step rebuilds the cost matrix.
 
-**A terminal output cost.**
-$\bm{x}_T$ has no input, so a terminal output cost $\lVert \bm{y}_{\mathrm{ref},T} - C \bm{x}_T \rVert^2_{W_{\mathrm{f}}}$, with any symmetric positive semidefinite $W_{\mathrm{f}}$, is the terminal state cost with $Q_{\mathrm{f}} = C^\T W_{\mathrm{f}} C$ and a reference $\bm{x}_{\mathrm{ref},T}$ that solves $C^\T W_{\mathrm{f}} C \, \bm{x}_{\mathrm{ref},T} = C^\T W_{\mathrm{f}} \bm{y}_{\mathrm{ref},T}$ (the least-squares solution of $W_{\mathrm{f}}^{1/2} C \bm{x} = W_{\mathrm{f}}^{1/2} \bm{y}_{\mathrm{ref},T}$ always does).
-For the cost after the horizon, the solution of the DARE for the same weights is usually the better choice.
 
 ### Input Trajectory Saturation Constraint
 
@@ -382,7 +402,7 @@ $$
 Q_{\mathrm{f}} = P_\infty
 $$
 
-The terminal weight $Q_{\mathrm{f}}$ equals $Q$ by default and can be set as its diagonal or as any symmetric positive semidefinite matrix with `setStateWeightsTerminal(Qf)` (or `setStateWeights(Q_diag, Qf)`).
+The terminal weight $Q_{\mathrm{f}}$ equals $Q$ by default (zero without tracked states) and can be set as its diagonal or as any symmetric positive semidefinite matrix with `setStateWeightsTerminal(Qf)` (or `setStateWeights(Q_diag, Qf)`), in every `StateOutputCostMode`.
 The usual dense choice is the solution $P_\infty$ of the discrete algebraic Riccati equation (DARE),
 
 $$
@@ -394,6 +414,7 @@ $\bm{x}^\T P_\infty \bm{x}$ is the cost-to-go of the unconstrained infinite-hori
 so the terminal cost stands in for the cost after the horizon, which a diagonal $Q_{\mathrm{f}}$ (e.g. $Q_{\mathrm{f}} = Q$) ignores.
 The equation weights every sampled input with $R$, as `InputCostMode::Trajectory` does; with `ControlPoints`, pass the per-sample equivalent of the control point weight, roughly $R \, \eta / T$ for $\eta$ control points spread evenly over $T$ steps.
 $R$ must be positive definite, so without an input cost use a small $R$ that reflects how cheap the input is.
+$P_\infty$ includes the stage cost at $k = T$, so it replaces the terminal output cost too: with tracked outputs, set $W_{\mathrm{f}} = 0$ (see [Output Cost](#output-cost)).
 
 **When you may want to use it:**
 

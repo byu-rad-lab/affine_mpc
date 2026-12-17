@@ -13,18 +13,35 @@ namespace py = pybind11;
 
 void moduleAddOptions(py::module& m)
 {
-  py::native_enum<ampc::StateCostMode>(
-      m, "StateCostMode", "enum.Enum",
-      "Whether the MPC has the state tracking cost with weight Q on the "
-      "predicted states x_1, ..., x_{T-1}, chosen with Options.state_cost. The "
-      "terminal cost with weight Q_f on x_T is kept in every mode.")
-      .value("Off", ampc::StateCostMode::Off,
-             "No state cost on x_1, ..., x_{T-1}, e.g. when an output cost "
-             "(Options.output_cost) replaces it.")
-      .value("States", ampc::StateCostMode::States,
-             "The cost sum_k (x_ref,k - x_k)^T Q (x_ref,k - x_k) for "
-             "k = 1, ..., T-1 (the default; weights set with "
-             "MPC.setStateWeights(), references with MPC.setReferenceState()).")
+  py::native_enum<ampc::StateOutputCostMode>(m, "StateOutputCostMode",
+                                             "enum.Enum", R"doc(
+Whether the MPC tracks references of the states, the outputs, both, or
+neither, chosen with Options.state_output_cost.
+
+The stage costs are sum_k (x_ref,k - x_k)^T diag(Q) (x_ref,k - x_k) for
+k = 1, ..., T-1 (states) and sum_k (y_ref,k - y_k)^T diag(W) (y_ref,k - y_k)
+for k = 0, ..., T-1 (outputs, with Options.num_outputs outputs
+y_k = C_k x_k + D_k u_k). Each tracked kind also has a terminal cost at k = T
+that replaces its stage cost there: Q_f on x_T and diag(W_f) on y_T = C_T x_T
+(no input at T). The terminal weights default to the stage weights. The
+terminal state cost exists in every mode (Q_f = 0 unless the states are
+tracked), e.g. for a terminal weight from solveDARE(). The input costs are
+chosen separately (Options.input_cost, Options.use_input_rate_cost).
+)doc")
+      .value("States", ampc::StateOutputCostMode::States,
+             "Track the states (the default): Q, and Q_f = Q (weights set "
+             "with MPC.setStateWeights(), references with "
+             "MPC.setReferenceState()).")
+      .value("Outputs", ampc::StateOutputCostMode::Outputs,
+             "Track the outputs: W, W_f = W, and Q_f = 0 (set with "
+             "MPC.setOutputMatrices(), MPC.setOutputWeights(), and "
+             "MPC.setReferenceOutput()). The work of the stage state cost is "
+             "skipped.")
+      .value("StatesAndOutputs", ampc::StateOutputCostMode::StatesAndOutputs,
+             "Track the states and the outputs: Q, Q_f = Q, W, and W_f = W.")
+      .value("Off", ampc::StateOutputCostMode::Off,
+             "Track neither (e.g. a linear cost only): Q_f = 0. The work of "
+             "the stage state cost is skipped.")
       .finalize();
 
   py::native_enum<ampc::InputCostMode>(m, "InputCostMode", "enum.Enum",
@@ -49,26 +66,6 @@ basis, whose coefficients may have no physical meaning).
              "or MPC.setReferenceInputTrajectory()). Adds a banded block to "
              "the cost matrix (bandwidth 2 degree + 1 for B-splines, dense "
              "for custom bases).")
-      .finalize();
-
-  py::native_enum<ampc::OutputCostMode>(m, "OutputCostMode", "enum.Enum",
-                                        R"doc(
-Whether the MPC has the output cost
-sum_k (y_ref,k - y_k)^T diag(W) (y_ref,k - y_k), k = 0, ..., T-1, and whether
-its outputs depend on the inputs, chosen with Options.output_cost (with
-Options.num_outputs outputs).
-
-Most outputs depend on the states alone (D = 0). States then stores no D and
-never adds its entries to the QP, which ModelSparsity.Full would otherwise
-track (and the solver pay for) even though they stay zero.
-)doc")
-      .value("Off", ampc::OutputCostMode::Off, "No output cost (the default).")
-      .value("States", ampc::OutputCostMode::States,
-             "Outputs y_k = C x_k of the states (set with "
-             "MPC.setOutputMatrices(C)).")
-      .value("StatesAndInputs", ampc::OutputCostMode::StatesAndInputs,
-             "Outputs y_k = C x_k + D u_k with a direct feedthrough D of the "
-             "sampled inputs (set with MPC.setOutputMatrices(C, D)).")
       .finalize();
 
   py::native_enum<ampc::StateBoundMode>(m, "StateBoundMode", "enum.Enum",
@@ -186,32 +183,34 @@ model at every step in every mode.
              "One model A_k, B_k, w_k per step (set with "
              "MPC.setModelDiscrete(k, Ad, Bd, wd) or "
              "MPC.setModelTrajectoryDiscrete()), e.g. affine approximations "
-             "along a predicted trajectory, and with an output cost one C_k, "
-             "D_k per step (MPC.setOutputMatrices(k, C, D)).")
+             "along a predicted trajectory, and with tracked outputs one C_k, "
+             "D_k per step and the terminal C_T (MPC.setOutputMatrices(k, C, "
+             "D)).")
       .finalize();
 
   py::class_<ampc::Options> opt(m, "Options", R"doc(
 The optional costs and constraints of the MPC problem, chosen at construction.
 
-Every optional cost and constraint is off by default (the state cost is on).
+Every optional cost and constraint is off by default (the states are
+tracked).
 The options fix the layout of the QP, so they can not be changed after
 constructing an MPC instance. The fields are grouped as follows.
 
 Costs:
-    state_cost: StateCostMode.States (the default), the state cost on
-        x_1, ..., x_{T-1}, or none (Off). The terminal cost on x_T is kept.
+    state_output_cost: Track the states (StateOutputCostMode.States, the
+        default), the outputs (Outputs), both (StatesAndOutputs), or neither
+        (Off), each with a stage and a terminal cost.
+    num_outputs: Number of outputs (positive exactly when the outputs are
+        tracked).
+    use_output_feedthrough: Outputs y_k = C_k x_k + D_k u_k with a direct
+        feedthrough D of the sampled inputs, instead of y_k = C_k x_k
+        (requires tracked outputs).
     input_cost: InputCostMode.Off (the default), the input cost on the
         control points (ControlPoints), or on the sampled inputs (Trajectory).
     use_input_rate_cost: Enables a cost on the change of the sampled inputs
         ((u_k - u_{k-1})^T R_rate (u_k - u_{k-1}) with u_{-1} = u_prev).
     use_linear_cost: Enables the linear cost sum_k q_x,k^T x_k + q_u,k^T u_k
         (set with setLinearCostState() and setLinearCostInput()).
-    output_cost: OutputCostMode.Off (the default), or the output cost
-        sum_k (y_ref,k - y_k)^T diag(W) (y_ref,k - y_k), k = 0, ..., T-1, with
-        outputs y_k = C x_k (States) or y_k = C x_k + D u_k (StatesAndInputs).
-        It adds to the other costs (set with setOutputMatrices()).
-    num_outputs: Number of outputs of the output cost (positive exactly when
-        output_cost is not Off).
 
 Input constraints (the input limits are always enforced):
     input_bounds: Bound the control points (InputBoundMode.ControlPoints, the
@@ -255,10 +254,10 @@ Model:
                           )doc");
 
   opt.def(
-      py::init([](const ampc::StateCostMode state_cost,
+      py::init([](const ampc::StateOutputCostMode state_output_cost,
+                  const int num_outputs, const bool use_output_feedthrough,
                   const ampc::InputCostMode input_cost,
                   const bool use_input_rate_cost, const bool use_linear_cost,
-                  const ampc::OutputCostMode output_cost, const int num_outputs,
                   const ampc::InputBoundMode input_bounds,
                   const int min_refined_intervals,
                   const bool slew_initial_input,
@@ -271,12 +270,12 @@ Model:
                   const int num_terminal_constraints_soft,
                   const ampc::ModelVariation model) {
         ampc::Options opts;
-        opts.state_cost = state_cost;
+        opts.state_output_cost = state_output_cost;
+        opts.num_outputs = num_outputs;
+        opts.use_output_feedthrough = use_output_feedthrough;
         opts.input_cost = input_cost;
         opts.use_input_rate_cost = use_input_rate_cost;
         opts.use_linear_cost = use_linear_cost;
-        opts.output_cost = output_cost;
-        opts.num_outputs = num_outputs;
         opts.input_bounds = input_bounds;
         opts.min_refined_intervals = min_refined_intervals;
         opts.slew_initial_input = slew_initial_input;
@@ -295,20 +294,20 @@ Construct an Options struct defining optional MPC configuration features. All
 arguments are keyword-only.
 
 Args:
-    state_cost: StateCostMode.States (the default), the state cost on
-        x_1, ..., x_{T-1}, or none (Off). The terminal cost on x_T is kept.
+    state_output_cost: Track the states (StateOutputCostMode.States, the
+        default), the outputs (Outputs), both (StatesAndOutputs), or neither
+        (Off), each with a stage and a terminal cost.
+    num_outputs: Number of outputs (positive exactly when the outputs are
+        tracked).
+    use_output_feedthrough: Outputs y_k = C_k x_k + D_k u_k with a direct
+        feedthrough D of the sampled inputs, instead of y_k = C_k x_k
+        (requires tracked outputs).
     input_cost: InputCostMode.Off (the default), the input cost on the
         control points (ControlPoints), or on the sampled inputs (Trajectory).
     use_input_rate_cost: Enables a cost on the change of the sampled inputs
         ((u_k - u_{k-1})^T R_rate (u_k - u_{k-1}) with u_{-1} = u_prev).
     use_linear_cost: Enables the linear cost sum_k q_x,k^T x_k + q_u,k^T u_k
         (set with setLinearCostState() and setLinearCostInput()).
-    output_cost: OutputCostMode.Off (the default), or the output cost
-        sum_k (y_ref,k - y_k)^T diag(W) (y_ref,k - y_k), k = 0, ..., T-1, with
-        outputs y_k = C x_k (States) or y_k = C x_k + D u_k (StatesAndInputs).
-        It adds to the other costs (set with setOutputMatrices()).
-    num_outputs: Number of outputs of the output cost (positive exactly when
-        output_cost is not Off).
     input_bounds: Bound the control points (InputBoundMode.ControlPoints, the
         default), the sampled inputs (InputBoundMode.Trajectory), or the control
         points after knot insertion (InputBoundMode.Refined).
@@ -342,12 +341,12 @@ Args:
         default), one offset per step (TimeVaryingOffset), or one model per
         step (TimeVarying).
       )doc",
-      py::kw_only(), py::arg("state_cost") = ampc::StateCostMode::States,
+      py::kw_only(),
+      py::arg("state_output_cost") = ampc::StateOutputCostMode::States,
+      py::arg("num_outputs") = 0, py::arg("use_output_feedthrough") = false,
       py::arg("input_cost") = ampc::InputCostMode::Off,
       py::arg("use_input_rate_cost") = false,
       py::arg("use_linear_cost") = false,
-      py::arg("output_cost") = ampc::OutputCostMode::Off,
-      py::arg("num_outputs") = 0,
       py::arg("input_bounds") = ampc::InputBoundMode::ControlPoints,
       py::arg("min_refined_intervals") = ampc::Options{}.min_refined_intervals,
       py::arg("slew_initial_input") = false,
@@ -360,12 +359,13 @@ Args:
       py::arg("num_terminal_constraints_soft") = 0,
       py::arg("model") = ampc::ModelVariation::TimeInvariant);
 
-  opt.def_readwrite("state_cost", &ampc::Options::state_cost);
+  opt.def_readwrite("state_output_cost", &ampc::Options::state_output_cost);
+  opt.def_readwrite("num_outputs", &ampc::Options::num_outputs);
+  opt.def_readwrite("use_output_feedthrough",
+                    &ampc::Options::use_output_feedthrough);
   opt.def_readwrite("input_cost", &ampc::Options::input_cost);
   opt.def_readwrite("use_input_rate_cost", &ampc::Options::use_input_rate_cost);
   opt.def_readwrite("use_linear_cost", &ampc::Options::use_linear_cost);
-  opt.def_readwrite("output_cost", &ampc::Options::output_cost);
-  opt.def_readwrite("num_outputs", &ampc::Options::num_outputs);
   opt.def_readwrite("input_bounds", &ampc::Options::input_bounds);
   opt.def_readwrite("min_refined_intervals",
                     &ampc::Options::min_refined_intervals);
@@ -402,10 +402,15 @@ Args:
         prev = true;
       }
     };
-    if (opts.state_cost != ampc::StateCostMode::States) {
-      oss << "state_cost=StateCostMode." << opts.state_cost;
+    if (opts.state_output_cost != ampc::StateOutputCostMode::States) {
+      oss << "state_output_cost=StateOutputCostMode." << opts.state_output_cost;
       prev = true;
     }
+    if (opts.num_outputs != 0) {
+      oss << (prev ? ", " : "") << "num_outputs=" << opts.num_outputs;
+      prev = true;
+    }
+    addField(opts.use_output_feedthrough, "use_output_feedthrough");
     if (opts.input_cost != ampc::InputCostMode::Off) {
       oss << (prev ? ", " : "") << "input_cost=InputCostMode."
           << opts.input_cost;
@@ -413,15 +418,6 @@ Args:
     }
     addField(opts.use_input_rate_cost, "use_input_rate_cost");
     addField(opts.use_linear_cost, "use_linear_cost");
-    if (opts.output_cost != ampc::OutputCostMode::Off) {
-      oss << (prev ? ", " : "") << "output_cost=OutputCostMode."
-          << opts.output_cost;
-      prev = true;
-    }
-    if (opts.num_outputs != 0) {
-      oss << (prev ? ", " : "") << "num_outputs=" << opts.num_outputs;
-      prev = true;
-    }
     if (opts.input_bounds != ampc::InputBoundMode::ControlPoints) {
       oss << (prev ? ", " : "") << "input_bounds=InputBoundMode."
           << opts.input_bounds;

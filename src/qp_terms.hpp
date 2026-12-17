@@ -120,8 +120,8 @@ private:
 };
 
 /// 1/2 sum_k (x_k - x_ref,k)^T Q_k (x_k - x_ref,k), with Q_{T-1} = Q_f (Q_k
-/// diagonal for k < T - 1; Q_f diagonal or dense). Without the stage cost
-/// (StateCostMode::Off), only the terminal cost on x_T.
+/// diagonal for k < T - 1; Q_f diagonal or dense). Without tracked states
+/// (StateOutputCostMode Outputs or Off), only the terminal cost on x_T.
 class StateTrackingCost final : public QPTerm
 {
 public:
@@ -198,9 +198,10 @@ private:
   Eigen::VectorXd q_c_; // the input part, on all coefficients
 };
 
-/// 1/2 sum_k (y_k - y_ref,k)^T diag(W) (y_k - y_ref,k) for the outputs
-/// y_k = C x_k + D u_k, k = 0, ..., T-1 (`output_cost`), written by the
-/// formulation. x_0 is the measured state, so the k = 0 term only acts
+/// 1/2 sum_k (y_k - y_ref,k)^T diag(W_k) (y_k - y_ref,k) for the outputs
+/// y_k = C_k x_k + D_k u_k, k = 0, ..., T-1, and y_T = C_T x_T, with W_k = W
+/// for k < T and W_T = W_f (tracked outputs, `state_output_cost`), written by
+/// the formulation. x_0 is the measured state, so the k = 0 term only acts
 /// through D u_0.
 class OutputCost final : public QPTerm
 {

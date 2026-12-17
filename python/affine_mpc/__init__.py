@@ -13,9 +13,8 @@ except ModuleNotFoundError:
 
 from ._bindings import (
     Options,
-    StateCostMode,
+    StateOutputCostMode,
     InputCostMode,
-    OutputCostMode,
     StateBoundMode,
     InputBoundMode,
     SlewBoundMode,
@@ -39,9 +38,8 @@ from .log import MPCLog, load_log
 
 __all__ = [
     "Options",
-    "StateCostMode",
+    "StateOutputCostMode",
     "InputCostMode",
-    "OutputCostMode",
     "StateBoundMode",
     "InputBoundMode",
     "SlewBoundMode",

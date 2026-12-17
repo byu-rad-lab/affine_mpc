@@ -22,7 +22,6 @@ __all__: list[str] = [
     "ModelVariation",
     "OSQPSettings",
     "Options",
-    "OutputCostMode",
     "Parameterization",
     "QPBlock",
     "QuadraticProgram",
@@ -30,18 +29,31 @@ __all__: list[str] = [
     "SolveInfo",
     "SolveStatus",
     "StateBoundMode",
-    "StateCostMode",
+    "StateOutputCostMode",
     "hasDAQP",
     "solveDARE",
 ]
 
-class StateCostMode(enum.Enum):
+class StateOutputCostMode(enum.Enum):
     """
-    Whether the MPC has the state tracking cost with weight Q on the predicted states x_1, ..., x_{T-1}, chosen with Options.state_cost. The terminal cost with weight Q_f on x_T is kept in every mode.
+    Whether the MPC tracks references of the states, the outputs, both, or
+    neither, chosen with Options.state_output_cost.
+
+    The stage costs are sum_k (x_ref,k - x_k)^T diag(Q) (x_ref,k - x_k) for
+    k = 1, ..., T-1 (states) and sum_k (y_ref,k - y_k)^T diag(W) (y_ref,k - y_k)
+    for k = 0, ..., T-1 (outputs, with Options.num_outputs outputs
+    y_k = C_k x_k + D_k u_k). Each tracked kind also has a terminal cost at k = T
+    that replaces its stage cost there: Q_f on x_T and diag(W_f) on y_T = C_T x_T
+    (no input at T). The terminal weights default to the stage weights. The
+    terminal state cost exists in every mode (Q_f = 0 unless the states are
+    tracked), e.g. for a terminal weight from solveDARE(). The input costs are
+    chosen separately (Options.input_cost, Options.use_input_rate_cost).
     """
 
-    Off: typing.ClassVar[StateCostMode]
-    States: typing.ClassVar[StateCostMode]
+    Off: typing.ClassVar[StateOutputCostMode]
+    Outputs: typing.ClassVar[StateOutputCostMode]
+    States: typing.ClassVar[StateOutputCostMode]
+    StatesAndOutputs: typing.ClassVar[StateOutputCostMode]
 
 class InputCostMode(enum.Enum):
     """
@@ -56,22 +68,6 @@ class InputCostMode(enum.Enum):
     ControlPoints: typing.ClassVar[InputCostMode]
     Off: typing.ClassVar[InputCostMode]
     Trajectory: typing.ClassVar[InputCostMode]
-
-class OutputCostMode(enum.Enum):
-    """
-    Whether the MPC has the output cost
-    sum_k (y_ref,k - y_k)^T diag(W) (y_ref,k - y_k), k = 0, ..., T-1, and whether
-    its outputs depend on the inputs, chosen with Options.output_cost (with
-    Options.num_outputs outputs).
-
-    Most outputs depend on the states alone (D = 0). States then stores no D and
-    never adds its entries to the QP, which ModelSparsity.Full would otherwise
-    track (and the solver pay for) even though they stay zero.
-    """
-
-    Off: typing.ClassVar[OutputCostMode]
-    States: typing.ClassVar[OutputCostMode]
-    StatesAndInputs: typing.ClassVar[OutputCostMode]
 
 class StateBoundMode(enum.Enum):
     """
@@ -133,25 +129,26 @@ class Options:
     """
     The optional costs and constraints of the MPC problem, chosen at construction.
 
-    Every optional cost and constraint is off by default (the state cost is on).
+    Every optional cost and constraint is off by default (the states are
+    tracked).
     The options fix the layout of the QP, so they can not be changed after
     constructing an MPC instance. The fields are grouped as follows.
 
     Costs:
-        state_cost: StateCostMode.States (the default), the state cost on
-            x_1, ..., x_{T-1}, or none (Off). The terminal cost on x_T is kept.
+        state_output_cost: Track the states (StateOutputCostMode.States, the
+            default), the outputs (Outputs), both (StatesAndOutputs), or neither
+            (Off), each with a stage and a terminal cost.
+        num_outputs: Number of outputs (positive exactly when the outputs are
+            tracked).
+        use_output_feedthrough: Outputs y_k = C_k x_k + D_k u_k with a direct
+            feedthrough D of the sampled inputs, instead of y_k = C_k x_k
+            (requires tracked outputs).
         input_cost: InputCostMode.Off (the default), the input cost on the
             control points (ControlPoints), or on the sampled inputs (Trajectory).
         use_input_rate_cost: Enables a cost on the change of the sampled inputs
             ((u_k - u_{k-1})^T R_rate (u_k - u_{k-1}) with u_{-1} = u_prev).
         use_linear_cost: Enables the linear cost sum_k q_x,k^T x_k + q_u,k^T u_k
             (set with setLinearCostState() and setLinearCostInput()).
-        output_cost: OutputCostMode.Off (the default), or the output cost
-            sum_k (y_ref,k - y_k)^T diag(W) (y_ref,k - y_k), k = 0, ..., T-1, with
-            outputs y_k = C x_k (States) or y_k = C x_k + D u_k (StatesAndInputs).
-            It adds to the other costs (set with setOutputMatrices()).
-        num_outputs: Number of outputs of the output cost (positive exactly when
-            output_cost is not Off).
 
     Input constraints (the input limits are always enforced):
         input_bounds: Bound the control points (InputBoundMode.ControlPoints, the
@@ -198,22 +195,22 @@ class Options:
     input_bounds: InputBoundMode
     input_cost: InputCostMode
     model: ModelVariation
-    output_cost: OutputCostMode
     slew_bounds: SlewBoundMode
     slew_initial_input: bool
     state_bounds: StateBoundMode
-    state_cost: StateCostMode
+    state_output_cost: StateOutputCostMode
     use_input_rate_cost: bool
     use_linear_cost: bool
+    use_output_feedthrough: bool
     def __init__(
         self,
         *,
-        state_cost: StateCostMode = StateCostMode.States,
+        state_output_cost: StateOutputCostMode = StateOutputCostMode.States,
+        num_outputs: int = 0,
+        use_output_feedthrough: bool = False,
         input_cost: InputCostMode = InputCostMode.Off,
         use_input_rate_cost: bool = False,
         use_linear_cost: bool = False,
-        output_cost: OutputCostMode = OutputCostMode.Off,
-        num_outputs: int = 0,
         input_bounds: InputBoundMode = InputBoundMode.ControlPoints,
         min_refined_intervals: int = 16,
         slew_initial_input: bool = False,
@@ -231,20 +228,20 @@ class Options:
         arguments are keyword-only.
 
         Args:
-            state_cost: StateCostMode.States (the default), the state cost on
-                x_1, ..., x_{T-1}, or none (Off). The terminal cost on x_T is kept.
+            state_output_cost: Track the states (StateOutputCostMode.States, the
+                default), the outputs (Outputs), both (StatesAndOutputs), or neither
+                (Off), each with a stage and a terminal cost.
+            num_outputs: Number of outputs (positive exactly when the outputs are
+                tracked).
+            use_output_feedthrough: Outputs y_k = C_k x_k + D_k u_k with a direct
+                feedthrough D of the sampled inputs, instead of y_k = C_k x_k
+                (requires tracked outputs).
             input_cost: InputCostMode.Off (the default), the input cost on the
                 control points (ControlPoints), or on the sampled inputs (Trajectory).
             use_input_rate_cost: Enables a cost on the change of the sampled inputs
                 ((u_k - u_{k-1})^T R_rate (u_k - u_{k-1}) with u_{-1} = u_prev).
             use_linear_cost: Enables the linear cost sum_k q_x,k^T x_k + q_u,k^T u_k
                 (set with setLinearCostState() and setLinearCostInput()).
-            output_cost: OutputCostMode.Off (the default), or the output cost
-                sum_k (y_ref,k - y_k)^T diag(W) (y_ref,k - y_k), k = 0, ..., T-1, with
-                outputs y_k = C x_k (States) or y_k = C x_k + D u_k (StatesAndInputs).
-                It adds to the other costs (set with setOutputMatrices()).
-            num_outputs: Number of outputs of the output cost (positive exactly when
-                output_cost is not Off).
             input_bounds: Bound the control points (InputBoundMode.ControlPoints, the
                 default), the sampled inputs (InputBoundMode.Trajectory), or the control
                 points after knot insertion (InputBoundMode.Refined).
@@ -1749,7 +1746,7 @@ class MPC:
         ModelVariation.TimeVarying.
 
         Raises:
-            RuntimeError: If `output_cost` is not StatesAndInputs.
+            RuntimeError: If `use_output_feedthrough` is False.
         """
 
     def getOutputMatrices(self, k: int) -> tuple:
@@ -1758,33 +1755,45 @@ class MPC:
         and D unless ModelVariation.TimeVarying).
 
         Args:
-            k: Horizon step (0 <= k < horizon_steps).
+            k: Horizon step (0 <= k <= horizon_steps; k = T gives the terminal C_T).
 
         Returns:
-            (C, D): C_k and D_k (None with OutputCostMode.States).
+            (C, D): C_k and D_k (D is None without `use_output_feedthrough` and at
+            k = T).
 
         Raises:
-            RuntimeError: If `output_cost` is Off.
+            RuntimeError: If the outputs are not tracked.
             ValueError: If k is out of range.
         """
 
     def getOutputStateMatrix(self) -> numpy.typing.NDArray[numpy.float64]:
         """
         Get the output state matrix C (zero until setOutputMatrices()), or C_0, ...,
-        C_{T-1} as a (T, num_outputs, state_dim) array with ModelVariation.TimeVarying.
+        C_T as a (T + 1, num_outputs, state_dim) array with ModelVariation.TimeVarying.
 
         Raises:
-            RuntimeError: If `output_cost` is Off.
+            RuntimeError: If the outputs are not tracked.
         """
 
     def getOutputWeights(
         self,
     ) -> typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"]:
         """
-        Get the output weights (ones until setOutputWeights()).
+        Get the output weights W (ones until setOutputWeights()).
 
         Raises:
-            RuntimeError: If `output_cost` is Off.
+            RuntimeError: If the outputs are not tracked.
+        """
+
+    def getOutputWeightsTerminal(
+        self,
+    ) -> typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"]:
+        """
+        Get the terminal output weights W_f (W unless set with
+        setOutputWeightsTerminal()).
+
+        Raises:
+            RuntimeError: If the outputs are not tracked.
         """
 
     def getParameterization(self) -> Parameterization:
@@ -1921,11 +1930,11 @@ class MPC:
 
     def getReferenceOutputTrajectory(self) -> numpy.typing.NDArray[numpy.float64]:
         """
-        Get the reference outputs as a (horizon_steps, num_outputs) array, row k
+        Get the reference outputs as a (horizon_steps + 1, num_outputs) array, row k
         holding y_ref,k (zero until set).
 
         Raises:
-            RuntimeError: If `output_cost` is Off.
+            RuntimeError: If the outputs are not tracked.
         """
 
     def getReferenceStateTrajectory(self) -> numpy.typing.NDArray[numpy.float64]:
@@ -2888,14 +2897,16 @@ class MPC:
     ) -> None:
         """
         Set the outputs y_k = C x_k of the output cost (D = 0 with
-        OutputCostMode.StatesAndInputs).
+        `use_output_feedthrough`).
 
-        This method can only be called if `output_cost` is not Off, and must be called
-        prior to `initializeSolver()`. The output cost
-        sum_k (y_ref,k - y_k)^T diag(W) (y_ref,k - y_k), k = 0, ..., T-1, adds to the
-        other costs, so outputs can be tracked alongside the states or, with
-        StateCostMode.Off, instead of them. x_0 is the measured state, so the k = 0 term
-        only acts through u_0 (see the overload with D).
+        This method can only be called if the outputs are tracked (`state_output_cost`
+        is Outputs or StatesAndOutputs), and must be called prior to
+        `initializeSolver()`. The output cost is
+        sum_k (y_ref,k - y_k)^T diag(W) (y_ref,k - y_k) for k = 0, ..., T-1 plus the
+        terminal output cost (y_ref,T - y_T)^T diag(W_f) (y_ref,T - y_T) with
+        y_T = C x_T (no input at T). With StatesAndOutputs it adds to the state cost;
+        with Outputs it replaces it. x_0 is the measured state, so the k = 0 term only
+        acts through u_0 (see the overload with D).
 
         Changing C or D rebuilds QP matrices and makes the solver refactor (like a
         weight change). C and D are part of the model, so they follow ModelSparsity like
@@ -2904,13 +2915,14 @@ class MPC:
         (set a representative C and D before it, e.g. for Jacobians of a nonlinear
         output updated with the model). An output offset, as in an affine approximation
         C x + D u + w_y, is tracked by subtracting w_y from the references. With
-        ModelVariation.TimeVarying, this sets the same C and D at every horizon step.
+        ModelVariation.TimeVarying, this sets the same C at every horizon step and C_T,
+        and the same D at every step.
 
         Args:
             C: Output state matrix (num_outputs x state_dim).
 
         Raises:
-            RuntimeError: If `output_cost` is Off.
+            RuntimeError: If the outputs are not tracked.
             ValueError: If C has the wrong shape.
 
         Note:
@@ -2934,15 +2946,15 @@ class MPC:
 
         With D, an output can depend on the input directly (e.g. an acceleration or a
         force), and the cost includes state-input cross terms and combinations of
-        inputs, which a change of state coordinates can not give. Requires
-        OutputCostMode.StatesAndInputs.
+        inputs, which a change of state coordinates can not give. The terminal output
+        y_T = C x_T has no input. Requires `use_output_feedthrough`.
 
         Args:
             C: Output state matrix (num_outputs x state_dim).
             D: Output input matrix (num_outputs x input_dim).
 
         Raises:
-            RuntimeError: If `output_cost` is not StatesAndInputs.
+            RuntimeError: If `use_output_feedthrough` is False.
             ValueError: If C or D has the wrong shape.
 
         Note:
@@ -2960,7 +2972,8 @@ class MPC:
     ) -> None:
         """
         Set the output state matrix C_k of horizon step k, with D_k = 0 with
-        OutputCostMode.StatesAndInputs (ModelVariation.TimeVarying).
+        `use_output_feedthrough` (ModelVariation.TimeVarying). k = T sets the terminal
+        output matrix C_T.
 
         As for the model, the tracked entries of C_k and D_k with
         ModelSparsity.InitialNonzeros are the union of every step's nonzero entries
@@ -2968,12 +2981,12 @@ class MPC:
         matrices in the next prepare() or solve().
 
         Args:
-            k: Horizon step (0 <= k < horizon_steps).
+            k: Horizon step (0 <= k <= horizon_steps).
             C: Output state matrix C_k (num_outputs x state_dim).
 
         Raises:
             ValueError: If k is out of range or C has the wrong shape.
-            RuntimeError: If `output_cost` is Off, or unless Options.model is
+            RuntimeError: If the outputs are not tracked, or unless Options.model is
                 ModelVariation.TimeVarying.
         """
 
@@ -2993,13 +3006,14 @@ class MPC:
         (ModelVariation.TimeVarying; see the overload without D).
 
         Args:
-            k: Horizon step (0 <= k < horizon_steps).
+            k: Horizon step (0 <= k < horizon_steps; the terminal output has no D, so
+                set C_T with the overload without D).
             C: Output state matrix C_k (num_outputs x state_dim).
             D: Output input matrix D_k (num_outputs x input_dim).
 
         Raises:
             ValueError: If k is out of range or a shape is wrong.
-            RuntimeError: Unless `output_cost` is StatesAndInputs and Options.model is
+            RuntimeError: Unless `use_output_feedthrough` is True and Options.model is
                 ModelVariation.TimeVarying.
         """
 
@@ -3008,16 +3022,16 @@ class MPC:
         self, C_traj: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]
     ) -> None:
         """
-        Set the output state matrix of every horizon step, with every D_k = 0 with
-        OutputCostMode.StatesAndInputs (ModelVariation.TimeVarying), with step k at
+        Set the output state matrix of every horizon step and C_T, with every D_k = 0
+        with `use_output_feedthrough` (ModelVariation.TimeVarying), with step k at
         index k: C_traj[k] is C_k.
 
         Args:
-            C_traj: C_0, ..., C_{T-1} (T x num_outputs x state_dim).
+            C_traj: C_0, ..., C_T (T + 1 x num_outputs x state_dim).
 
         Raises:
             ValueError: If the shape is wrong.
-            RuntimeError: If `output_cost` is Off, or unless Options.model is
+            RuntimeError: If the outputs are not tracked, or unless Options.model is
                 ModelVariation.TimeVarying.
         """
 
@@ -3032,12 +3046,12 @@ class MPC:
         step k at index k: C_traj[k] is C_k and D_traj[k] is D_k.
 
         Args:
-            C_traj: C_0, ..., C_{T-1} (T x num_outputs x state_dim).
+            C_traj: C_0, ..., C_T (T + 1 x num_outputs x state_dim).
             D_traj: D_0, ..., D_{T-1} (T x num_outputs x input_dim).
 
         Raises:
             ValueError: If a shape is wrong.
-            RuntimeError: Unless `output_cost` is StatesAndInputs and Options.model is
+            RuntimeError: Unless `use_output_feedthrough` is True and Options.model is
                 ModelVariation.TimeVarying.
         """
 
@@ -3045,18 +3059,42 @@ class MPC:
         self, W_diag: typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"]
     ) -> None:
         """
-        Set the weights W of the output cost, one per output. Defaults to ones.
+        Set the weights W of the output cost, one per output, and the terminal output
+        weights W_f to the same values. Defaults to ones.
 
-        A dense weight W = L L^T needs no special support: use the outputs L^T C and
-        L^T D with unit weights.
+        W_f is replaced, so call setOutputWeightsTerminal() after this one for a
+        different terminal weight (e.g. zero with a terminal state weight from
+        solveDARE()). A dense weight W = L L^T needs no special support: use the
+        outputs L^T C and L^T D with unit weights.
 
         Args:
             W_diag: Diagonal of the output weight matrix (size num_outputs,
                 non-negative).
 
         Raises:
-            RuntimeError: If `output_cost` is Off.
+            RuntimeError: If the outputs are not tracked.
             ValueError: If W_diag has the wrong size or a negative entry.
+        """
+
+    def setOutputWeightsTerminal(
+        self, Wf_diag: typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"]
+    ) -> None:
+        """
+        Set only the terminal output weights W_f of the terminal output cost
+        (y_ref,T - y_T)^T diag(W_f) (y_ref,T - y_T), y_T = C_T x_T, which replaces the
+        stage output cost at k = T. Defaults to the stage weights W.
+
+        A larger W_f weights arriving at the reference at the end of the horizon more.
+        With a terminal state weight from solveDARE(), which already includes the stage
+        cost at k = T, set W_f to zero.
+
+        Args:
+            Wf_diag: Diagonal of the terminal output weight matrix (size num_outputs,
+                non-negative).
+
+        Raises:
+            RuntimeError: If the outputs are not tracked.
+            ValueError: If Wf_diag has the wrong size or a negative entry.
         """
 
     def setPreviousInput(
@@ -3159,13 +3197,13 @@ class MPC:
         self, y_step: typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"]
     ) -> None:
         """
-        Set the reference output for every step y_ref,0, ..., y_ref,T-1.
+        Set the reference output for every step y_ref,0, ..., y_ref,T.
 
         Args:
             y_step: Reference output (size num_outputs).
 
         Raises:
-            RuntimeError: If `output_cost` is Off.
+            RuntimeError: If the outputs are not tracked.
 
         Note:
             The QP is updated in the next prepare() or solve(), which report update
@@ -3179,13 +3217,13 @@ class MPC:
         Set the reference output trajectory for the output cost.
 
         Args:
-            y_traj: Reference outputs y_ref,0, ..., y_ref,T-1, as a
-                (horizon_steps, num_outputs) array with row k holding y_ref,k, or flat
-                (horizon_steps * num_outputs,) as in C++.
+            y_traj: Reference outputs y_ref,0, ..., y_ref,T, as a
+                (horizon_steps + 1, num_outputs) array with row k holding y_ref,k, or
+                flat ((horizon_steps + 1) * num_outputs,) as in C++.
 
         Raises:
             ValueError: If the shape is wrong.
-            RuntimeError: If `output_cost` is Off.
+            RuntimeError: If the outputs are not tracked.
 
         Note:
             The QP is updated in the next prepare() or solve(), which report update
@@ -3200,6 +3238,25 @@ class MPC:
 
         Args:
             x_step: Reference state vector to use for entire trajectory.
+
+        Note:
+            The QP is updated in the next prepare() or solve(), which report update
+            failures.
+        """
+
+    def setReferenceStateTerminal(
+        self, x_T: typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"]
+    ) -> None:
+        """
+        Set only the terminal reference state x_ref,T of the terminal state cost,
+        keeping x_ref,1, ..., x_ref,T-1 (e.g. with untracked states, where only x_ref,T
+        is used).
+
+        Args:
+            x_T: Terminal reference state (size state_dim).
+
+        Raises:
+            ValueError: If x_T has the wrong size.
 
         Note:
             The QP is updated in the next prepare() or solve(), which report update
@@ -3338,15 +3395,15 @@ class MPC:
 
         The terminal state weight is also set to Q_diag, replacing one set before, so
         call setStateWeightsTerminal() after this one for a different terminal weight.
-        This method can only be called if `state_cost` is StateCostMode.States (with
-        StateCostMode.Off, set only the terminal weight, with
-        setStateWeightsTerminal()).
+        This method can only be called if the states are tracked (`state_output_cost`
+        is States or StatesAndOutputs); otherwise set only the terminal weight, with
+        setStateWeightsTerminal().
 
         Args:
             Q_diag: Vector for diagonal of state weight matrix (non-negative).
 
         Raises:
-            RuntimeError: If `state_cost` is Off.
+            RuntimeError: If the states are not tracked.
         """
 
     @typing.overload
@@ -3364,6 +3421,9 @@ class MPC:
             Q_diag: Vector for diagonal of state weight matrix (non-negative).
             Qf: Terminal state weight, its diagonal or the full matrix (see
                 setStateWeightsTerminal()).
+
+        Raises:
+            RuntimeError: If the states are not tracked.
         """
 
     def setStateWeightsTerminal(
@@ -3375,11 +3435,15 @@ class MPC:
         """
         Set only the terminal state weight Q_f; the stage weights Q are unchanged.
 
-        The terminal cost is (x_ref,T - x_T)^T Q_f (x_ref,T - x_T). Unlike Q and R, Q_f
-        may be dense, since its off-diagonal terms enter only the last step. A common
-        dense choice is the solution of the discrete algebraic Riccati equation (see
-        solveDARE()), the cost-to-go of the unconstrained infinite-horizon controller
-        after the horizon.
+        The terminal cost is (x_ref,T - x_T)^T Q_f (x_ref,T - x_T). It replaces the
+        stage state cost at k = T and exists for every `state_output_cost` (Q_f defaults
+        to the identity when the states are tracked and to zero otherwise). Unlike Q and
+        R, Q_f may be dense, since its off-diagonal terms enter only the last step. A
+        common dense choice is the solution of the discrete algebraic Riccati equation
+        (see solveDARE()), the cost-to-go of the unconstrained infinite-horizon
+        controller after the horizon. That cost-to-go already includes the stage cost
+        at k = T, so with tracked outputs set the terminal output weight to zero
+        (setOutputWeightsTerminal()), or the last step is counted twice.
 
         A dense Q_f costs one product with the terminal rows of the prediction matrix
         per weight or model update in the condensed formulation, and nothing extra in

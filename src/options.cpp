@@ -19,12 +19,12 @@ print(std::ostream& os, const Options& opts, bool capitalize_bools)
       return value ? "True" : "False";
     return value ? "true" : "false";
   };
-  os << "Options(state_cost=" << opts.state_cost
+  os << "Options(state_output_cost=" << opts.state_output_cost
+     << ", num_outputs=" << opts.num_outputs
+     << ", use_output_feedthrough=" << boolStr(opts.use_output_feedthrough)
      << ", input_cost=" << opts.input_cost
      << ", use_input_rate_cost=" << boolStr(opts.use_input_rate_cost)
      << ", use_linear_cost=" << boolStr(opts.use_linear_cost)
-     << ", output_cost=" << opts.output_cost
-     << ", num_outputs=" << opts.num_outputs
      << ", input_bounds=" << opts.input_bounds
      << ", min_refined_intervals=" << opts.min_refined_intervals
      << ", slew_initial_input=" << boolStr(opts.slew_initial_input)
@@ -50,15 +50,19 @@ std::ostream& operator<<(std::ostream& os, const Options& opts)
   return print(os, opts, capitalize_bools);
 }
 
-std::ostream& operator<<(std::ostream& os, const StateCostMode mode)
+std::ostream& operator<<(std::ostream& os, const StateOutputCostMode mode)
 {
   switch (mode) {
-  case StateCostMode::Off:
-    return os << "Off";
-  case StateCostMode::States:
+  case StateOutputCostMode::States:
     return os << "States";
+  case StateOutputCostMode::Outputs:
+    return os << "Outputs";
+  case StateOutputCostMode::StatesAndOutputs:
+    return os << "StatesAndOutputs";
+  case StateOutputCostMode::Off:
+    return os << "Off";
   }
-  return os << "StateCostMode(" << static_cast<int>(mode) << ')';
+  return os << "StateOutputCostMode(" << static_cast<int>(mode) << ')';
 }
 
 std::ostream& operator<<(std::ostream& os, const InputCostMode mode)
@@ -72,19 +76,6 @@ std::ostream& operator<<(std::ostream& os, const InputCostMode mode)
     return os << "Trajectory";
   }
   return os << "InputCostMode(" << static_cast<int>(mode) << ')';
-}
-
-std::ostream& operator<<(std::ostream& os, const OutputCostMode mode)
-{
-  switch (mode) {
-  case OutputCostMode::Off:
-    return os << "Off";
-  case OutputCostMode::States:
-    return os << "States";
-  case OutputCostMode::StatesAndInputs:
-    return os << "StatesAndInputs";
-  }
-  return os << "OutputCostMode(" << static_cast<int>(mode) << ')';
 }
 
 std::ostream& operator<<(std::ostream& os, const StateBoundMode mode)

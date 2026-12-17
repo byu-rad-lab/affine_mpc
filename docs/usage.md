@@ -96,7 +96,7 @@ See [Input Parameterization](concepts/input-parameterization.md#provided-factory
     opts.state_bounds = affine_mpc::StateBoundMode::Off;
     ```
 
-The options are grouped into costs (`input_cost`, `use_input_rate_cost`), input constraints (`input_bounds`, `min_refined_intervals`, `slew_initial_input`, `slew_bounds`), state constraints (`state_bounds`, `bounded_states`), and general constraints (`num_general_constraints_hard`, `num_general_constraints_soft`, `num_terminal_constraints_hard`, `num_terminal_constraints_soft`), and the model (`model`), in this order.
+The options are grouped into costs (`state_output_cost`, `num_outputs`, `use_output_feedthrough`, `input_cost`, `use_input_rate_cost`, `use_linear_cost`), input constraints (`input_bounds`, `min_refined_intervals`, `slew_initial_input`, `slew_bounds`), state constraints (`state_bounds`, `bounded_states`), and general constraints (`num_general_constraints_hard`, `num_general_constraints_soft`, `num_terminal_constraints_hard`, `num_terminal_constraints_soft`), and the model (`model`), in this order.
 In Python they are keyword arguments; in C++20, designated initializers must follow this order.
 `input_bounds` chooses how the input limits are enforced: on the control points (`ControlPoints`, the default), on the sampled inputs (`Trajectory`), or on the control points after knot insertion (`Refined`, with at least `min_refined_intervals` refined knot intervals across the horizon); see [Input Bounds](concepts/input-parameterization.md#input-bounds).
 See [Concepts](concepts/index.md) for more details on options.
@@ -240,7 +240,7 @@ A setter used in a mode that does not allow it raises `std::logic_error` (`Runti
 The continuous offset setters reuse the discretization of the last `setModelContinuous2Discrete()` call, which only exists once when every step shares $A$ and $B$.
 `setModelTrajectoryContinuous2Discrete()` computes one matrix exponential per step with a shared `dt`.
 As with a time-invariant model, entries of $A_k$ and $B_k$ that may become nonzero later must be nonzero when `initializeSolver()` is called: the tracked entries are the union of the nonzeros over every step, applied to every step, so set a representative model trajectory before initializing (or use `ModelSparsity::Full` with the sparse formulation; see [Model Entries](concepts/runtime-updates.md#model-entries-initial-nonzeros-or-full)).
-With an output cost, `TimeVarying` also gives each step its own output matrices $C_k$, $D_k$, set with `setOutputMatrices(k, C[, D])` or `setOutputMatricesTrajectory(C_traj[, D_traj])` (`(T, n_y, n)` and `(T, n_y, m)` arrays in Python, side by side in C++; $D_k$ with `OutputCostMode::StatesAndInputs`), and they follow the same rule (see [Output Cost](concepts/problem-formulation.md#output-cost)).
+With tracked outputs, `TimeVarying` also gives each step its own output matrices $C_k$, $D_k$ and the terminal output its own $C_T$, set with `setOutputMatrices(k, C[, D])` or `setOutputMatricesTrajectory(C_traj[, D_traj])` (`(T + 1, n_y, n)` and `(T, n_y, m)` arrays in Python, side by side in C++; $D_k$ with `use_output_feedthrough`), and they follow the same rule (see [Output Cost](concepts/problem-formulation.md#output-cost)).
 [Model Update Strategies](concepts/model-updates.md#time-varying-models) shows where a time-varying model fits in the control loop.
 
 The same discretization is available on its own as `Discretizer`, e.g. to simulate the plant or to discretize a model before passing it to several MPC objects:
@@ -302,12 +302,12 @@ The same discretization is available on its own as `Discretizer`, e.g. to simula
         mpc.setTerminalConstraintPenalties(l1_hf, l2_hf)  # one entry per soft constraint
     if opts.use_linear_cost:
         mpc.setLinearCostInput(q_u)  # defaults to zero; also setLinearCostState()
-    if opts.output_cost == affine_mpc.OutputCostMode.States:
-        mpc.setOutputMatrices(C)  # y_k = C x_k
-    if opts.output_cost == affine_mpc.OutputCostMode.StatesAndInputs:
-        mpc.setOutputMatrices(C, D)  # y_k = C x_k + D u_k
-    if opts.output_cost != affine_mpc.OutputCostMode.Off:
-        mpc.setOutputWeights(W_diag)  # defaults to ones
+    if opts.num_outputs > 0:  # tracked outputs
+        if opts.use_output_feedthrough:
+            mpc.setOutputMatrices(C, D)  # y_k = C x_k + D u_k
+        else:
+            mpc.setOutputMatrices(C)  # y_k = C x_k
+        mpc.setOutputWeights(W_diag)  # defaults to ones; also sets W_f
         mpc.setReferenceOutput(y_ref)  # defaults to zeros
     ```
 
@@ -348,14 +348,12 @@ The same discretization is available on its own as `Discretizer`, e.g. to simula
     if (opts.use_linear_cost) {
       mpc.setLinearCostInput(q_u); // defaults to zero; also setLinearCostState()
     }
-    if (opts.output_cost == affine_mpc::OutputCostMode::States) {
-      mpc.setOutputMatrices(C); // y_k = C x_k
-    }
-    if (opts.output_cost == affine_mpc::OutputCostMode::StatesAndInputs) {
-      mpc.setOutputMatrices(C, D); // y_k = C x_k + D u_k
-    }
-    if (opts.output_cost != affine_mpc::OutputCostMode::Off) {
-      mpc.setOutputWeights(W_diag); // defaults to ones
+    if (opts.num_outputs > 0) { // tracked outputs
+      if (opts.use_output_feedthrough)
+        mpc.setOutputMatrices(C, D); // y_k = C x_k + D u_k
+      else
+        mpc.setOutputMatrices(C); // y_k = C x_k
+      mpc.setOutputWeights(W_diag); // defaults to ones; also sets W_f
       mpc.setReferenceOutput(y_ref); // defaults to zeros
     }
     ```
@@ -365,8 +363,9 @@ To limit only some states, list them in the options, e.g. `bounded_states=[3, 4]
 For linear constraints on combinations of states and inputs, set the numbers of hard and soft constraints in the options, e.g. `num_general_constraints_hard=2` in Python or `opts.num_general_constraints_hard = 2;` in C++, and pass $H_x$ ($2 \times n$) and $H_u$ ($2 \times m$) to `setGeneralConstraintsHard()` (see [General Linear Constraints](concepts/problem-formulation.md#general-linear-constraints)).
 Soft constraints, e.g. `num_general_constraints_soft=1`, have their own matrices and bounds ($1 \times n$ and $1 \times m$ here), set with `setGeneralConstraintsSoft()`, and each one gets a slack priced by `setGeneralConstraintPenalties()`; the terminal constraints work the same way with `setTerminalConstraintsHard()`, `setTerminalConstraintsSoft()`, and `setTerminalConstraintPenalties()`.
 
-To drop the state cost on $\bm{x}_1, \dots, \bm{x}_{T-1}$ and keep only the terminal cost, use `state_cost=StateCostMode.Off` (`StateCostMode::Off` in C++; see [State Cost](concepts/problem-formulation.md#state-cost)).
-To track outputs $\bm{y}_k = C \bm{x}_k$, set `output_cost=OutputCostMode.States` (`OutputCostMode::States` in C++; `StatesAndInputs` for $\bm{y}_k = C \bm{x}_k + D \bm{u}_k$), `num_outputs`, and the output matrices (see [Output Cost](concepts/problem-formulation.md#output-cost)); the output cost adds to the state cost, and `state_cost=StateCostMode.Off` (`StateCostMode::Off` in C++) tracks the outputs instead of the states.
+`state_output_cost` chooses what is tracked (see [State and Output Tracking](concepts/problem-formulation.md#state-and-output-tracking)): the states (`StateOutputCostMode.States`, the default; `StateOutputCostMode::States` in C++), the outputs (`Outputs`), both (`StatesAndOutputs`), or neither (`Off`, keeping only a terminal state cost, zero unless set).
+To track outputs $\bm{y}_k = C \bm{x}_k$, choose `Outputs` or `StatesAndOutputs`, set `num_outputs` and the output matrices, and add `use_output_feedthrough` for $\bm{y}_k = C \bm{x}_k + D \bm{u}_k$ (see [Output Cost](concepts/problem-formulation.md#output-cost)).
+Each tracked kind has a terminal cost at $\bm{x}_T$ whose weight defaults to its stage weight; with a terminal state weight from `solveDARE()`, set the terminal output weight to zero with `setOutputWeightsTerminal()`.
 A [linear cost](concepts/problem-formulation.md#linear-cost) (`use_linear_cost`) adds $\bm{q}_{x,k}^\T \bm{x}_k + \bm{q}_{u,k}^\T \bm{u}_k$, e.g. to minimize fuel or energy.
 
 #### Set weights

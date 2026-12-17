@@ -67,10 +67,17 @@ const Options& validateOptions(const Options& opts,
     previous = i;
   }
   if (opts.num_outputs < 0
-      || (opts.num_outputs > 0) != (opts.output_cost != OutputCostMode::Off))
+      || (opts.num_outputs > 0)
+             != detail::tracksOutputs(opts.state_output_cost))
     throw std::invalid_argument(
-        "[MPC::validateOptions] num_outputs must be positive when output_cost "
-        "is not Off and zero when it is Off.");
+        "[MPC::validateOptions] num_outputs must be positive exactly when the "
+        "outputs are tracked (state_output_cost is Outputs or "
+        "StatesAndOutputs) and zero otherwise.");
+  if (opts.use_output_feedthrough
+      && !detail::tracksOutputs(opts.state_output_cost))
+    throw std::invalid_argument(
+        "[MPC::validateOptions] use_output_feedthrough requires tracked "
+        "outputs (state_output_cost is Outputs or StatesAndOutputs).");
   if (opts.min_refined_intervals < 0)
     throw std::invalid_argument(
         "[MPC::validateOptions] min_refined_intervals must not be negative.");
@@ -519,8 +526,9 @@ void MPC::checkSetup(const char* caller, const char* action) const
     missing("State limits", " (state_bounds is Hard or Soft)");
   if (opts_.state_bounds == StateBoundMode::Soft && !x_penalties_set_)
     missing("State bound penalties", " (state_bounds is Soft)");
-  if (opts_.output_cost != OutputCostMode::Off && !output_set_)
-    missing("Output matrices", " (output_cost is States or StatesAndInputs)");
+  if (detail::tracksOutputs(opts_.state_output_cost) && !output_set_)
+    missing("Output matrices",
+            " (state_output_cost is Outputs or StatesAndOutputs)");
   if (opts_.num_general_constraints_hard > 0 && !general_hard_set_)
     missing("Hard general constraints",
             " (num_general_constraints_hard is positive)");
@@ -1218,6 +1226,13 @@ void MPC::setReferenceStateTrajectory(const Ref<const MatrixXd>& x_traj)
   pending_ |= DataChange::References;
 }
 
+void MPC::setReferenceStateTerminal(const Ref<const VectorXd>& x_T)
+{
+  validateSize(x_T.size(), state_dim_, "setReferenceStateTerminal", "x_T");
+  data_.x_ref.tail(state_dim_) = x_T;
+  pending_ |= DataChange::References;
+}
+
 void MPC::setReferenceInput(const Ref<const VectorXd>& u_step)
 {
   if (opts_.input_cost == InputCostMode::Off)
@@ -1302,7 +1317,7 @@ void MPC::setOutputMatrices(const Ref<const MatrixXd>& C)
   requireOutputCost("setOutputMatrices");
   validateShape(C, opts_.num_outputs, state_dim_, "setOutputMatrices", "C");
   // every step's C, and D = 0 (one copy when they are shared)
-  for (int k{0}; k < (data_.C_stride == 0 ? 1 : horizon_steps_); ++k)
+  for (int k{0}; k < (data_.C_stride == 0 ? 1 : horizon_steps_ + 1); ++k)
     data_.C(k) = C;
   data_.Dy.setZero();
   // not checked in Release, where it would cost every output update
@@ -1319,10 +1334,10 @@ void MPC::setOutputMatrices(const Ref<const MatrixXd>& C,
   requireOutputInputs("setOutputMatrices");
   validateShape(C, opts_.num_outputs, state_dim_, "setOutputMatrices", "C");
   validateShape(D, opts_.num_outputs, input_dim_, "setOutputMatrices", "D");
-  for (int k{0}; k < (data_.C_stride == 0 ? 1 : horizon_steps_); ++k) {
+  for (int k{0}; k < (data_.C_stride == 0 ? 1 : horizon_steps_ + 1); ++k)
     data_.C(k) = C;
+  for (int k{0}; k < (data_.D_stride == 0 ? 1 : horizon_steps_); ++k)
     data_.D(k) = D;
-  }
   // not checked in Release, where it would cost every output update
   assert(modelWithinTrackedEntries()
          && "[MPC::setOutputMatrices] C or D has a nonzero entry the solver "
@@ -1334,16 +1349,24 @@ void MPC::setOutputMatrices(const Ref<const MatrixXd>& C,
 // Time-varying outputs. As for the model, a change of any step marks the
 // whole category.
 
+void MPC::validateOutputStep(const int k, const char* caller) const
+{
+  if (k < 0 || k > horizon_steps_)
+    throw std::invalid_argument(std::string{"[MPC::"} + caller
+                                + "] k must be in [0, horizon_steps], got "
+                                + std::to_string(k) + ".");
+}
+
 void MPC::setOutputMatrices(const int k, const Ref<const MatrixXd>& C)
 {
   requireOutputCost("setOutputMatrices");
   requireModelVariation("setOutputMatrices",
                         opts_.model == ModelVariation::TimeVarying,
                         "ModelVariation::TimeVarying");
-  validateStep(k, "setOutputMatrices");
+  validateOutputStep(k, "setOutputMatrices");
   validateShape(C, opts_.num_outputs, state_dim_, "setOutputMatrices", "C");
   data_.C(k) = C;
-  if (opts_.output_cost == OutputCostMode::StatesAndInputs)
+  if (opts_.use_output_feedthrough && k < horizon_steps_)
     data_.D(k).setZero();
   assert(modelWithinTrackedEntries()
          && "[MPC::setOutputMatrices] C has a nonzero entry the solver does "
@@ -1378,7 +1401,7 @@ void MPC::setOutputMatricesTrajectory(const Ref<const MatrixXd>& C_traj)
   requireModelVariation("setOutputMatricesTrajectory",
                         opts_.model == ModelVariation::TimeVarying,
                         "ModelVariation::TimeVarying");
-  validateShape(C_traj, opts_.num_outputs, x_traj_dim_,
+  validateShape(C_traj, opts_.num_outputs, x_traj_dim_ + state_dim_,
                 "setOutputMatricesTrajectory", "C_traj");
   data_.Cy = C_traj;
   data_.Dy.setZero();
@@ -1396,7 +1419,7 @@ void MPC::setOutputMatricesTrajectory(const Ref<const MatrixXd>& C_traj,
   requireModelVariation("setOutputMatricesTrajectory",
                         opts_.model == ModelVariation::TimeVarying,
                         "ModelVariation::TimeVarying");
-  validateShape(C_traj, opts_.num_outputs, x_traj_dim_,
+  validateShape(C_traj, opts_.num_outputs, x_traj_dim_ + state_dim_,
                 "setOutputMatricesTrajectory", "C_traj");
   validateShape(D_traj, opts_.num_outputs, u_traj_dim_,
                 "setOutputMatricesTrajectory", "D_traj");
@@ -1417,6 +1440,19 @@ void MPC::setOutputWeights(const Ref<const VectorXd>& W_diag)
     throw std::invalid_argument(
         "[MPC::setOutputWeights] Output weights must be non-negative.");
   data_.W_diag = W_diag;
+  data_.Wf_diag = W_diag;
+  pending_ |= DataChange::Weights;
+}
+
+void MPC::setOutputWeightsTerminal(const Ref<const VectorXd>& Wf_diag)
+{
+  requireOutputCost("setOutputWeightsTerminal");
+  validateSize(Wf_diag.size(), opts_.num_outputs, "setOutputWeightsTerminal",
+               "Wf_diag");
+  if (Wf_diag.minCoeff() < 0.0)
+    throw std::invalid_argument("[MPC::setOutputWeightsTerminal] Terminal "
+                                "output weights must be non-negative.");
+  data_.Wf_diag = Wf_diag;
   pending_ |= DataChange::Weights;
 }
 
@@ -1425,14 +1461,14 @@ void MPC::setReferenceOutput(const Ref<const VectorXd>& y_step)
   requireOutputCost("setReferenceOutput");
   validateSize(y_step.size(), opts_.num_outputs, "setReferenceOutput",
                "y_step");
-  data_.y_ref = y_step.replicate(horizon_steps_, 1);
+  data_.y_ref = y_step.replicate(horizon_steps_ + 1, 1);
   pending_ |= DataChange::References;
 }
 
 void MPC::setReferenceOutputTrajectory(const Ref<const MatrixXd>& y_traj)
 {
   requireOutputCost("setReferenceOutputTrajectory");
-  copySteps(stepView(y_traj, opts_.num_outputs, horizon_steps_,
+  copySteps(stepView(y_traj, opts_.num_outputs, horizon_steps_ + 1,
                      "setReferenceOutputTrajectory", "y_traj"),
             data_.y_ref);
   pending_ |= DataChange::References;
@@ -1440,10 +1476,10 @@ void MPC::setReferenceOutputTrajectory(const Ref<const MatrixXd>& y_traj)
 
 void MPC::requireStateCost(const char* func) const
 {
-  if (opts_.state_cost == StateCostMode::Off)
+  if (!detail::tracksStates(opts_.state_output_cost))
     throw std::logic_error(std::string{"[MPC::"} + func
-                           + "] The state cost is not enabled (state_cost "
-                             "is Off).");
+                           + "] The states are not tracked (state_output_cost "
+                             "is Outputs or Off).");
 }
 
 void MPC::requireLinearCost(const char* func) const
@@ -1456,18 +1492,18 @@ void MPC::requireLinearCost(const char* func) const
 
 void MPC::requireOutputCost(const char* func) const
 {
-  if (opts_.output_cost == OutputCostMode::Off)
+  if (!detail::tracksOutputs(opts_.state_output_cost))
     throw std::logic_error(std::string{"[MPC::"} + func
-                           + "] The output cost is not enabled (output_cost "
-                             "is Off).");
+                           + "] The outputs are not tracked (state_output_cost "
+                             "is States or Off).");
 }
 
 void MPC::requireOutputInputs(const char* func) const
 {
-  if (opts_.output_cost != OutputCostMode::StatesAndInputs)
+  if (!opts_.use_output_feedthrough)
     throw std::logic_error(std::string{"[MPC::"} + func
                            + "] The outputs do not depend on the inputs "
-                             "(output_cost is not StatesAndInputs).");
+                             "(use_output_feedthrough is false).");
 }
 
 void MPC::setInputLimits(const Ref<const VectorXd>& u_min,
@@ -1676,7 +1712,7 @@ const MatrixXd& MPC::getOutputInputMatrix() const
 void MPC::getOutputMatrices(const int k, Ref<MatrixXd> C) const
 {
   requireOutputCost("getOutputMatrices");
-  validateStep(k, "getOutputMatrices");
+  validateOutputStep(k, "getOutputMatrices");
   validateShape(C, opts_.num_outputs, state_dim_, "getOutputMatrices", "C");
   C = data_.C(k);
 }
@@ -1695,6 +1731,12 @@ const VectorXd& MPC::getOutputWeights() const
 {
   requireOutputCost("getOutputWeights");
   return data_.W_diag;
+}
+
+const VectorXd& MPC::getOutputWeightsTerminal() const
+{
+  requireOutputCost("getOutputWeightsTerminal");
+  return data_.Wf_diag;
 }
 
 const VectorXd& MPC::getReferenceOutputTrajectory() const
@@ -1965,18 +2007,19 @@ std::ostream& print(std::ostream& os, const MPC& mpc, bool capitalize_bools)
       StreamPrecision, DontAlignCols, ", ", ", ", "[", "]", "[", "]"};
   // a dense terminal weight as a matrix, a diagonal one as its diagonal
   const MatrixXd Qf{mpc.getStateWeightsTerminal()};
-  if (mpc.getOptions().state_cost == StateCostMode::States)
+  if (detail::tracksStates(mpc.getOptions().state_output_cost))
     os << "\n  Q = " << mpc.getStateWeights().format(fmt);
   os << "\n  Qf = ";
   if (Qf.isDiagonal(0.0))
     os << Qf.diagonal().format(fmt);
   else
     os << Qf.format(mat_fmt);
-  if (mpc.getOptions().output_cost != OutputCostMode::Off) {
+  if (detail::tracksOutputs(mpc.getOptions().state_output_cost)) {
     os << "\n  C = " << mpc.getOutputStateMatrix().format(mat_fmt);
-    if (mpc.getOptions().output_cost == OutputCostMode::StatesAndInputs)
+    if (mpc.getOptions().use_output_feedthrough)
       os << "\n  D = " << mpc.getOutputInputMatrix().format(mat_fmt);
     os << "\n  W = " << mpc.getOutputWeights().format(fmt);
+    os << "\n  Wf = " << mpc.getOutputWeightsTerminal().format(fmt);
   }
   if (mpc.getOptions().input_cost != InputCostMode::Off)
     os << "\n  R = " << mpc.getInputWeights().format(fmt);
@@ -2055,18 +2098,19 @@ printInline(std::ostream& os, const MPC& mpc, bool capitalize_bools)
       StreamPrecision, DontAlignCols, ", ", ", ", "[", "]", "[", "]"};
   // a dense terminal weight as a matrix, a diagonal one as its diagonal
   const MatrixXd Qf{mpc.getStateWeightsTerminal()};
-  if (mpc.getOptions().state_cost == StateCostMode::States)
+  if (detail::tracksStates(mpc.getOptions().state_output_cost))
     os << ", Q=" << mpc.getStateWeights().format(fmt);
   os << ", Qf=";
   if (Qf.isDiagonal(0.0))
     os << Qf.diagonal().format(fmt);
   else
     os << Qf.format(mat_fmt);
-  if (mpc.getOptions().output_cost != OutputCostMode::Off) {
+  if (detail::tracksOutputs(mpc.getOptions().state_output_cost)) {
     os << ", C=" << mpc.getOutputStateMatrix().format(mat_fmt);
-    if (mpc.getOptions().output_cost == OutputCostMode::StatesAndInputs)
+    if (mpc.getOptions().use_output_feedthrough)
       os << ", D=" << mpc.getOutputInputMatrix().format(mat_fmt);
     os << ", W=" << mpc.getOutputWeights().format(fmt);
+    os << ", Wf=" << mpc.getOutputWeightsTerminal().format(fmt);
   }
   if (mpc.getOptions().input_cost != InputCostMode::Off)
     os << ", R=" << mpc.getInputWeights().format(fmt);

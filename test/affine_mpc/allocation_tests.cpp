@@ -114,7 +114,7 @@ void checkNoAllocationsAfterInitialize(const ampc::Parameterization& param,
   const Vector2d Bc{0, 0.2};
   mpc.setModelContinuous2Discrete(Ac, Bc, Vector2d::Zero(), 0.1);
   mpc.setInputLimits(VectorXd::Constant(m, -3.0), VectorXd::Constant(m, 3.0));
-  if (opts.state_cost == ampc::StateCostMode::States)
+  if (ampc::detail::tracksStates(opts.state_output_cost))
     mpc.setStateWeights(Vector2d{1.0, 0.1});
   mpc.setReferenceState(Vector2d{1.0, 0.0});
   // the position plus the input (a feedthrough), and the velocity
@@ -193,7 +193,7 @@ void checkNoAllocationsAfterInitialize(const ampc::Parameterization& param,
 
   // each change category rebuilds a different part of the QP in prepare() or
   // solve()
-  const bool state_cost{opts.state_cost == ampc::StateCostMode::States};
+  const bool state_cost{ampc::detail::tracksStates(opts.state_output_cost)};
   if (use_prepare) {
     if (state_cost)
       mpc.setStateWeights(Vector2d{1.5, 0.15});
@@ -319,15 +319,16 @@ std::vector<AllocationCase> allocationCases()
                                            ampc::InputCostMode::ControlPoints,
                                        .num_general_constraints_soft = 1,
                                        .num_terminal_constraints_soft = 1};
-  const ampc::Options linear{.state_cost = ampc::StateCostMode::Off,
+  const ampc::Options linear{.state_output_cost =
+                                 ampc::StateOutputCostMode::Off,
                              .input_cost = ampc::InputCostMode::Trajectory,
                              .use_linear_cost = true};
-  const ampc::Options costs{.state_cost = ampc::StateCostMode::Off,
+  const ampc::Options costs{.state_output_cost =
+                                ampc::StateOutputCostMode::Outputs,
+                            .num_outputs = 2,
+                            .use_output_feedthrough = true,
                             .input_cost = ampc::InputCostMode::Trajectory,
-                            .use_linear_cost = true,
-                            .output_cost =
-                                ampc::OutputCostMode::StatesAndInputs,
-                            .num_outputs = 2};
+                            .use_linear_cost = true};
   const ampc::Options slew_exact{.input_cost = ampc::InputCostMode::Trajectory,
                                  .slew_initial_input = true,
                                  .slew_bounds =

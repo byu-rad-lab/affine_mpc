@@ -43,6 +43,7 @@ $$
     &\qquad\quad + \:
         \underbrace{
             \sum_{k=0}^{T-1} \lVert \bm{y}_{\mathrm{ref},k} - (C \bm{x}_k + D \bm{u}_k) \rVert^2_W
+            + \lVert \bm{y}_{\mathrm{ref},T} - C \bm{x}_T \rVert^2_{W_{\mathrm{f}}}
         }_{ \textcolor{red}{\text{output cost}} } \\
     &\qquad\quad + \:
         \underbrace{
@@ -128,22 +129,22 @@ A breve marks the matrices and bounds of the soft constraints ($\breve{H}_x$ is 
 
     Unlabeled terms are always present; each labeled term is enabled at construction by a field of `Options` (values are enum members in both interfaces, e.g. `InputCostMode::Trajectory` in C++ and `InputCostMode.Trajectory` in Python).
 
-    | `Options` field                 | Type             | Choices                                                                                                                                                     |
-    | ------------------------------- | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-    | `state_cost`                    | `StateCostMode`  | `States` (default) → $\textcolor{red}{\text{state cost}}$<br>`Off`                                                                                      |
-    | `input_cost`                    | `InputCostMode`  | `Off` (default)<br>`ControlPoints` → $\textcolor{red}{\text{control point cost}}$<br>`Trajectory` → $\textcolor{red}{\text{input trajectory cost}}$         |
-    | `use_input_rate_cost`           | `bool`           | `false` (default)<br>`true` → $\textcolor{red}{\text{input rate cost}}$                                                                                     |
-    | `use_linear_cost`               | `bool`           | `false` (default)<br>`true` → $\textcolor{red}{\text{linear cost}}$                                                                                         |
-    | `output_cost`                   | `OutputCostMode` | `Off` (default)<br>`States` → $\textcolor{red}{\text{output cost}}$ with $D = 0$<br>`StatesAndInputs` → $\textcolor{red}{\text{output cost}}$             |
-    | `num_outputs`                   | `int`            | `0` (default), positive exactly when `output_cost` is not `Off`                                                                                             |
-    | `input_bounds`                  | `InputBoundMode` | `ControlPoints` (default)<br>`Refined` → $\textcolor{red}{\text{refined input bounds}}$<br>`Trajectory` → $\textcolor{red}{\text{trajectory input bounds}}$ |
-    | `slew_initial_input`            | `bool`           | `false` (default)<br>`true` → $\textcolor{red}{\text{initial slew rate}}$                                                                                   |
-    | `slew_bounds`                   | `SlewBoundMode`  | `Off` (default)<br>`ControlPoints` → $\textcolor{red}{\text{control point slew bounds}}$<br>`Trajectory` → $\textcolor{red}{\text{trajectory slew bounds}}$ |
-    | `state_bounds`                  | `StateBoundMode` | `Off` (default)<br>`Hard` → $\textcolor{red}{\text{hard state bounds}}$<br>`Soft` → $\textcolor{red}{\text{soft state bounds}}$                             |
-    | `num_general_constraints_hard`  | `int`            | `0` (default)<br>`> 0` → $\textcolor{red}{\text{hard general constraints}}$                                                                                 |
-    | `num_general_constraints_soft`  | `int`            | `0` (default)<br>`> 0` → $\textcolor{red}{\text{soft general constraints}}$                                                                                 |
-    | `num_terminal_constraints_hard` | `int`            | `0` (default)<br>`> 0` → $\textcolor{red}{\text{hard terminal constraints}}$                                                                                |
-    | `num_terminal_constraints_soft` | `int`            | `0` (default)<br>`> 0` → $\textcolor{red}{\text{soft terminal constraints}}$                                                                                |
+    | `Options` field                 | Type                  | Choices                                                                                                                                                     |
+    | ------------------------------- | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+    | `state_output_cost`             | `StateOutputCostMode` | `States` (default) → $\textcolor{red}{\text{state cost}}$<br>`Outputs` → $\textcolor{red}{\text{output cost}}$<br>`StatesAndOutputs` → both<br>`Off`        |
+    | `num_outputs`                   | `int`                 | `0` (default), positive exactly when the outputs are tracked                                                                                                |
+    | `use_output_feedthrough`        | `bool`                | `false` (default) → $D = 0$<br>`true` → $D$ in the $\textcolor{red}{\text{output cost}}$                                                                    |
+    | `input_cost`                    | `InputCostMode`       | `Off` (default)<br>`ControlPoints` → $\textcolor{red}{\text{control point cost}}$<br>`Trajectory` → $\textcolor{red}{\text{input trajectory cost}}$         |
+    | `use_input_rate_cost`           | `bool`                | `false` (default)<br>`true` → $\textcolor{red}{\text{input rate cost}}$                                                                                     |
+    | `use_linear_cost`               | `bool`                | `false` (default)<br>`true` → $\textcolor{red}{\text{linear cost}}$                                                                                         |
+    | `input_bounds`                  | `InputBoundMode`      | `ControlPoints` (default)<br>`Refined` → $\textcolor{red}{\text{refined input bounds}}$<br>`Trajectory` → $\textcolor{red}{\text{trajectory input bounds}}$ |
+    | `slew_initial_input`            | `bool`                | `false` (default)<br>`true` → $\textcolor{red}{\text{initial slew rate}}$                                                                                   |
+    | `slew_bounds`                   | `SlewBoundMode`       | `Off` (default)<br>`ControlPoints` → $\textcolor{red}{\text{control point slew bounds}}$<br>`Trajectory` → $\textcolor{red}{\text{trajectory slew bounds}}$ |
+    | `state_bounds`                  | `StateBoundMode`      | `Off` (default)<br>`Hard` → $\textcolor{red}{\text{hard state bounds}}$<br>`Soft` → $\textcolor{red}{\text{soft state bounds}}$                             |
+    | `num_general_constraints_hard`  | `int`                 | `0` (default)<br>`> 0` → $\textcolor{red}{\text{hard general constraints}}$                                                                                 |
+    | `num_general_constraints_soft`  | `int`                 | `0` (default)<br>`> 0` → $\textcolor{red}{\text{soft general constraints}}$                                                                                 |
+    | `num_terminal_constraints_hard` | `int`                 | `0` (default)<br>`> 0` → $\textcolor{red}{\text{hard terminal constraints}}$                                                                                |
+    | `num_terminal_constraints_soft` | `int`                 | `0` (default)<br>`> 0` → $\textcolor{red}{\text{soft terminal constraints}}$                                                                                |
 
     The last field, `model` (`ModelVariation`), labels no term: it chooses one model at every step (`TimeInvariant`, the default), one offset $\bm{w}_k$ per step (`TimeVaryingOffset`), or one model $A_k$, $B_k$, $\bm{w}_k$ per step (`TimeVarying`); see [Usage](../usage.md#set-the-model).
 

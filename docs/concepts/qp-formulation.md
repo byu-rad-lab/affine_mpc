@@ -953,9 +953,9 @@ $\Phi^\T \Phi$ depends only on the basis, so it is computed once and declared in
 For a B-spline of degree $p$ it is banded with bandwidth $2p + 1$ (diagonal for degree 0, where its entries are the block lengths of move-blocking), and it is dense for a custom basis.
 A reference change only updates $\bm{q}$, accumulated sample by sample from the band of $\Phi$, so it needs no matrix update or refactorization.
 
-### Without the State Cost
+### Without Tracked States
 
-With `StateCostMode::Off`, $\bar{Q}$ is zero except its last block, $Q_{\mathrm{f}}$.
+Without tracked states (`StateOutputCostMode::Outputs` or `Off`), $\bar{Q}$ is zero except its last block, $Q_{\mathrm{f}}$.
 The sparse formulation writes the same diagonal with zeros, and the condensed formulation computes $S^\T \bar{Q} S$ and $S^\T \bar{Q} (\bm{v} - \bm{x}_{\mathrm{ref}})$ only over the rows of $S$ for $\bm{x}_T$, instead of multiplying zeros.
 
 ### Linear Cost
@@ -967,17 +967,18 @@ So a change of $\bm{q}_x$ or $\bm{q}_u$ never touches $P$, and only a model chan
 
 ### Output Cost
 
-The output cost $\sum_{k=0}^{T-1} (\bm{y}_k - \bm{y}_{\mathrm{ref},k})^\T W (\bm{y}_k - \bm{y}_{\mathrm{ref},k})$ with $\bm{y}_k = C \bm{x}_k + D \bm{u}_k$ is written as above, scaled by $\frac{1}{2}$.
+The output cost $\sum_{k=0}^{T} (\bm{y}_k - \bm{y}_{\mathrm{ref},k})^\T W_k (\bm{y}_k - \bm{y}_{\mathrm{ref},k})$ with $\bm{y}_k = C \bm{x}_k + D \bm{u}_k$ for $k < T$, $\bm{y}_T = C \bm{x}_T$, $W_k = W$ for $k < T$, and $W_T = W_{\mathrm{f}}$ is written as above, scaled by $\frac{1}{2}$.
 Let $\Psi_k$ be the rows of $\Psi$ for $\bm{u}_k$.
 
-- Sparse: $P$ gains $C^\T W C$ on each block of $\bm{x}_k$ ($k = 1, \dots, T-1$), $\Psi_k^\T D^\T W C$ between the control points and $\bm{x}_k$, and $\sum_k \Psi_k^\T D^\T W D \Psi_k$ on the control points; $\bm{q}$ gains $-C^\T W \bm{y}_{\mathrm{ref},k}$ on $\bm{x}_k$ and $\Psi_k^\T D^\T W \bm{e}_k$ on the control points, with $\bm{e}_0 = C \bm{x}_0 - \bm{y}_{\mathrm{ref},0}$ and $\bm{e}_k = -\bm{y}_{\mathrm{ref},k}$ otherwise.
+- Sparse: $P$ gains $C^\T W_k C$ on each block of $\bm{x}_k$ ($k = 1, \dots, T$), $\Psi_k^\T D^\T W C$ between the control points and $\bm{x}_k$, and $\sum_k \Psi_k^\T D^\T W D \Psi_k$ on the control points; $\bm{q}$ gains $-C^\T W_k \bm{y}_{\mathrm{ref},k}$ on $\bm{x}_k$ and $\Psi_k^\T D^\T W \bm{e}_k$ on the control points, with $\bm{e}_0 = C \bm{x}_0 - \bm{y}_{\mathrm{ref},0}$ and $\bm{e}_k = -\bm{y}_{\mathrm{ref},k}$ otherwise.
   These blocks hold the entries the tracked entries of $C$ and $D$ can reach for any $W$ (see `ModelSparsity`): every entry with `Full`, and with `InitialNonzeros` the entries $(i, j)$ for which some output row has nonzeros in both columns $i$ and $j$ at initialization.
-- Condensed: with $\bm{x}_k = S_k \bm{c} + \bm{v}_k$, $\bm{y}_k = M_k \bm{c} + C \bm{v}_k$ with $M_k = C S_k + D \Psi_k$ (and $M_0 = D \Psi_0$, $\bm{v}_0 = \bm{x}_0$), so $P$ gains $M^\T \bar{W} M$ and $\bm{q}$ gains $M^\T \bar{W} (C \bm{v} - \bm{y}_{\mathrm{ref}})$, with $M$ and $\bar{W} = I_T \otimes W$ stacked over the horizon.
+  The block of $\bm{x}_T$ shares the entries of the terminal state cost, whose upper triangle is always declared.
+- Condensed: with $\bm{x}_k = S_k \bm{c} + \bm{v}_k$, $\bm{y}_k = M_k \bm{c} + C \bm{v}_k$ with $M_k = C S_k + D \Psi_k$ (and $M_0 = D \Psi_0$, $\bm{v}_0 = \bm{x}_0$, $M_T = C S_T$), so $P$ gains $M^\T \bar{W} M$ and $\bm{q}$ gains $M^\T \bar{W} (C \bm{v} - \bm{y}_{\mathrm{ref}})$, with $M$ and $\bar{W} = \mathrm{blkdiag}(W, \dots, W, W_{\mathrm{f}})$ stacked over $k = 0, \dots, T$.
   $M$ is rebuilt with $P$ on a model or weight change, and the vector part is updated at every solve, since $\bm{v}$ depends on $\bm{x}_0$.
 
-With $C = I$ and $D = 0$ this is the state cost on $\bm{x}_1, \dots, \bm{x}_{T-1}$ (the $k = 0$ term is then constant), and with $C = 0$ and $D = I$ it is the input cost on the sampled inputs.
+With $C = I$, $D = 0$, and $W_{\mathrm{f}} = W$ this is the state cost on $\bm{x}_1, \dots, \bm{x}_T$ with $Q = Q_{\mathrm{f}} = W$ (the $k = 0$ term is then constant), and with $C = 0$ and $D = I$ it is the input cost on the sampled inputs.
 
-With time-varying outputs (`ModelVariation::TimeVarying`), each step's $C_k$ and $D_k$ replace $C$ and $D$ in its terms: the sparse blocks of step $k$ hold $C_k^\T W C_k$, $\Psi_k^\T D_k^\T W C_k$, and $\Psi_k^\T D_k^\T W D_k \Psi_k$ on the same entries at every step, and the condensed $M_k = C_k S_k + D_k \Psi_k$.
+With time-varying outputs (`ModelVariation::TimeVarying`), each step's $C_k$ and $D_k$ (and $C_T$) replace $C$ and $D$ in its terms: the sparse blocks of step $k$ hold $C_k^\T W_k C_k$, $\Psi_k^\T D_k^\T W C_k$, and $\Psi_k^\T D_k^\T W D_k \Psi_k$ on the same entries at every step, and the condensed $M_k = C_k S_k + D_k \Psi_k$.
 
 ### General and Terminal Constraints
 

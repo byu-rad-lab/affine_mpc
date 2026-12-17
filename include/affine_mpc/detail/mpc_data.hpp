@@ -37,10 +37,12 @@ enum class DataChange : std::uint16_t
 {
   ModelOffset = 1 << 0, ///< model offset `wd` (QP vectors only)
   Model = 1 << 1,       ///< model matrices `Ad`, `Bd` (QP matrices)
-  /// cost weights `Q`, `Q_f`, `R`, `R_rate`, and the penalties of the soft
-  /// state bounds and constraints (cost matrix and vector)
+  /// cost weights `Q`, `Q_f`, `R`, `R_rate`, `W`, `W_f`, the output matrices
+  /// `C`, `D`, and the penalties of the soft state bounds and constraints
+  /// (cost matrix and vector)
   Weights = 1 << 2,
-  References = 1 << 3, ///< state and input references (cost vector)
+  /// state, input, and output references and the linear cost (cost vector)
+  References = 1 << 3,
   /// input and state limits, slew rates, general and terminal constraint
   /// bounds (bounds)
   Limits = 1 << 4,
@@ -138,6 +140,20 @@ inline std::vector<int> boundedStates(const Options& opts, int state_dim)
   return all;
 }
 
+/// @brief Internal: whether the states are tracked (the stage state cost).
+inline bool tracksStates(StateOutputCostMode mode) noexcept
+{
+  return mode == StateOutputCostMode::States
+         || mode == StateOutputCostMode::StatesAndOutputs;
+}
+
+/// @brief Internal: whether the outputs are tracked (the output cost).
+inline bool tracksOutputs(StateOutputCostMode mode) noexcept
+{
+  return mode == StateOutputCostMode::Outputs
+         || mode == StateOutputCostMode::StatesAndOutputs;
+}
+
 /// @brief Internal: general constraints h_min <= Hx x_k + Hu u_k <= h_max at
 ///   every step, the hard or the soft ones (p rows each).
 struct GeneralConstraintData
@@ -207,8 +223,8 @@ struct MPCData
       B_cols{input_dim},
       wd_size{state_dim},
       Q_diag{Eigen::VectorXd::Ones(state_dim)},
-      // without the state cost, no default pull of x_T toward x_ref,T
-      Qf{(opts.state_cost == StateCostMode::States ? 1.0 : 0.0)
+      // without tracked states, no default pull of x_T toward x_ref,T
+      Qf{(tracksStates(opts.state_output_cost) ? 1.0 : 0.0)
          * Eigen::MatrixXd::Identity(state_dim, state_dim)},
       x_ref{Eigen::VectorXd::Zero(state_dim * horizon_steps)},
       u_min{Eigen::VectorXd::Constant(input_dim, -inf)},
@@ -229,11 +245,15 @@ struct MPCData
       q_u.setZero(input_dim * horizon_steps);
     }
     if (const int p{opts.num_outputs}; p > 0) {
-      Cy.setZero(p, Ad.cols());
-      if (opts.output_cost == OutputCostMode::StatesAndInputs)
+      // C_0, ..., C_T (C_T for the terminal output) and D_0, ..., D_{T-1}
+      const int C_steps{
+          opts.model == ModelVariation::TimeVarying ? horizon_steps + 1 : 1};
+      Cy.setZero(p, state_dim * C_steps);
+      if (opts.use_output_feedthrough)
         Dy.setZero(p, Bd.cols());
       W_diag.setOnes(p);
-      y_ref.setZero(p * horizon_steps);
+      Wf_diag.setOnes(p);
+      y_ref.setZero(p * (horizon_steps + 1));
     }
     if (opts.input_cost == InputCostMode::ControlPoints)
       ctrls_ref.setZero(input_dim * num_ctrl_pts);
@@ -329,17 +349,17 @@ struct MPCData
   /// linear cost on the states x_1, ..., x_T and the sampled inputs
   /// u_0, ..., u_{T-1}, stacked over the horizon (`use_linear_cost`)
   Eigen::VectorXd q_x, q_u;
-  /// output cost (`output_cost`): y_k = C_k x_k + D_k u_k, with C (p x n)
-  /// and D (p x m), or C_0, ..., C_{T-1} and D_0, ..., D_{T-1} side by side
-  /// with ModelVariation::TimeVarying (as Ad and Bd); D is empty with
-  /// OutputCostMode::States
+  /// tracked outputs (`state_output_cost`): y_k = C_k x_k + D_k u_k for
+  /// k < T and y_T = C_T x_T, with C (p x n) and D (p x m), or C_0, ..., C_T
+  /// and D_0, ..., D_{T-1} side by side with ModelVariation::TimeVarying (as
+  /// Ad and Bd); D is empty without `use_output_feedthrough`
   Eigen::MatrixXd Cy, Dy;
-  /// the output cost's diagonal weights and the references
-  /// y_ref,0, ..., y_ref,T-1 stacked
-  Eigen::VectorXd W_diag, y_ref;
+  /// the diagonal stage and terminal output weights, and the references
+  /// y_ref,0, ..., y_ref,T stacked
+  Eigen::VectorXd W_diag, Wf_diag, y_ref;
 
-  /// The output matrices C_k and D_k of step k (C and D themselves when they
-  /// are shared).
+  /// The output matrices C_k (k <= T) and D_k (k < T) of step k (C and D
+  /// themselves when they are shared).
   auto C(Eigen::Index k) const
   {
     return Cy.middleCols(k * C_stride, Ad.rows());

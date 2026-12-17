@@ -107,7 +107,7 @@ QPBuilder::QPBuilder(const Formulation kind,
   constraint_blocks_.dynamics = formulation_->declare(layout);
   add<StateTrackingCost>(layout, state_dim,
                          input_param.parameterization().horizon_steps,
-                         opts.state_cost == StateCostMode::States);
+                         tracksStates(opts.state_output_cost));
   // before ControlPointTrackingCost, so the sparse formulation assigns its
   // control point block once instead of zeroing it first for
   // ControlPointTrackingCost's diagonal
@@ -117,9 +117,8 @@ QPBuilder::QPBuilder(const Formulation kind,
     add<ControlPointTrackingCost>(layout, input_param);
   else if (opts.input_cost == InputCostMode::Trajectory)
     add<InputTrajectoryTrackingCost>(layout, input_param);
-  if (opts.output_cost != OutputCostMode::Off)
-    add<OutputCost>(layout, opts.num_outputs,
-                    opts.output_cost == OutputCostMode::StatesAndInputs);
+  if (tracksOutputs(opts.state_output_cost))
+    add<OutputCost>(layout, opts.num_outputs, opts.use_output_feedthrough);
   if (opts.use_linear_cost)
     add<LinearCost>(layout, input_param);
   constraint_blocks_.input_bounds =

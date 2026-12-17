@@ -173,9 +173,10 @@ static py::array_t<double> outputMatrices(const ampc::MPC& self,
 {
   if (self.getOptions().model != ampc::ModelVariation::TimeVarying)
     return py::cast(M).cast<py::array_t<double>>();
+  // T + 1 matrices C_0, ..., C_T, or T matrices D_0, ..., D_{T-1}
   const py::ssize_t rows{M.rows()};
-  py::array_t<double> arr{
-      zeros({self.getHorizonSteps(), rows, cols}, {rows * cols, 1, rows})};
+  const py::ssize_t steps{M.cols() / cols};
+  py::array_t<double> arr{zeros({steps, rows, cols}, {rows * cols, 1, rows})};
   std::copy_n(M.data(), M.size(), arr.mutable_data());
   return arr;
 }
@@ -1043,15 +1044,15 @@ Set the state weights Q of the state cost.
 
 The terminal state weight is also set to Q_diag, replacing one set before, so
 call setStateWeightsTerminal() after this one for a different terminal weight.
-This method can only be called if `state_cost` is StateCostMode.States (with
-StateCostMode.Off, set only the terminal weight, with
-setStateWeightsTerminal()).
+This method can only be called if the states are tracked (`state_output_cost`
+is States or StatesAndOutputs); otherwise set only the terminal weight, with
+setStateWeightsTerminal().
 
 Args:
     Q_diag: Vector for diagonal of state weight matrix (non-negative).
 
 Raises:
-    RuntimeError: If `state_cost` is Off.
+    RuntimeError: If the states are not tracked.
       )doc",
            py::arg("Q_diag"));
   base.def("setStateWeights",
@@ -1065,6 +1066,9 @@ Args:
     Q_diag: Vector for diagonal of state weight matrix (non-negative).
     Qf: Terminal state weight, its diagonal or the full matrix (see
         setStateWeightsTerminal()).
+
+Raises:
+    RuntimeError: If the states are not tracked.
       )doc",
            py::arg("Q_diag"), py::arg("Qf"));
 
@@ -1072,11 +1076,15 @@ Args:
            R"doc(
 Set only the terminal state weight Q_f; the stage weights Q are unchanged.
 
-The terminal cost is (x_ref,T - x_T)^T Q_f (x_ref,T - x_T). Unlike Q and R, Q_f
-may be dense, since its off-diagonal terms enter only the last step. A common
-dense choice is the solution of the discrete algebraic Riccati equation (see
-solveDARE()), the cost-to-go of the unconstrained infinite-horizon controller
-after the horizon.
+The terminal cost is (x_ref,T - x_T)^T Q_f (x_ref,T - x_T). It replaces the
+stage state cost at k = T and exists for every `state_output_cost` (Q_f defaults
+to the identity when the states are tracked and to zero otherwise). Unlike Q and
+R, Q_f may be dense, since its off-diagonal terms enter only the last step. A
+common dense choice is the solution of the discrete algebraic Riccati equation
+(see solveDARE()), the cost-to-go of the unconstrained infinite-horizon
+controller after the horizon. That cost-to-go already includes the stage cost
+at k = T, so with tracked outputs set the terminal output weight to zero
+(setOutputWeightsTerminal()), or the last step is counted twice.
 
 A dense Q_f costs one product with the terminal rows of the prediction matrix
 per weight or model update in the condensed formulation, and nothing extra in
@@ -1170,6 +1178,24 @@ Note:
     failures.
       )doc",
       py::arg("x_traj"));
+
+  base.def("setReferenceStateTerminal", &ampc::MPC::setReferenceStateTerminal,
+           R"doc(
+Set only the terminal reference state x_ref,T of the terminal state cost,
+keeping x_ref,1, ..., x_ref,T-1 (e.g. with untracked states, where only x_ref,T
+is used).
+
+Args:
+    x_T: Terminal reference state (size state_dim).
+
+Raises:
+    ValueError: If x_T has the wrong size.
+
+Note:
+    The QP is updated in the next prepare() or solve(), which report update
+    failures.
+           )doc",
+           py::arg("x_T"));
 
   base.def("setReferenceInput", &ampc::MPC::setReferenceInput,
            R"doc(
@@ -1356,14 +1382,16 @@ Note:
                &ampc::MPC::setOutputMatrices),
            R"doc(
 Set the outputs y_k = C x_k of the output cost (D = 0 with
-OutputCostMode.StatesAndInputs).
+`use_output_feedthrough`).
 
-This method can only be called if `output_cost` is not Off, and must be called
-prior to `initializeSolver()`. The output cost
-sum_k (y_ref,k - y_k)^T diag(W) (y_ref,k - y_k), k = 0, ..., T-1, adds to the
-other costs, so outputs can be tracked alongside the states or, with
-StateCostMode.Off, instead of them. x_0 is the measured state, so the k = 0 term
-only acts through u_0 (see the overload with D).
+This method can only be called if the outputs are tracked (`state_output_cost`
+is Outputs or StatesAndOutputs), and must be called prior to
+`initializeSolver()`. The output cost is
+sum_k (y_ref,k - y_k)^T diag(W) (y_ref,k - y_k) for k = 0, ..., T-1 plus the
+terminal output cost (y_ref,T - y_T)^T diag(W_f) (y_ref,T - y_T) with
+y_T = C x_T (no input at T). With StatesAndOutputs it adds to the state cost;
+with Outputs it replaces it. x_0 is the measured state, so the k = 0 term only
+acts through u_0 (see the overload with D).
 
 Changing C or D rebuilds QP matrices and makes the solver refactor (like a
 weight change). C and D are part of the model, so they follow ModelSparsity like
@@ -1372,13 +1400,14 @@ that may become nonzero later must be nonzero when initializeSolver() is called
 (set a representative C and D before it, e.g. for Jacobians of a nonlinear
 output updated with the model). An output offset, as in an affine approximation
 C x + D u + w_y, is tracked by subtracting w_y from the references. With
-ModelVariation.TimeVarying, this sets the same C and D at every horizon step.
+ModelVariation.TimeVarying, this sets the same C at every horizon step and C_T,
+and the same D at every step.
 
 Args:
     C: Output state matrix (num_outputs x state_dim).
 
 Raises:
-    RuntimeError: If `output_cost` is Off.
+    RuntimeError: If the outputs are not tracked.
     ValueError: If C has the wrong shape.
 
 Note:
@@ -1396,15 +1425,15 @@ D).
 
 With D, an output can depend on the input directly (e.g. an acceleration or a
 force), and the cost includes state-input cross terms and combinations of
-inputs, which a change of state coordinates can not give. Requires
-OutputCostMode.StatesAndInputs.
+inputs, which a change of state coordinates can not give. The terminal output
+y_T = C x_T has no input. Requires `use_output_feedthrough`.
 
 Args:
     C: Output state matrix (num_outputs x state_dim).
     D: Output input matrix (num_outputs x input_dim).
 
 Raises:
-    RuntimeError: If `output_cost` is not StatesAndInputs.
+    RuntimeError: If `use_output_feedthrough` is False.
     ValueError: If C or D has the wrong shape.
 
 Note:
@@ -1416,7 +1445,8 @@ Note:
            py::overload_cast<int, CMatRef>(&ampc::MPC::setOutputMatrices),
            R"doc(
 Set the output state matrix C_k of horizon step k, with D_k = 0 with
-OutputCostMode.StatesAndInputs (ModelVariation.TimeVarying).
+`use_output_feedthrough` (ModelVariation.TimeVarying). k = T sets the terminal
+output matrix C_T.
 
 As for the model, the tracked entries of C_k and D_k with
 ModelSparsity.InitialNonzeros are the union of every step's nonzero entries
@@ -1424,12 +1454,12 @@ when initializeSolver() is called, and changing any step rebuilds the QP
 matrices in the next prepare() or solve().
 
 Args:
-    k: Horizon step (0 <= k < horizon_steps).
+    k: Horizon step (0 <= k <= horizon_steps).
     C: Output state matrix C_k (num_outputs x state_dim).
 
 Raises:
     ValueError: If k is out of range or C has the wrong shape.
-    RuntimeError: If `output_cost` is Off, or unless Options.model is
+    RuntimeError: If the outputs are not tracked, or unless Options.model is
         ModelVariation.TimeVarying.
            )doc",
            py::arg("k"), py::arg("C"));
@@ -1441,13 +1471,14 @@ Set the output matrices C_k and D_k of horizon step k
 (ModelVariation.TimeVarying; see the overload without D).
 
 Args:
-    k: Horizon step (0 <= k < horizon_steps).
+    k: Horizon step (0 <= k < horizon_steps; the terminal output has no D, so
+        set C_T with the overload without D).
     C: Output state matrix C_k (num_outputs x state_dim).
     D: Output input matrix D_k (num_outputs x input_dim).
 
 Raises:
     ValueError: If k is out of range or a shape is wrong.
-    RuntimeError: Unless `output_cost` is StatesAndInputs and Options.model is
+    RuntimeError: Unless `use_output_feedthrough` is True and Options.model is
         ModelVariation.TimeVarying.
            )doc",
       py::arg("k"), py::arg("C"), py::arg("D"));
@@ -1457,20 +1488,20 @@ Raises:
         const char* func{"setOutputMatricesTrajectory"};
         const int p{self.getOptions().num_outputs}, n{self.getStateDim()},
             T{self.getHorizonSteps()};
-        const StepStack C{C_traj, T, p, n, false, func, "C_traj"};
+        const StepStack C{C_traj, T + 1, p, n, false, func, "C_traj"};
         self.setOutputMatricesTrajectory(C.matrix());
       },
       R"doc(
-Set the output state matrix of every horizon step, with every D_k = 0 with
-OutputCostMode.StatesAndInputs (ModelVariation.TimeVarying), with step k at
+Set the output state matrix of every horizon step and C_T, with every D_k = 0
+with `use_output_feedthrough` (ModelVariation.TimeVarying), with step k at
 index k: C_traj[k] is C_k.
 
 Args:
-    C_traj: C_0, ..., C_{T-1} (T x num_outputs x state_dim).
+    C_traj: C_0, ..., C_T (T + 1 x num_outputs x state_dim).
 
 Raises:
     ValueError: If the shape is wrong.
-    RuntimeError: If `output_cost` is Off, or unless Options.model is
+    RuntimeError: If the outputs are not tracked, or unless Options.model is
         ModelVariation.TimeVarying.
       )doc",
       py::arg("C_traj"));
@@ -1480,7 +1511,7 @@ Raises:
         const char* func{"setOutputMatricesTrajectory"};
         const int p{self.getOptions().num_outputs}, n{self.getStateDim()},
             m{self.getInputDim()}, T{self.getHorizonSteps()};
-        const StepStack C{C_traj, T, p, n, false, func, "C_traj"};
+        const StepStack C{C_traj, T + 1, p, n, false, func, "C_traj"};
         const StepStack D{D_traj, T, p, m, false, func, "D_traj"};
         self.setOutputMatricesTrajectory(C.matrix(), D.matrix());
       },
@@ -1489,40 +1520,62 @@ Set the output matrices of every horizon step (ModelVariation.TimeVarying), with
 step k at index k: C_traj[k] is C_k and D_traj[k] is D_k.
 
 Args:
-    C_traj: C_0, ..., C_{T-1} (T x num_outputs x state_dim).
+    C_traj: C_0, ..., C_T (T + 1 x num_outputs x state_dim).
     D_traj: D_0, ..., D_{T-1} (T x num_outputs x input_dim).
 
 Raises:
     ValueError: If a shape is wrong.
-    RuntimeError: Unless `output_cost` is StatesAndInputs and Options.model is
+    RuntimeError: Unless `use_output_feedthrough` is True and Options.model is
         ModelVariation.TimeVarying.
       )doc",
       py::arg("C_traj"), py::arg("D_traj"));
   base.def("setOutputWeights", &ampc::MPC::setOutputWeights,
            R"doc(
-Set the weights W of the output cost, one per output. Defaults to ones.
+Set the weights W of the output cost, one per output, and the terminal output
+weights W_f to the same values. Defaults to ones.
 
-A dense weight W = L L^T needs no special support: use the outputs L^T C and
-L^T D with unit weights.
+W_f is replaced, so call setOutputWeightsTerminal() after this one for a
+different terminal weight (e.g. zero with a terminal state weight from
+solveDARE()). A dense weight W = L L^T needs no special support: use the
+outputs L^T C and L^T D with unit weights.
 
 Args:
     W_diag: Diagonal of the output weight matrix (size num_outputs,
         non-negative).
 
 Raises:
-    RuntimeError: If `output_cost` is Off.
+    RuntimeError: If the outputs are not tracked.
     ValueError: If W_diag has the wrong size or a negative entry.
            )doc",
            py::arg("W_diag"));
+  base.def("setOutputWeightsTerminal", &ampc::MPC::setOutputWeightsTerminal,
+           R"doc(
+Set only the terminal output weights W_f of the terminal output cost
+(y_ref,T - y_T)^T diag(W_f) (y_ref,T - y_T), y_T = C_T x_T, which replaces the
+stage output cost at k = T. Defaults to the stage weights W.
+
+A larger W_f weights arriving at the reference at the end of the horizon more.
+With a terminal state weight from solveDARE(), which already includes the stage
+cost at k = T, set W_f to zero.
+
+Args:
+    Wf_diag: Diagonal of the terminal output weight matrix (size num_outputs,
+        non-negative).
+
+Raises:
+    RuntimeError: If the outputs are not tracked.
+    ValueError: If Wf_diag has the wrong size or a negative entry.
+           )doc",
+           py::arg("Wf_diag"));
   base.def("setReferenceOutput", &ampc::MPC::setReferenceOutput,
            R"doc(
-Set the reference output for every step y_ref,0, ..., y_ref,T-1.
+Set the reference output for every step y_ref,0, ..., y_ref,T.
 
 Args:
     y_step: Reference output (size num_outputs).
 
 Raises:
-    RuntimeError: If `output_cost` is Off.
+    RuntimeError: If the outputs are not tracked.
 
 Note:
     The QP is updated in the next prepare() or solve(), which report update
@@ -1533,7 +1586,7 @@ Note:
       "setReferenceOutputTrajectory",
       [](ampc::MPC& self, StepArray y_traj) {
         const StepStack v{y_traj,
-                          self.getHorizonSteps(),
+                          self.getHorizonSteps() + 1,
                           self.getOptions().num_outputs,
                           1,
                           true,
@@ -1545,13 +1598,13 @@ Note:
 Set the reference output trajectory for the output cost.
 
 Args:
-    y_traj: Reference outputs y_ref,0, ..., y_ref,T-1, as a
-        (horizon_steps, num_outputs) array with row k holding y_ref,k, or flat
-        (horizon_steps * num_outputs,) as in C++.
+    y_traj: Reference outputs y_ref,0, ..., y_ref,T, as a
+        (horizon_steps + 1, num_outputs) array with row k holding y_ref,k, or
+        flat ((horizon_steps + 1) * num_outputs,) as in C++.
 
 Raises:
     ValueError: If the shape is wrong.
-    RuntimeError: If `output_cost` is Off.
+    RuntimeError: If the outputs are not tracked.
 
 Note:
     The QP is updated in the next prepare() or solve(), which report update
@@ -2288,10 +2341,10 @@ Raises:
       },
       R"doc(
 Get the output state matrix C (zero until setOutputMatrices()), or C_0, ...,
-C_{T-1} as a (T, num_outputs, state_dim) array with ModelVariation.TimeVarying.
+C_T as a (T + 1, num_outputs, state_dim) array with ModelVariation.TimeVarying.
 
 Raises:
-    RuntimeError: If `output_cost` is Off.
+    RuntimeError: If the outputs are not tracked.
       )doc");
   base.def(
       "getOutputInputMatrix",
@@ -2305,15 +2358,15 @@ D_0, ..., D_{T-1} as a (T, num_outputs, input_dim) array with
 ModelVariation.TimeVarying.
 
 Raises:
-    RuntimeError: If `output_cost` is not StatesAndInputs.
+    RuntimeError: If `use_output_feedthrough` is False.
       )doc");
   base.def(
       "getOutputMatrices",
       [](const ampc::MPC& self, const int k) -> py::tuple {
         const int p{self.getOptions().num_outputs};
         Eigen::MatrixXd C{p, self.getStateDim()};
-        if (self.getOptions().output_cost
-            != ampc::OutputCostMode::StatesAndInputs) {
+        if (!self.getOptions().use_output_feedthrough
+            || k == self.getHorizonSteps()) {
           self.getOutputMatrices(k, C);
           return py::make_tuple(C, py::none());
         }
@@ -2326,39 +2379,49 @@ Get the output matrices C_k and D_k of horizon step k, as last set (the shared C
 and D unless ModelVariation.TimeVarying).
 
 Args:
-    k: Horizon step (0 <= k < horizon_steps).
+    k: Horizon step (0 <= k <= horizon_steps; k = T gives the terminal C_T).
 
 Returns:
-    (C, D): C_k and D_k (None with OutputCostMode.States).
+    (C, D): C_k and D_k (D is None without `use_output_feedthrough` and at
+    k = T).
 
 Raises:
-    RuntimeError: If `output_cost` is Off.
+    RuntimeError: If the outputs are not tracked.
     ValueError: If k is out of range.
       )doc",
       py::arg("k"));
   base.def("getOutputWeights", &ampc::MPC::getOutputWeights,
            py::return_value_policy::copy,
            R"doc(
-Get the output weights (ones until setOutputWeights()).
+Get the output weights W (ones until setOutputWeights()).
 
 Raises:
-    RuntimeError: If `output_cost` is Off.
+    RuntimeError: If the outputs are not tracked.
+           )doc");
+  base.def("getOutputWeightsTerminal", &ampc::MPC::getOutputWeightsTerminal,
+           py::return_value_policy::copy,
+           R"doc(
+Get the terminal output weights W_f (W unless set with
+setOutputWeightsTerminal()).
+
+Raises:
+    RuntimeError: If the outputs are not tracked.
            )doc");
   base.def(
       "getReferenceOutputTrajectory",
       [](const ampc::MPC& self) {
         const Eigen::VectorXd& stacked{self.getReferenceOutputTrajectory()};
-        auto traj{
-            stepRows(self.getHorizonSteps(), self.getOptions().num_outputs)};
+        auto traj{stepRows(self.getHorizonSteps() + 1,
+                           self.getOptions().num_outputs)};
         stackedView(traj) = stacked;
         return traj;
       },
       R"doc(
-Get the reference outputs as a (horizon_steps, num_outputs) array, row k
+Get the reference outputs as a (horizon_steps + 1, num_outputs) array, row k
 holding y_ref,k (zero until set).
 
 Raises:
-    RuntimeError: If `output_cost` is Off.
+    RuntimeError: If the outputs are not tracked.
       )doc");
 
   base.def(

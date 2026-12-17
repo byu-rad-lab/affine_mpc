@@ -374,8 +374,8 @@ void CondensedFormulation::declareOutputCost(QPLayout& /*layout*/,
                                              const int num_outputs,
                                              const bool /*with_inputs*/)
 {
-  // written densely (not by position)
-  const Index rows{static_cast<Index>(num_outputs) * T_};
+  // written densely (not by position), with the terminal output y_T last
+  const Index rows{static_cast<Index>(num_outputs) * (T_ + 1)};
   M_.setZero(rows, nc_);
   weighted_M_.resize(rows, nc_);
   W_bar_.resize(rows);
@@ -385,20 +385,20 @@ void CondensedFormulation::declareOutputCost(QPLayout& /*layout*/,
 void CondensedFormulation::addOutputCostMatrix(const MPCData& d)
 {
   // y_k = M_k c + C_k v_k, M_k = C_k S_k + D_k Psi_k (M_0 = D_0 Psi_0, x_0
-  // known), so P += M^T diag(W) M
+  // known; M_T = C_T S_T, no input at T), so P += M^T diag(W) M with W_f at T
   const Index p{d.Cy.rows()};
   const Parameterization& param{input_param_.parameterization()};
   M_.setZero();
-  for (int k{0}; k < T_; ++k) {
+  for (int k{0}; k <= T_; ++k) {
     const auto C{d.C(k)};
-    W_bar_.segment(k * p, p) = d.W_diag;
+    W_bar_.segment(k * p, p) = k < T_ ? d.W_diag : d.Wf_diag;
     auto M_k{M_.middleRows(k * p, p)};
     if (k >= 1) {
       const int cols{band_cols_[static_cast<std::size_t>(k - 1)]};
       M_k.leftCols(cols).noalias() = C * S_.block((k - 1) * n_, 0, n_, cols);
     }
-    if (d.Dy.size() == 0)
-      continue; // OutputCostMode::States
+    if (d.Dy.size() == 0 || k == T_)
+      continue; // no feedthrough, or the terminal output
     const auto D{d.D(k)};
     for (int i{0}; i < param.band_width; ++i)
       for (int ch{0}; ch < m_; ++ch)
@@ -416,7 +416,7 @@ void CondensedFormulation::addOutputCostVector(const MPCData& d)
   // the stacked W from the matrix part)
   const Index p{d.Cy.rows()};
   output_err_.head(p).noalias() = d.C(0) * d.x0;
-  for (int k{1}; k < T_; ++k)
+  for (int k{1}; k <= T_; ++k)
     output_err_.segment(k * p, p).noalias() =
         d.C(k) * v_.segment((k - 1) * n_, n_);
   output_err_ -= d.y_ref;
@@ -900,12 +900,18 @@ void SparseFormulation::addStateLinear(const Ref<const VectorXd>& g)
 void SparseFormulation::addTerminalStateQuadraticMatrix(
     const Ref<const MatrixXd>& Q_o)
 {
-  // the declared entries are the upper triangle, column by column
+  addTerminalUpper(Q_o);
+}
+
+void SparseFormulation::addTerminalUpper(const Ref<const MatrixXd>& G)
+{
+  // the declared entries are the upper triangle above the diagonal, column by
+  // column; the terminal state and output costs both add to them
   startPartialWrite(P_terminal_, P_terminal_entries_);
   Index i{0};
   for (Index col{1}; col < n_; ++col)
     for (Index row{0}; row < col; ++row)
-      P_terminal_entries_.set(i++, Q_o(row, col));
+      P_terminal_entries_.add(i++, G(row, col));
 }
 
 void SparseFormulation::addTerminalStateQuadraticVector(
@@ -975,7 +981,9 @@ void SparseFormulation::declareOutputCost(QPLayout& layout,
   xx_mask_ = sharedRows(C_mask, C_mask);
   ux_mask_ = sharedRows(D_mask, C_mask);
   uu_mask_ = sharedRows(D_mask, D_mask);
-  // the upper triangle of each x_k block, k = 1, ..., T-1, column by column
+  // the upper triangle of each x_k block, k = 1, ..., T-1, column by column,
+  // then the diagonal of the x_T block (the terminal output; its entries above
+  // the diagonal are the terminal state cost's, which are always declared)
   for (int k{1}; k < T_; ++k) {
     const int x{nc_ + (k - 1) * n_};
     for (int j{0}; j < n_; ++j)
@@ -983,6 +991,9 @@ void SparseFormulation::declareOutputCost(QPLayout& layout,
         if (xx_mask_(i, j))
           P_output_state_.declare(x + i, x + j);
   }
+  for (int i{0}; i < n_; ++i)
+    if (xx_mask_(i, i))
+      P_output_state_.declare(nc_ + nx_ - n_ + i, nc_ + nx_ - n_ + i);
   layout.declareP(P_output_state_);
   // the inputs of step k against x_k (the control points come first, so
   // these are above the diagonal)
@@ -1032,7 +1043,7 @@ void SparseFormulation::addOutputCostMatrix(const MPCData& d)
   const Parameterization& param{input_param_.parameterization()};
   const int bw{param.band_width};
   const bool shared{d.C_stride == 0};
-  // OutputCostMode::States has no D and declares no input entries
+  // without use_output_feedthrough, there is no D and no input entries
   const bool with_inputs{d.Dy.size() != 0};
 
   startStateBlockWrite(P_output_state_);
@@ -1092,6 +1103,20 @@ void SparseFormulation::addOutputCostMatrix(const MPCData& d)
                       ch2, param.band_start(k) + i2)) += w * G_uu_(ch1, ch2);
       }
   }
+  // the terminal output y_T = C_T x_T: C_T^T diag(W_f) C_T on x_T, its
+  // diagonal here and the rest with the terminal state cost's entries
+  const auto C_T{d.C(T_)};
+  WC_.noalias() = d.Wf_diag.asDiagonal() * C_T;
+  G_xx_.noalias() = C_T.transpose() * WC_;
+  for (Index i{0}; i < n_; ++i) {
+    if (!xx_mask_(i, i))
+      continue;
+    if (assign_state)
+      P_output_state_.set(e_state++, G_xx_(i, i));
+    else
+      P_output_state_.add(e_state++, G_xx_(i, i));
+  }
+  addTerminalUpper(G_xx_);
   P_state_.stale = false;
   P_state_.written = true;
   if (!with_inputs)
@@ -1113,7 +1138,7 @@ void SparseFormulation::addOutputCostVector(const MPCData& d)
   // on x_k (k >= 1) and Psi_k^T D_k^T e_k on the control points
   const Parameterization& param{input_param_.parameterization()};
   const Index p{d.Cy.rows()};
-  const bool with_inputs{d.Dy.size() != 0}; // not OutputCostMode::States
+  const bool with_inputs{d.Dy.size() != 0}; // use_output_feedthrough
   output_q_c_.setZero();
   startPartialWrite(q_state_, qp_.q.segment(nc_, nx_));
   for (int k{0}; k < T_; ++k) {
@@ -1137,6 +1162,11 @@ void SparseFormulation::addOutputCostVector(const MPCData& d)
             input_param_.coefficientIndex(ch, param.band_start(k) + i)) +=
             param.band_weights(i, k) * D.col(ch).dot(e_k);
   }
+  // the terminal output: C_T^T e_T on x_T, e_T = -W_f r_T
+  VectorXd& e_T{output_r_weighted_};
+  e_T = -d.y_ref.tail(p);
+  e_T.array() *= d.Wf_diag.array();
+  qp_.q.segment(nc_ + nx_ - n_, n_).noalias() += d.C(T_).transpose() * e_T;
   if (with_inputs)
     addControlLinear(output_q_c_);
 }

@@ -13,21 +13,35 @@
 namespace affine_mpc {
 
 /**
- * @enum StateCostMode
- * @brief Whether the MPC has the state tracking cost with weight Q on the
- *   predicted states x_1, ..., x_{T-1}, chosen with Options::state_cost.
+ * @enum StateOutputCostMode
+ * @brief Whether the MPC tracks references of the states, the outputs, both,
+ *   or neither, chosen with Options::state_output_cost.
  *
- * The terminal cost with weight Q_f on x_T is kept in every mode.
+ * The stage costs are sum_k (x_ref,k - x_k)^T diag(Q) (x_ref,k - x_k) for
+ * k = 1, ..., T-1 (states) and sum_k (y_ref,k - y_k)^T diag(W)
+ * (y_ref,k - y_k) for k = 0, ..., T-1 (outputs, with Options::num_outputs
+ * outputs y_k = C_k x_k + D_k u_k). Each tracked kind also has a terminal cost
+ * at k = T that replaces its stage cost there: Q_f on x_T and diag(W_f) on
+ * y_T = C_T x_T (no input at T). The terminal weights default to the stage
+ * weights. The terminal state cost exists in every mode (Q_f = 0 unless the
+ * states are tracked), e.g. for a terminal weight from solveDARE(). The input
+ * costs are chosen separately (Options::input_cost,
+ * Options::use_input_rate_cost).
  */
-enum class StateCostMode
+enum class StateOutputCostMode
 {
-  /// No state cost on x_1, ..., x_{T-1}, e.g. when an output cost
-  /// (Options::output_cost) replaces it.
-  Off,
-  /// The cost sum_k (x_ref,k - x_k)^T Q (x_ref,k - x_k) for
-  /// k = 1, ..., T-1 (the default; weights set with MPC::setStateWeights(),
-  /// references with MPC::setReferenceState()).
+  /// Track the states (the default): Q, and Q_f = Q (weights set with
+  /// MPC::setStateWeights(), references with MPC::setReferenceState()).
   States,
+  /// Track the outputs: W, W_f = W, and Q_f = 0 (set with
+  /// MPC::setOutputMatrices(), MPC::setOutputWeights(), and
+  /// MPC::setReferenceOutput()). The work of the stage state cost is skipped.
+  Outputs,
+  /// Track the states and the outputs: Q, Q_f = Q, W, and W_f = W.
+  StatesAndOutputs,
+  /// Track neither (e.g. a linear cost only): Q_f = 0. The work of the stage
+  /// state cost is skipped.
+  Off,
 };
 
 /**
@@ -53,28 +67,6 @@ enum class InputCostMode
   /// MPC::setReferenceInputTrajectory()). Adds a banded block to the cost
   /// matrix (bandwidth 2 degree + 1 for B-splines, dense for custom bases).
   Trajectory,
-};
-
-/**
- * @enum OutputCostMode
- * @brief Whether the MPC has the output cost
- *   sum_k (y_ref,k - y_k)^T diag(W) (y_ref,k - y_k), k = 0, ..., T-1, and
- *   whether its outputs depend on the inputs, chosen with
- *   Options::output_cost (with Options::num_outputs outputs).
- *
- * Most outputs depend on the states alone (D = 0). States then stores no D
- * and never adds its entries to the QP, which ModelSparsity::Full would
- * otherwise track (and the solver pay for) even though they stay zero.
- */
-enum class OutputCostMode
-{
-  /// No output cost (the default).
-  Off,
-  /// Outputs y_k = C x_k of the states (set with MPC::setOutputMatrices(C)).
-  States,
-  /// Outputs y_k = C x_k + D u_k with a direct feedthrough D of the sampled
-  /// inputs (set with MPC::setOutputMatrices(C, D)).
-  StatesAndInputs,
 };
 
 /**
@@ -191,8 +183,8 @@ enum class ModelVariation
   TimeVaryingOffset,
   /// One model A_k, B_k, w_k per step (set with MPC::setModelDiscrete(int,
   /// ...) or MPC::setModelTrajectoryDiscrete()), e.g. affine approximations
-  /// along a predicted trajectory, and with an output cost one C_k, D_k per
-  /// step (MPC::setOutputMatrices(int, ...)).
+  /// along a predicted trajectory, and with tracked outputs one C_k, D_k per
+  /// step and the terminal C_T (MPC::setOutputMatrices(int, ...)).
   TimeVarying,
 };
 
@@ -208,8 +200,14 @@ enum class ModelVariation
  * or member assignment), not by position.
  *
  * Costs:
- * - state_cost: The state cost on x_1, ..., x_{T-1} (States, the default) or
- *     none (Off) (see StateCostMode). The terminal cost on x_T is kept.
+ * - state_output_cost: Track the states (States, the default), the outputs
+ *     (Outputs), both (StatesAndOutputs), or neither (Off), each with a stage
+ *     and a terminal cost (see StateOutputCostMode).
+ * - num_outputs: Number of outputs (positive exactly when the outputs are
+ *     tracked).
+ * - use_output_feedthrough: Outputs y_k = C_k x_k + D_k u_k with a direct
+ *     feedthrough D of the sampled inputs, instead of y_k = C_k x_k (requires
+ *     tracked outputs).
  * - input_cost: Off (the default), the input cost on the control points
  *     (ControlPoints), or on the sampled inputs (Trajectory) (see
  *     InputCostMode).
@@ -219,12 +217,6 @@ enum class ModelVariation
  *     sum_k q_x,k^T x_k + q_u,k^T u_k on the predicted states and sampled
  *     inputs (set with MPC::setLinearCostState() and
  *     MPC::setLinearCostInput()).
- * - output_cost: Off (the default), or the output cost
- *     sum_k (y_ref,k - y_k)^T W (y_ref,k - y_k), k = 0, ..., T-1, with outputs
- *     y_k = C x_k (States) or y_k = C x_k + D u_k (StatesAndInputs) (see
- *     OutputCostMode). It adds to the other costs.
- * - num_outputs: Number of outputs of the output cost (positive exactly when
- *     output_cost is not Off).
  *
  * Input constraints (the input limits are always enforced):
  * - input_bounds: Bound the control points (ControlPoints, the default), the
@@ -269,8 +261,19 @@ struct Options
   /// @name Costs
   /// @{
 
-  /// Whether the state cost on x_1, ..., x_{T-1} is used (see StateCostMode)
-  StateCostMode state_cost{StateCostMode::States};
+  /// Whether the states, the outputs, both, or neither are tracked, each with
+  /// a stage and a terminal cost (see StateOutputCostMode)
+  StateOutputCostMode state_output_cost{StateOutputCostMode::States};
+
+  /// Number of outputs y_k: positive exactly when state_output_cost is
+  /// Outputs or StatesAndOutputs (zero, the default, otherwise)
+  int num_outputs = 0;
+
+  /// Outputs y_k = C_k x_k + D_k u_k with a direct feedthrough D of the
+  /// sampled inputs, instead of y_k = C_k x_k (requires tracked outputs). The
+  /// terminal output y_T = C_T x_T has no input. Without it, no D is stored and
+  /// its entries are never added to the QP.
+  bool use_output_feedthrough = false;
 
   /// Whether and where the input cost is evaluated (see InputCostMode)
   InputCostMode input_cost{InputCostMode::Off};
@@ -285,18 +288,6 @@ struct Options
   /// set). It only changes the cost vector, so updating it never makes the
   /// solver refactor.
   bool use_linear_cost = false;
-
-  /// Whether the output cost
-  /// sum_k (y_ref,k - y_k)^T diag(W) (y_ref,k - y_k), k = 0, ..., T-1, is
-  /// used and whether its outputs depend on the inputs (see OutputCostMode;
-  /// set with MPC::setOutputMatrices(), MPC::setOutputWeights(), and
-  /// MPC::setReferenceOutput()). It adds to the other costs; use
-  /// StateCostMode::Off to track outputs instead of states.
-  OutputCostMode output_cost{OutputCostMode::Off};
-
-  /// Number of outputs of the output cost: positive exactly when output_cost
-  /// is not Off (zero, the default, otherwise)
-  int num_outputs = 0;
 
   /// @}
   /// @name Input constraints
@@ -416,14 +407,11 @@ print(std::ostream& os, const Options& opts, bool capitalize_bools);
  */
 std::ostream& operator<<(std::ostream& os, const Options& opts);
 
-/// @brief Stream the name of a state cost mode (e.g. `Off`).
-std::ostream& operator<<(std::ostream& os, StateCostMode mode);
+/// @brief Stream the name of a state and output cost mode (e.g. `Outputs`).
+std::ostream& operator<<(std::ostream& os, StateOutputCostMode mode);
 
 /// @brief Stream the name of an input cost mode (e.g. `Trajectory`).
 std::ostream& operator<<(std::ostream& os, InputCostMode mode);
-
-/// @brief Stream the name of an output cost mode (e.g. `States`).
-std::ostream& operator<<(std::ostream& os, OutputCostMode mode);
 
 /// @brief Stream the name of a state bound mode (e.g. `Hard`).
 std::ostream& operator<<(std::ostream& os, StateBoundMode mode);

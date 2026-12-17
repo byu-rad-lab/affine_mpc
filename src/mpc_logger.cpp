@@ -49,10 +49,10 @@ constexpr std::array<std::string_view, 38> kBuiltinKeys{
     "num_control_points",
     "knots",
     "basis",
-    "opt_state_cost",
-    "opt_use_linear_cost",
-    "opt_output_cost",
+    "opt_state_output_cost",
     "opt_num_outputs",
+    "opt_use_output_feedthrough",
+    "opt_use_linear_cost",
     "opt_slew_initial_input",
     "opt_slew_bounds",
     "opt_use_input_rate_cost",
@@ -308,11 +308,12 @@ void MPCLogger::captureMPCSnapshot()
   setBuiltinMetadata("opt_slew_initial_input",
                      static_cast<int>(opts.slew_initial_input));
   setBuiltinMetadata("opt_slew_bounds", enumName(opts.slew_bounds));
-  setBuiltinMetadata("opt_state_cost", enumName(opts.state_cost));
+  setBuiltinMetadata("opt_state_output_cost", enumName(opts.state_output_cost));
+  setBuiltinMetadata("opt_num_outputs", opts.num_outputs);
+  setBuiltinMetadata("opt_use_output_feedthrough",
+                     static_cast<int>(opts.use_output_feedthrough));
   setBuiltinMetadata("opt_use_linear_cost",
                      static_cast<int>(opts.use_linear_cost));
-  setBuiltinMetadata("opt_output_cost", enumName(opts.output_cost));
-  setBuiltinMetadata("opt_num_outputs", opts.num_outputs);
   setBuiltinMetadata("opt_use_input_rate_cost",
                      static_cast<int>(opts.use_input_rate_cost));
   setBuiltinMetadata("opt_input_cost", enumName(opts.input_cost));

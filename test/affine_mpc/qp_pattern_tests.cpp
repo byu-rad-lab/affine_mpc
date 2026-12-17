@@ -135,15 +135,17 @@ Case drawCase(Draw& draw)
   const ampc::InputCostMode cost_modes[]{ampc::InputCostMode::Off,
                                          ampc::InputCostMode::ControlPoints,
                                          ampc::InputCostMode::Trajectory};
-  o.state_cost =
-      draw.coin() ? ampc::StateCostMode::States : ampc::StateCostMode::Off;
+  const bool states{draw.coin()};
   o.use_linear_cost = draw.coin();
-  const ampc::OutputCostMode output_modes[]{
-      ampc::OutputCostMode::Off, ampc::OutputCostMode::States,
-      ampc::OutputCostMode::StatesAndInputs};
-  o.output_cost = output_modes[draw.integer(0, 2)];
-  o.num_outputs =
-      o.output_cost == ampc::OutputCostMode::Off ? 0 : draw.integer(1, 3);
+  // no outputs, outputs, or outputs with a feedthrough
+  const int outputs{draw.integer(0, 2)};
+  o.state_output_cost =
+      states ? (outputs > 0 ? ampc::StateOutputCostMode::StatesAndOutputs
+                            : ampc::StateOutputCostMode::States)
+             : (outputs > 0 ? ampc::StateOutputCostMode::Outputs
+                            : ampc::StateOutputCostMode::Off);
+  o.use_output_feedthrough = outputs == 2;
+  o.num_outputs = outputs == 0 ? 0 : draw.integer(1, 3);
   o.input_cost = cost_modes[draw.integer(0, 2)];
   o.use_input_rate_cost = draw.coin();
   const ampc::InputBoundMode input_modes[]{ampc::InputBoundMode::ControlPoints,
@@ -192,7 +194,7 @@ void setAll(ampc::MPC& mpc,
   if (Bd_mask != nullptr)
     Bd = Bd.cwiseProduct(Bd_mask->cast<double>());
   mpc.setModelDiscrete(Ad, Bd, draw.sparse(n, 1));
-  if (o.state_cost == ampc::StateCostMode::States)
+  if (ampc::detail::tracksStates(o.state_output_cost))
     mpc.setStateWeights(draw.weights(n), draw.weights(n));
   else
     mpc.setStateWeightsTerminal(draw.weights(n));
@@ -201,12 +203,13 @@ void setAll(ampc::MPC& mpc,
     mpc.setLinearCostInputTrajectory(draw.sparse(m * T, 1));
   }
   if (const int p{o.num_outputs}; p > 0) {
-    if (o.output_cost == ampc::OutputCostMode::StatesAndInputs)
+    if (o.use_output_feedthrough)
       mpc.setOutputMatrices(draw.sparse(p, n), draw.sparse(p, m));
     else
       mpc.setOutputMatrices(draw.sparse(p, n));
     mpc.setOutputWeights(draw.weights(p));
-    mpc.setReferenceOutputTrajectory(draw.sparse(p * T, 1));
+    mpc.setOutputWeightsTerminal(draw.weights(p));
+    mpc.setReferenceOutputTrajectory(draw.sparse(p * (T + 1), 1));
   }
   if (o.input_cost != ampc::InputCostMode::Off)
     mpc.setInputWeights(draw.weights(m));
@@ -258,9 +261,10 @@ std::string describe(const Case& c)
                 + std::to_string(c.param.horizon_steps) + " nc"
                 + std::to_string(c.param.num_control_points) + " deg"
                 + std::to_string(c.param.degree) + " opts "};
-  s += "state_cost " + std::to_string(static_cast<int>(o.state_cost))
-       + " linear " + std::to_string(o.use_linear_cost) + " outputs "
-       + std::to_string(static_cast<int>(o.output_cost)) + "/"
+  s += "state_output_cost "
+       + std::to_string(static_cast<int>(o.state_output_cost)) + " linear "
+       + std::to_string(o.use_linear_cost) + " outputs "
+       + std::to_string(o.use_output_feedthrough) + "/"
        + std::to_string(o.num_outputs) + " ";
   s += std::to_string(static_cast<int>(o.input_cost));
   for (const bool b : {o.use_input_rate_cost, o.slew_initial_input})
@@ -505,8 +509,7 @@ TEST(QPPatternTester, givenSparseInitialNonzeros_PatternIsMaskedAndSolvesMatch)
     masked.setModelDiscrete(Ad_mask.cast<double>(), Bd_mask.cast<double>(),
                             VectorXd::Zero(c.n));
     // and every output entry tracked (the drawn outputs change their zeros)
-    if (const int p{c.opts.num_outputs};
-        c.opts.output_cost == ampc::OutputCostMode::StatesAndInputs)
+    if (const int p{c.opts.num_outputs}; c.opts.use_output_feedthrough)
       masked.setOutputMatrices(MatrixXd::Ones(p, c.n), MatrixXd::Ones(p, c.m));
     else if (p > 0)
       masked.setOutputMatrices(MatrixXd::Ones(p, c.n));

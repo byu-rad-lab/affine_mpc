@@ -70,7 +70,7 @@ def test_mpc_interface():
 
     assert (
         repr(mpc)
-        == "MPC(formulation=Condensed, state_dim=2, input_dim=1, parameterization=Parameterization(horizon_steps=10, degree=1, num_control_points=5, knots=[0, 0, 2.25, 4.5, 6.75, 9, 9]), options=Options(state_cost=States, input_cost=ControlPoints, use_input_rate_cost=False, use_linear_cost=False, output_cost=Off, num_outputs=0, input_bounds=ControlPoints, min_refined_intervals=16, slew_initial_input=True, slew_bounds=ControlPoints, state_bounds=Hard, bounded_states=[], num_general_constraints_hard=0, num_general_constraints_soft=0, num_terminal_constraints_hard=0, num_terminal_constraints_soft=0, model=TimeInvariant), solver_initialized=False, Q=[1, 1], Qf=[1, 1], R=[1], u_min=[-1], u_max=[1], x_min=[-1, -1], x_max=[1, 1], u0_slew=[1], slew_rate=[1])"
+        == "MPC(formulation=Condensed, state_dim=2, input_dim=1, parameterization=Parameterization(horizon_steps=10, degree=1, num_control_points=5, knots=[0, 0, 2.25, 4.5, 6.75, 9, 9]), options=Options(state_output_cost=States, num_outputs=0, use_output_feedthrough=False, input_cost=ControlPoints, use_input_rate_cost=False, use_linear_cost=False, input_bounds=ControlPoints, min_refined_intervals=16, slew_initial_input=True, slew_bounds=ControlPoints, state_bounds=Hard, bounded_states=[], num_general_constraints_hard=0, num_general_constraints_soft=0, num_terminal_constraints_hard=0, num_terminal_constraints_soft=0, model=TimeInvariant), solver_initialized=False, Q=[1, 1], Qf=[1, 1], R=[1], u_min=[-1], u_max=[1], x_min=[-1, -1], x_max=[1, 1], u0_slew=[1], slew_rate=[1])"
     )
     assert str(mpc).startswith(
         "MPC:\n  formulation = Condensed\n  state_dim = 2\n  input_dim = 1\n"
@@ -878,23 +878,20 @@ def test_output_cost_with_identity_outputs_matches_state_cost(formulation):
         2,
         1,
         param,
-        ampc.Options(
-            state_cost=ampc.StateCostMode.Off,
-            output_cost=ampc.OutputCostMode.States,
-            num_outputs=2,
-        ),
+        ampc.Options(state_output_cost=ampc.StateOutputCostMode.Outputs, num_outputs=2),
         formulation=formulation,
     )
     for mpc in (states, outputs):
         _cost_model(mpc)
-        mpc.setReferenceStateTrajectory(x_ref)
-        mpc.setStateWeightsTerminal(Q)
+    states.setReferenceStateTrajectory(x_ref)
     states.setStateWeights(Q, Q)
+    # Q_f = 0 without tracked states: W_f = W weights y_T = x_T instead
     outputs.setOutputMatrices(np.eye(2))
     outputs.setOutputWeights(Q)
+    np.testing.assert_array_equal(outputs.getOutputWeightsTerminal(), Q)
     # y_ref,k = x_ref,k for k >= 1; y_ref,0 only enters a constant
-    y_ref = np.zeros((T, 2))
-    y_ref[1:] = x_ref[:-1]
+    y_ref = np.zeros((T + 1, 2))
+    y_ref[1:] = x_ref
     outputs.setReferenceOutputTrajectory(y_ref)
     np.testing.assert_array_equal(outputs.getReferenceOutputTrajectory(), y_ref)
     x0 = np.array([0.3, -0.1])
@@ -913,9 +910,10 @@ def test_linear_and_output_cost_interface():
         1,
         param,
         ampc.Options(
-            use_linear_cost=True,
-            output_cost=ampc.OutputCostMode.StatesAndInputs,
+            state_output_cost=ampc.StateOutputCostMode.StatesAndOutputs,
             num_outputs=1,
+            use_output_feedthrough=True,
+            use_linear_cost=True,
         ),
     )
     _cost_model(mpc)
@@ -929,7 +927,16 @@ def test_linear_and_output_cost_interface():
     np.testing.assert_array_equal(mpc.getOutputInputMatrix(), [[0.5]])
     np.testing.assert_array_equal(mpc.getOutputWeights(), [1.0])
     mpc.setReferenceOutput(np.array([0.2]))
-    assert "C=[[1, 0]], D=[[0.5]], W=[1]" in repr(mpc)
+    assert "C=[[1, 0]], D=[[0.5]], W=[1], Wf=[1]" in repr(mpc)
+    mpc.setOutputWeightsTerminal(np.array([0.0]))
+    np.testing.assert_array_equal(mpc.getOutputWeightsTerminal(), [0.0])
+    y_ref = np.full((T + 1, 1), 0.2)
+    y_ref[-1, 0] = 0.7
+    mpc.setReferenceOutputTrajectory(y_ref)
+    assert mpc.getReferenceOutputTrajectory().shape == (T + 1, 1)
+    assert mpc.getReferenceOutputTrajectory()[-1, 0] == 0.7
+    mpc.setReferenceStateTerminal(np.array([1.0, 2.0]))
+    np.testing.assert_array_equal(mpc.getReferenceStateTrajectory()[-1], [1.0, 2.0])
     assert mpc.initializeSolver()
     assert mpc.solve(np.zeros(2)) == ampc.SolveStatus.Success
     with pytest.raises(ValueError):
@@ -937,22 +944,29 @@ def test_linear_and_output_cost_interface():
     plain = ampc.MPC(2, 1, param)
     with pytest.raises(RuntimeError, match="not enabled"):
         plain.setLinearCostState(np.zeros(2))
-    with pytest.raises(RuntimeError, match="not enabled"):
+    with pytest.raises(RuntimeError, match="outputs are not tracked"):
         plain.setOutputMatrices(np.zeros((1, 2)))
     states = ampc.MPC(
         2,
         1,
         param,
-        ampc.Options(output_cost=ampc.OutputCostMode.States, num_outputs=1),
+        ampc.Options(
+            state_output_cost=ampc.StateOutputCostMode.StatesAndOutputs,
+            num_outputs=1,
+        ),
     )
-    with pytest.raises(RuntimeError, match="not StatesAndInputs"):
+    with pytest.raises(RuntimeError, match="use_output_feedthrough is false"):
         states.setOutputMatrices(np.zeros((1, 2)), np.zeros((1, 1)))
-    with pytest.raises(RuntimeError, match="not StatesAndInputs"):
+    with pytest.raises(RuntimeError, match="use_output_feedthrough is false"):
         states.getOutputInputMatrix()
     with pytest.raises(ValueError, match="num_outputs"):
         ampc.MPC(2, 1, param, ampc.Options(num_outputs=1))
-    off = ampc.MPC(2, 1, param, ampc.Options(state_cost=ampc.StateCostMode.Off))
-    with pytest.raises(RuntimeError, match="state_cost is Off"):
+    with pytest.raises(ValueError, match="use_output_feedthrough"):
+        ampc.MPC(2, 1, param, ampc.Options(use_output_feedthrough=True))
+    off = ampc.MPC(
+        2, 1, param, ampc.Options(state_output_cost=ampc.StateOutputCostMode.Off)
+    )
+    with pytest.raises(RuntimeError, match="states are not tracked"):
         off.setStateWeights(np.ones(2))
 
 

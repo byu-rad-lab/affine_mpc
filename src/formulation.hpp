@@ -299,14 +299,14 @@ public:
   addControlLinear(const Eigen::Ref<const Eigen::VectorXd>& q_c) = 0;
 
   /// Declare the entries of the output cost
-  /// 1/2 sum_k (y_k - r_k)^T diag(W) (y_k - r_k), y_k = C_k x_k + D_k u_k for
-  /// k = 0, ..., T-1 (x_0 is the measured state), with p outputs (once).
-  /// Without inputs (OutputCostMode::States), D is empty and declares no
-  /// entries.
+  /// 1/2 sum_k (y_k - r_k)^T diag(W_k) (y_k - r_k), y_k = C_k x_k + D_k u_k for
+  /// k = 0, ..., T-1 (x_0 is the measured state) and y_T = C_T x_T, with
+  /// W_k = W for k < T and W_T = W_f, and p outputs (once). Without inputs
+  /// (no `use_output_feedthrough`), D is empty and declares no entries.
   virtual void
   declareOutputCost(QPLayout& layout, int num_outputs, bool with_inputs) = 0;
   /// Matrix part of the output cost, from d.C(k), d.D(k) (none when d.Dy is
-  /// empty), and d.W_diag.
+  /// empty), d.W_diag, and d.Wf_diag.
   virtual void addOutputCostMatrix(const MPCData& d) = 0;
   /// Vector part of the output cost, with the references d.y_ref and the
   /// measured state d.x0. Reads what the matrix part cached, so its
@@ -494,9 +494,10 @@ protected:
   // a control point matrix scattered from its entries (zero elsewhere), sized
   // by declareControlMatrix()
   Eigen::MatrixXd P_c_;
-  // The output cost, sized by declareOutputCost(): M (p T x nc) with rows
-  // y_k - (C v_k) = (C S_k + D Psi_k) c (k = 0: D Psi_0 c), diag(W) M, W
-  // stacked over the horizon, and the weighted output errors
+  // The output cost, sized by declareOutputCost(): M (p (T + 1) x nc) with
+  // rows y_k - (C v_k) = (C S_k + D Psi_k) c (k = 0: D Psi_0 c; k = T: no D),
+  // diag(W) M, W stacked over the horizon (W_f last), and the weighted output
+  // errors
   Eigen::MatrixXd M_, weighted_M_;
   Eigen::VectorXd W_bar_, output_err_;
 };
@@ -604,6 +605,9 @@ protected:
   using Mask = Eigen::Matrix<bool, Eigen::Dynamic, Eigen::Dynamic>;
   Mask xx_mask_, ux_mask_, uu_mask_;
   void endOwnCostVector() override;
+  // Add the part above the diagonal of G (n x n) to the terminal state block
+  // of P (the terminal state and output costs)
+  void addTerminalUpper(const Eigen::Ref<const Eigen::MatrixXd>& G);
   // dynamics blocks of A (Bd times the basis weights, and Ad)
   void setDynamicsMatrixBlocks(const MPCData& d);
   // Declare a rows x cols block at (row, col): every entry, or only the
@@ -642,7 +646,9 @@ protected:
   ControlEntries P_ctrl_entries_;
   QPEntries P_state_entries_; // the state block of P's diagonal
   // The output cost (declareOutputCost()): the upper triangle of each x_k
-  // block (k = 1, ..., T-1), the control point and x_k blocks of the inputs
+  // block (k = 1, ..., T-1) and the diagonal of the x_T block (the terminal
+  // output, whose entries above the diagonal are P_terminal_entries_), the
+  // control point and x_k blocks of the inputs
   // of step k, and the control point block (both triangles, each pair once),
   // on the masks of the tracked entries of C and D (the same at every step).
   // Its values: C_k^T diag(W) C_k, D_k^T diag(W) C_k, D_k^T diag(W) D_k (once
@@ -652,7 +658,8 @@ protected:
   Eigen::MatrixXd WC_, WD_, G_xx_, G_ux_, G_uu_, P_output_c_;
   Eigen::VectorXd P_output_ctrl_values_, output_q_c_, output_r_weighted_;
   // the terminal state block of P above the diagonal, column by column (always
-  // declared, so a dense terminal weight can be set after initialization)
+  // declared, so a dense terminal weight or C_T can be set after
+  // initialization)
   QPEntries P_terminal_entries_;
   // The dynamics rows: Bd times the basis weights (an n x m block per step and
   // band entry), Ad on x_k (n x n per step k >= 1), and -x_{k+1}

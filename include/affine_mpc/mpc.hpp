@@ -624,11 +624,11 @@ public:
    *
    *   The terminal state weight is also set to Q_diag, replacing one set
    *   before, so call setStateWeightsTerminal() after this one for a different
-   *   terminal weight. This method can only be called if `state_cost` is
-   *   States (with StateCostMode::Off, set only the terminal weight, with
-   *   setStateWeightsTerminal()).
+   *   terminal weight. This method can only be called if the states are
+   *   tracked (`state_output_cost` is States or StatesAndOutputs); otherwise
+   *   set only the terminal weight, with setStateWeightsTerminal().
    * @param Q_diag Vector for diagonal of state weight matrix (non-negative).
-   * @throws std::logic_error if `state_cost` is Off.
+   * @throws std::logic_error if the states are not tracked.
    */
   void setStateWeights(const Eigen::Ref<const Eigen::VectorXd>& Q_diag);
 
@@ -637,6 +637,7 @@ public:
    * @param Q_diag Vector for diagonal of state weight matrix (non-negative).
    * @param Qf Terminal state weight, its diagonal or the full matrix (see
    *   setStateWeightsTerminal()).
+   * @throws std::logic_error if the states are not tracked.
    */
   void setStateWeights(const Eigen::Ref<const Eigen::VectorXd>& Q_diag,
                        const Eigen::Ref<const Eigen::MatrixXd>& Qf);
@@ -645,20 +646,24 @@ public:
    * @brief Set only the terminal state weight Q_f; the stage weights Q are
    *   unchanged.
    *
-   *   The terminal cost is (x_ref,T - x_T)^T Q_f (x_ref,T - x_T). Unlike Q and
-   *   R, Q_f may be dense, since its off-diagonal terms enter only the last
-   *   step.
+   *   The terminal cost is (x_ref,T - x_T)^T Q_f (x_ref,T - x_T). It replaces
+   *   the stage state cost at k = T and exists for every `state_output_cost`
+   *   (Q_f defaults to the identity when the states are tracked and to zero
+   *   otherwise). Unlike Q and R, Q_f may be dense, since its off-diagonal
+   *   terms enter only the last step.
    *   A common dense choice is the solution of the discrete algebraic Riccati
    *   equation (see solveDARE()), the cost-to-go of the unconstrained
-   *   infinite-horizon controller after the horizon.
+   *   infinite-horizon controller after the horizon. That cost-to-go already
+   *   includes the stage cost at k = T, so with tracked outputs set the
+   *   terminal output weight to zero (setOutputWeightsTerminal()), or the
+   *   last step is counted twice.
    *
    *   A dense Q_f costs one product with the terminal rows of the prediction
    *   matrix per weight or model update in the condensed formulation, and
    *   nothing extra in the sparse formulation. In the condensed formulation,
    *   its off-diagonal entries follow the initial-nonzeros rule of the QP's P
    *   (see initializeSolver()), so set a representative dense Q_f before
-   *   initializeSolver() if one will be set later. With StateCostMode::Off,
-   *   Q_f defaults to zero instead of the identity. Checking a dense Q_f takes
+   *   initializeSolver() if one will be set later. Checking a dense Q_f takes
    *   an eigenvalue decomposition (allocates), so set it when the operating
    *   region changes, not at every solve. A diagonal Q_f, as a vector or a
    *   matrix, is checked without allocating and gives the same QP as its
@@ -717,6 +722,17 @@ public:
    */
   void
   setReferenceStateTrajectory(const Eigen::Ref<const Eigen::MatrixXd>& x_traj);
+
+  /**
+   * @brief Set only the terminal reference state x_ref,T of the terminal
+   *   state cost, keeping x_ref,1, ..., x_ref,T-1 (e.g. with untracked
+   *   states, where only x_ref,T is used).
+   * @param x_T Terminal reference state (size state_dim).
+   * @throws std::invalid_argument if x_T has the wrong size.
+   * @note The QP is updated in the next prepare() or solve(), which report
+   *   update failures.
+   */
+  void setReferenceStateTerminal(const Eigen::Ref<const Eigen::VectorXd>& x_T);
 
   /**
    * @brief Set reference input trajectory as a step command: every reference
@@ -829,13 +845,15 @@ public:
 
   /**
    * @brief Set the outputs y_k = C x_k of the output cost (D = 0 with
-   *   OutputCostMode::StatesAndInputs).
+   *   `use_output_feedthrough`).
    *
-   *   This method can only be called if `output_cost` is not Off, and must
-   *   be called prior to `initializeSolver()`. The output cost
-   *   sum_k (y_ref,k - y_k)^T diag(W) (y_ref,k - y_k), k = 0, ..., T-1, adds
-   *   to the other costs, so outputs can be tracked alongside the states or,
-   *   with StateCostMode::Off, instead of them. x_0 is the measured state, so
+   *   This method can only be called if the outputs are tracked
+   *   (`state_output_cost` is Outputs or StatesAndOutputs), and must be called
+   *   prior to `initializeSolver()`. The output cost is
+   *   sum_k (y_ref,k - y_k)^T diag(W) (y_ref,k - y_k) for k = 0, ..., T-1 plus
+   *   the terminal output cost (y_ref,T - y_T)^T diag(W_f) (y_ref,T - y_T)
+   *   with y_T = C x_T (no input at T). With StatesAndOutputs it adds to the
+   *   state cost; with Outputs it replaces it. x_0 is the measured state, so
    *   the k = 0 term only acts through u_0 (see the overload with D).
    *
    *   Changing C or D rebuilds QP matrices and makes the solver refactor (like
@@ -846,10 +864,10 @@ public:
    *   representative C and D before it, e.g. for Jacobians of a nonlinear
    *   output updated with the model). An output offset, as in an affine
    *   approximation C x + D u + w_y, is tracked by subtracting w_y from the
-   *   references. With ModelVariation::TimeVarying, this sets the same C and
-   *   D at every horizon step.
+   *   references. With ModelVariation::TimeVarying, this sets the same C at
+   *   every horizon step and C_T, and the same D at every step.
    * @param C Output state matrix (num_outputs x state_dim).
-   * @throws std::logic_error if `output_cost` is Off.
+   * @throws std::logic_error if the outputs are not tracked.
    * @throws std::invalid_argument if C has the wrong shape.
    * @note The QP is updated in the next prepare() or solve(), which report
    *   update failures.
@@ -863,10 +881,11 @@ public:
    *   With D, an output can depend on the input directly (e.g. an
    *   acceleration or a force), and the cost includes state-input cross terms
    *   and combinations of inputs, which a change of state coordinates can not
-   *   give. Requires OutputCostMode::StatesAndInputs.
+   *   give. The terminal output y_T = C x_T has no input. Requires
+   *   `use_output_feedthrough`.
    * @param C Output state matrix (num_outputs x state_dim).
    * @param D Output input matrix (num_outputs x input_dim).
-   * @throws std::logic_error if `output_cost` is not StatesAndInputs.
+   * @throws std::logic_error if `use_output_feedthrough` is false.
    * @throws std::invalid_argument if C or D has the wrong shape.
    * @note The QP is updated in the next prepare() or solve(), which report
    *   update failures.
@@ -877,10 +896,11 @@ public:
   /**
    * @name Time-varying outputs
    * Setters for one pair of output matrices per horizon step,
-   * `y_k = C_k x_k + D_k u_k` (k = 0, ..., T-1), with
-   * ModelVariation::TimeVarying, e.g. the Jacobians of a nonlinear output
-   * along a predicted trajectory, alongside the model's A_k and B_k. The
-   * setters above set the same C and D at every step in every mode.
+   * `y_k = C_k x_k + D_k u_k` (k = 0, ..., T-1), and the terminal output
+   * matrix C_T (`y_T = C_T x_T`), with ModelVariation::TimeVarying, e.g. the
+   * Jacobians of a nonlinear output along a predicted trajectory, alongside
+   * the model's A_k and B_k. The setters above set the same C and D at every
+   * step in every mode.
    *
    * With ModelSparsity::InitialNonzeros, the tracked entries of C_k and D_k
    * are the union of the nonzero entries over every step when
@@ -893,12 +913,13 @@ public:
 
   /**
    * @brief Set the output state matrix C_k of horizon step k, with D_k = 0
-   *   with OutputCostMode::StatesAndInputs (ModelVariation::TimeVarying).
-   * @param k Horizon step (0 <= k < horizon_steps).
+   *   with `use_output_feedthrough` (ModelVariation::TimeVarying). k = T sets
+   *   the terminal output matrix C_T.
+   * @param k Horizon step (0 <= k <= horizon_steps).
    * @param C Output state matrix C_k (num_outputs x state_dim).
    * @throws std::invalid_argument if k is out of range or C has the wrong
    *   shape.
-   * @throws std::logic_error if `output_cost` is Off, or unless
+   * @throws std::logic_error if the outputs are not tracked, or unless
    *   Options::model is ModelVariation::TimeVarying.
    */
   void setOutputMatrices(int k, const Eigen::Ref<const Eigen::MatrixXd>& C);
@@ -906,11 +927,12 @@ public:
   /**
    * @brief Set the output matrices C_k and D_k of horizon step k
    *   (ModelVariation::TimeVarying).
-   * @param k Horizon step (0 <= k < horizon_steps).
+   * @param k Horizon step (0 <= k < horizon_steps; the terminal output has no
+   *   D, so set C_T with the overload without D).
    * @param C Output state matrix C_k (num_outputs x state_dim).
    * @param D Output input matrix D_k (num_outputs x input_dim).
    * @throws std::invalid_argument if k is out of range or a shape is wrong.
-   * @throws std::logic_error unless `output_cost` is StatesAndInputs and
+   * @throws std::logic_error unless `use_output_feedthrough` is true and
    *   Options::model is ModelVariation::TimeVarying.
    */
   void setOutputMatrices(int k,
@@ -918,13 +940,13 @@ public:
                          const Eigen::Ref<const Eigen::MatrixXd>& D);
 
   /**
-   * @brief Set the output state matrix of every horizon step from stacked
-   *   matrices, with every D_k = 0 with OutputCostMode::StatesAndInputs
+   * @brief Set the output state matrix of every horizon step and C_T from
+   *   stacked matrices, with every D_k = 0 with `use_output_feedthrough`
    *   (ModelVariation::TimeVarying).
-   * @param C_traj C_0, ..., C_{T-1} side by side (num_outputs x
-   *   state_dim * horizon_steps).
+   * @param C_traj C_0, ..., C_T side by side (num_outputs x
+   *   state_dim * (horizon_steps + 1)).
    * @throws std::invalid_argument if the shape is wrong.
-   * @throws std::logic_error if `output_cost` is Off, or unless
+   * @throws std::logic_error if the outputs are not tracked, or unless
    *   Options::model is ModelVariation::TimeVarying.
    */
   void
@@ -933,12 +955,12 @@ public:
   /**
    * @brief Set the output matrices of every horizon step from stacked
    *   matrices (ModelVariation::TimeVarying).
-   * @param C_traj C_0, ..., C_{T-1} side by side (num_outputs x
-   *   state_dim * horizon_steps).
+   * @param C_traj C_0, ..., C_T side by side (num_outputs x
+   *   state_dim * (horizon_steps + 1)).
    * @param D_traj D_0, ..., D_{T-1} side by side (num_outputs x
    *   input_dim * horizon_steps).
    * @throws std::invalid_argument if a shape is wrong.
-   * @throws std::logic_error unless `output_cost` is StatesAndInputs and
+   * @throws std::logic_error unless `use_output_feedthrough` is true and
    *   Options::model is ModelVariation::TimeVarying.
    */
   void
@@ -948,23 +970,43 @@ public:
   /// @}
 
   /**
-   * @brief Set the weights W of the output cost, one per output. Defaults to
-   *   ones.
+   * @brief Set the weights W of the output cost, one per output, and the
+   *   terminal output weights W_f to the same values. Defaults to ones.
    *
-   *   A dense weight W = L L^T needs no special support: use the outputs
-   *   L^T C and L^T D with unit weights.
+   *   W_f is replaced, so call setOutputWeightsTerminal() after this one for
+   *   a different terminal weight (e.g. zero with a terminal state weight
+   *   from solveDARE()). A dense weight W = L L^T needs no special support:
+   *   use the outputs L^T C and L^T D with unit weights.
    * @param W_diag Diagonal of the output weight matrix (size num_outputs,
    *   non-negative).
-   * @throws std::logic_error if `output_cost` is Off.
+   * @throws std::logic_error if the outputs are not tracked.
    * @throws std::invalid_argument if W_diag has the wrong size or a negative
    *   entry.
    */
   void setOutputWeights(const Eigen::Ref<const Eigen::VectorXd>& W_diag);
 
   /**
-   * @brief Set the reference output for every step y_ref,0, ..., y_ref,T-1.
+   * @brief Set only the terminal output weights W_f of the terminal output
+   *   cost (y_ref,T - y_T)^T diag(W_f) (y_ref,T - y_T), y_T = C_T x_T, which
+   *   replaces the stage output cost at k = T. Defaults to the stage weights
+   *   W.
+   *
+   *   A larger W_f weights arriving at the reference at the end of the
+   *   horizon more. With a terminal state weight from solveDARE(), which
+   *   already includes the stage cost at k = T, set W_f to zero.
+   * @param Wf_diag Diagonal of the terminal output weight matrix (size
+   *   num_outputs, non-negative).
+   * @throws std::logic_error if the outputs are not tracked.
+   * @throws std::invalid_argument if Wf_diag has the wrong size or a negative
+   *   entry.
+   */
+  void
+  setOutputWeightsTerminal(const Eigen::Ref<const Eigen::VectorXd>& Wf_diag);
+
+  /**
+   * @brief Set the reference output for every step y_ref,0, ..., y_ref,T.
    * @param y_step Reference output (size num_outputs).
-   * @throws std::logic_error if `output_cost` is Off.
+   * @throws std::logic_error if the outputs are not tracked.
    * @note The QP is updated in the next prepare() or solve(), which report
    *   update failures.
    */
@@ -972,10 +1014,10 @@ public:
 
   /**
    * @brief Set the reference output trajectory for the output cost.
-   * @param y_traj Reference outputs y_ref,0, ..., y_ref,T-1: a stacked vector
-   *   (num_outputs * horizon_steps) or a num_outputs x horizon_steps matrix
-   *   whose column k is y_ref,k (the same memory).
-   * @throws std::logic_error if `output_cost` is Off.
+   * @param y_traj Reference outputs y_ref,0, ..., y_ref,T: a stacked vector
+   *   (num_outputs * (horizon_steps + 1)) or a num_outputs x
+   *   (horizon_steps + 1) matrix whose column k is y_ref,k (the same memory).
+   * @throws std::logic_error if the outputs are not tracked.
    * @throws std::invalid_argument if y_traj has neither shape.
    * @note The QP is updated in the next prepare() or solve(), which report
    *   update failures.
@@ -1277,7 +1319,7 @@ public:
   /**
    * @brief Get the diagonal of the state weight matrix Q.
    * @return Vector of size state_dim.
-   * @throws std::logic_error if `state_cost` is Off.
+   * @throws std::logic_error if the states are not tracked.
    */
   Eigen::VectorXd getStateWeights() const;
 
@@ -1533,8 +1575,8 @@ public:
 
   /**
    * @brief Get the output state matrix C (zero until setOutputMatrices()), or
-   *   C_0, ..., C_{T-1} side by side with ModelVariation::TimeVarying.
-   * @throws std::logic_error if `output_cost` is Off.
+   *   C_0, ..., C_T side by side with ModelVariation::TimeVarying.
+   * @throws std::logic_error if the outputs are not tracked.
    */
   const Eigen::MatrixXd& getOutputStateMatrix() const;
 
@@ -1542,16 +1584,16 @@ public:
    * @brief Get the output input matrix D (zero unless set with
    *   setOutputMatrices()), or D_0, ..., D_{T-1} side by side with
    *   ModelVariation::TimeVarying.
-   * @throws std::logic_error if `output_cost` is not StatesAndInputs.
+   * @throws std::logic_error if `use_output_feedthrough` is false.
    */
   const Eigen::MatrixXd& getOutputInputMatrix() const;
 
   /**
    * @brief Get the output state matrix C_k of horizon step k, as last set
    *   (the shared C unless ModelVariation::TimeVarying).
-   * @param k Horizon step (0 <= k < horizon_steps).
+   * @param k Horizon step (0 <= k <= horizon_steps; k = T gives C_T).
    * @param C Output for C_k (num_outputs x state_dim).
-   * @throws std::logic_error if `output_cost` is Off.
+   * @throws std::logic_error if the outputs are not tracked.
    * @throws std::invalid_argument if k is out of range or the size is wrong.
    */
   void getOutputMatrices(int k, Eigen::Ref<Eigen::MatrixXd> C) const;
@@ -1562,7 +1604,7 @@ public:
    * @param k Horizon step (0 <= k < horizon_steps).
    * @param C Output for C_k (num_outputs x state_dim).
    * @param D Output for D_k (num_outputs x input_dim).
-   * @throws std::logic_error if `output_cost` is not StatesAndInputs.
+   * @throws std::logic_error if `use_output_feedthrough` is false.
    * @throws std::invalid_argument if k is out of range or a size is wrong.
    */
   void getOutputMatrices(int k,
@@ -1570,15 +1612,22 @@ public:
                          Eigen::Ref<Eigen::MatrixXd> D) const;
 
   /**
-   * @brief Get the output weights (ones until setOutputWeights()).
-   * @throws std::logic_error if `output_cost` is Off.
+   * @brief Get the output weights W (ones until setOutputWeights()).
+   * @throws std::logic_error if the outputs are not tracked.
    */
   const Eigen::VectorXd& getOutputWeights() const;
 
   /**
-   * @brief Get the stacked reference outputs y_ref,0, ..., y_ref,T-1 (zero
+   * @brief Get the terminal output weights W_f (W unless set with
+   *   setOutputWeightsTerminal()).
+   * @throws std::logic_error if the outputs are not tracked.
+   */
+  const Eigen::VectorXd& getOutputWeightsTerminal() const;
+
+  /**
+   * @brief Get the stacked reference outputs y_ref,0, ..., y_ref,T (zero
    *   until set).
-   * @throws std::logic_error if `output_cost` is Off.
+   * @throws std::logic_error if the outputs are not tracked.
    */
   const Eigen::VectorXd& getReferenceOutputTrajectory() const;
 
@@ -1819,6 +1868,8 @@ private:
                              const char* allowed_names) const;
   // Throw std::invalid_argument, naming the caller, unless 0 <= k < T
   void validateStep(int k, const char* caller) const;
+  // 0 <= k <= T, the steps of the output matrices C_k (with the terminal C_T)
+  void validateOutputStep(int k, const char* caller) const;
   // With a time-varying model or offset: write one model to the steps from
   // first_step on (the model of step 0 may be passed with first_step 1)
   void setSharedModel(const Eigen::Ref<const Eigen::MatrixXd>& Ad,

@@ -183,11 +183,12 @@ def test_load_log_attributes_are_the_same_in_every_mode(tmp_path, mode):
 
 def test_load_log_with_every_option(tmp_path):
     options = ampc.Options(
+        state_output_cost=ampc.StateOutputCostMode.StatesAndOutputs,
+        num_outputs=2,
+        use_output_feedthrough=True,
         input_cost=ampc.InputCostMode.Trajectory,
         use_input_rate_cost=True,
         use_linear_cost=True,
-        output_cost=ampc.OutputCostMode.StatesAndInputs,
-        num_outputs=2,
         input_bounds=ampc.InputBoundMode.Refined,
         min_refined_intervals=3,
         slew_initial_input=True,
@@ -237,15 +238,18 @@ def test_load_log_with_a_custom_basis(tmp_path):
 
 def test_load_log_with_an_output_cost(tmp_path):
     # the output matrices and weights are not logged, only the options
-    options = ampc.Options(output_cost=ampc.OutputCostMode.States, num_outputs=1)
+    options = ampc.Options(
+        state_output_cost=ampc.StateOutputCostMode.Outputs, num_outputs=1
+    )
     mpc = ampc.MPC(2, 1, ampc.Parameterization.bspline(10, 2, 4), options)
     mpc.setOutputMatrices(np.array([[1.0, -1.0]]))
     ampc.MPCLogger(mpc, tmp_path, 0.1).finalize()
 
     log = ampc.load_log(tmp_path)
     assert log.meta == {}
-    assert log.options.output_cost == ampc.OutputCostMode.States
+    assert log.options.state_output_cost == ampc.StateOutputCostMode.Outputs
     assert log.options.num_outputs == 1
+    assert not log.options.use_output_feedthrough
 
 
 @pytest.mark.parametrize("model", list(ampc.ModelVariation))
@@ -526,10 +530,10 @@ def test_raw_recoverable_finalize_replaces_staging_info(tmp_path):
     assert not (raw_dir / "staging_info.yaml").exists()
 
 
-def test_load_log_without_state_cost(tmp_path):
-    options = ampc.Options(state_cost=ampc.StateCostMode.Off)
+def test_load_log_without_tracking(tmp_path):
+    options = ampc.Options(state_output_cost=ampc.StateOutputCostMode.Off)
     mpc = ampc.MPC(2, 1, ampc.Parameterization.bspline(10, 2, 4), options)
     ampc.MPCLogger(mpc, tmp_path, 0.1).finalize()
     log = ampc.load_log(tmp_path)
     assert log.meta == {}
-    assert log.options.state_cost == ampc.StateCostMode.Off
+    assert log.options.state_output_cost == ampc.StateOutputCostMode.Off

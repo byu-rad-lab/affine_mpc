@@ -67,7 +67,7 @@ The model offset $\bm{w}$ only enters the QP vectors, so it never affects sparsi
 
 - `ModelSparsity::InitialNonzeros` (the default): the entries that are nonzero in the model set when `initializeSolver()` is called.
   An entry that may become nonzero later must already be nonzero then.
-- `ModelSparsity::Full`: every entry of $A$, $B$, $C$, and $D$ (with `OutputCostMode::StatesAndInputs`; `States` has no $D$), so any entry may change between zero and nonzero later.
+- `ModelSparsity::Full`: every entry of $A$, $B$, $C$, and $D$ ($D$ only with `use_output_feedthrough`), so any entry may change between zero and nonzero later.
   Supported by the sparse formulation only for now (the condensed formulation throws `std::invalid_argument`, `ValueError` in Python).
 
 === "Python"
@@ -182,15 +182,15 @@ Entries related to optional constraints assume the corresponding constraint fami
 | $\bm{w}$ only                                    | `setModelOffsetDiscrete()`, `setModelOffsetContinuous2Discrete()` |
 | $A_k$, $B_k$, $\bm{w}_k$ per step (`ModelVariation::TimeVarying`) | `setModelDiscrete(k, ...)`, `setModelContinuous2Discrete(k, ...)`, `setModelTrajectoryDiscrete()`, `setModelTrajectoryContinuous2Discrete()` |
 | $\bm{w}_k$ only, per step (both varying modes)   | `setModelOffsetDiscrete(k, ...)`, `setModelOffsetTrajectoryDiscrete()`; with `TimeVaryingOffset` also `setModelOffsetContinuous2Discrete(k, ...)`, `setModelOffsetTrajectoryContinuous2Discrete()` |
-| $\bm{x}_{\mathrm{ref}}$                          | `setReferenceState()`, `setReferenceStateTrajectory()`    |
+| $\bm{x}_{\mathrm{ref}}$                          | `setReferenceState()`, `setReferenceStateTrajectory()`, `setReferenceStateTerminal()` |
 | $\bm{c}_{\mathrm{ref}}$ or $\bm{u}_{\mathrm{ref}}$   | `setReferenceInput()`, `setReferenceInputControlPoints()`, `setReferenceInputTrajectory()` |
 | $Q$, $Q_{\mathrm{f}}$                                | `setStateWeights()`, `setStateWeightsTerminal()` |
 | $R$                                                  | `setInputWeights()`                                       |
 | $R_\Delta$                                           | `setInputRateWeights()`                                   |
 | $\bm{q}_{x}$, $\bm{q}_{u}$                            | `setLinearCostState()`, `setLinearCostInput()`, and their `*Trajectory()` forms |
-| $C$, $D$, $W$                                        | `setOutputMatrices()`, `setOutputWeights()`               |
-| $C_k$, $D_k$ per step (`ModelVariation::TimeVarying`) | `setOutputMatrices(k, ...)`, `setOutputMatricesTrajectory()` |
-| $\bm{y}_{\mathrm{ref}}$                              | `setReferenceOutput()`, `setReferenceOutputTrajectory()`  |
+| $C$, $D$, $W$, $W_{\mathrm{f}}$                      | `setOutputMatrices()`, `setOutputWeights()`, `setOutputWeightsTerminal()` |
+| $C_k$, $D_k$, $C_T$ per step (`ModelVariation::TimeVarying`) | `setOutputMatrices(k, ...)`, `setOutputMatricesTrajectory()` |
+| $\bm{y}_{\mathrm{ref}}$                              | `setReferenceOutput()`, `setReferenceOutputTrajectory()` |
 | $\bm{\rho}_{x,1}$, $\bm{\rho}_{x,2}$          | `setStateBoundPenalties()`                                |
 | $\bm{\rho}_{h,1}$, $\bm{\rho}_{h,2}$ | `setGeneralConstraintPenalties()`                         |
 | $\bm{\rho}_{\mathrm{f},1}$, $\bm{\rho}_{\mathrm{f},2}$ | `setTerminalConstraintPenalties()`  |
