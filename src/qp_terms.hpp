@@ -182,6 +182,10 @@ class LinearCost final : public QPTerm
 public:
   explicit LinearCost(const VectorParameterization& input_param);
   bool isCost() const noexcept override { return true; }
+  void declare(QPLayout&, FormulationImpl& f) override
+  {
+    f.declareStateLinear();
+  }
   DataChangeSet matrixDependsOn(const FormulationImpl&) const override
   {
     return {};

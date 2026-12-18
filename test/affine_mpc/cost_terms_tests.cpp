@@ -267,6 +267,49 @@ TEST(LinearCostTester, givenLinearCost_FormulationsAgree)
   }
 }
 
+// The condensed formulation caches S^T q_x, so after q_x, the model, or x0
+// change the QP matches one built from scratch with the new data
+TEST(LinearCostTester, givenUpdates_MatchesFreshMPC)
+{
+  const auto param{ampc::Parameterization::bspline(12, 2, 5)};
+  const int T{param.horizon_steps};
+  const VectorXd q_x{VectorXd::LinSpaced(n * T, -1.0, 2.0)};
+  Matrix3d Ad;
+  Ad << 0.7, 0.2, 0.0, -0.1, 0.9, 0.0, 0.0, 0.3, 0.8;
+  Matrix<double, 3, 2> Bd;
+  Bd << 0.0, 0.1, 0.2, 0.0, 0.1, 0.1;
+  const Vector3d x0_new{-0.3, 0.5, 0.2};
+  for (const ampc::Formulation f : formulations)
+    for (const ampc::ModelVariation model :
+         {ampc::ModelVariation::TimeInvariant,
+          ampc::ModelVariation::TimeVarying}) {
+      SCOPED_TRACE(::testing::Message() << name(f) << ", " << model);
+      const ampc::Options opts{.use_linear_cost = true, .model = model};
+      ampc::MPC mpc{n, m, param, opts, f};
+      setModel(mpc);
+      mpc.setLinearCostState(Vector3d{0.5, -0.3, 0.2});
+      (void)assembled(mpc);
+      // q_x
+      mpc.setLinearCostStateTrajectory(q_x);
+      ampc::MPC fresh_q{n, m, param, opts, f};
+      setModel(fresh_q);
+      fresh_q.setLinearCostStateTrajectory(q_x);
+      expectSameCost(mpc, fresh_q, 1e-12);
+      // the model
+      mpc.setModelDiscrete(Ad, Bd, Vector3d::Zero());
+      ampc::MPC fresh_model{n, m, param, opts, f};
+      setModel(fresh_model);
+      fresh_model.setModelDiscrete(Ad, Bd, Vector3d::Zero());
+      fresh_model.setLinearCostStateTrajectory(q_x);
+      expectSameCost(mpc, fresh_model, 1e-12);
+      // x0 only
+      ampc::QuadraticProgram a, b;
+      mpc.assembleQP(x0_new, a);
+      fresh_model.assembleQP(x0_new, b);
+      EXPECT_TRUE(expectEigenNear(a.q, b.q, 1e-12));
+    }
+}
+
 // Economic use: with only a linear cost on the inputs, each input goes to the
 // limit its cost favors
 TEST(LinearCostTester, givenOnlyLinearInputCost_InputsGoToLimits)

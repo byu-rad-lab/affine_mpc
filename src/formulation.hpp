@@ -266,6 +266,8 @@ public:
   addStateQuadraticVector(const Eigen::Ref<const Eigen::VectorXd>& Q,
                           const Eigen::Ref<const Eigen::VectorXd>& r,
                           Eigen::Index first = 0) = 0;
+  /// Declare the linear state cost (once, before addStateLinear()).
+  virtual void declareStateLinear() {}
   /// g^T x on the predicted states, g stacked over the horizon.
   virtual void addStateLinear(const Eigen::Ref<const Eigen::VectorXd>& g) = 0;
   /// Matrix part of 1/2 (x_T - r_T)^T Q_o (x_T - r_T) on the terminal state,
@@ -413,6 +415,7 @@ public:
   void addStateQuadraticVector(const Eigen::Ref<const Eigen::VectorXd>& Q,
                                const Eigen::Ref<const Eigen::VectorXd>& r,
                                Eigen::Index first) override;
+  void declareStateLinear() override;
   void addStateLinear(const Eigen::Ref<const Eigen::VectorXd>& g) override;
   void addTerminalStateQuadraticMatrix(
       const Eigen::Ref<const Eigen::MatrixXd>& Q_o) override;
@@ -494,12 +497,20 @@ protected:
   // a control point matrix scattered from its entries (zero elsewhere), sized
   // by declareControlMatrix()
   Eigen::MatrixXd P_c_;
+  // The linear state cost S^T g (declareStateLinear()), cached with its g
+  // and recomputed only when S or g changes: the condensed q is rebuilt on
+  // every x0, but S^T g does not depend on x0
+  Eigen::VectorXd state_linear_g_, state_linear_q_;
+  bool state_linear_valid_{false};
   // The output cost, sized by declareOutputCost(): M (p (T + 1) x nc) with
   // rows y_k - (C v_k) = (C S_k + D Psi_k) c (k = 0: D Psi_0 c; k = T: no D),
   // diag(W) M, W stacked over the horizon (W_f last), and the weighted output
-  // errors
+  // errors. M is banded like S: the leading output_cols_[k] columns of the
+  // rows of y_k can be nonzero, and output_rows_[j] is the first row of M
+  // that can be nonzero in column j.
   Eigen::MatrixXd M_, weighted_M_;
   Eigen::VectorXd W_bar_, output_err_;
+  std::vector<int> output_cols_, output_rows_;
 };
 
 /**

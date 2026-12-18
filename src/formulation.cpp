@@ -301,11 +301,23 @@ void CondensedFormulation::addStateQuadraticVector(const Ref<const VectorXd>& Q,
   q_.written = true;
 }
 
+void CondensedFormulation::declareStateLinear()
+{
+  state_linear_g_.resize(nx_);
+  state_linear_q_.resize(nc_);
+}
+
 void CondensedFormulation::addStateLinear(const Ref<const VectorXd>& g)
 {
-  // g^T (S c + v): v does not depend on c
+  // g^T (S c + v): v does not depend on c. Comparing g costs nx operations,
+  // S^T g nx nc.
+  if (!state_linear_valid_ || state_linear_g_ != g) {
+    state_linear_g_ = g;
+    state_linear_q_.noalias() = S_.transpose() * g;
+    state_linear_valid_ = true;
+  }
   startPartialWrite(q_, ownQ());
-  ownQ().noalias() += S_.transpose() * g;
+  ownQ() += state_linear_q_;
 }
 
 void CondensedFormulation::addTerminalStateQuadraticMatrix(
@@ -372,7 +384,7 @@ void CondensedFormulation::addControlLinear(const Ref<const VectorXd>& q_c)
 
 void CondensedFormulation::declareOutputCost(QPLayout& /*layout*/,
                                              const int num_outputs,
-                                             const bool /*with_inputs*/)
+                                             const bool with_inputs)
 {
   // written densely (not by position), with the terminal output y_T last
   const Index rows{static_cast<Index>(num_outputs) * (T_ + 1)};
@@ -380,6 +392,21 @@ void CondensedFormulation::declareOutputCost(QPLayout& /*layout*/,
   weighted_M_.resize(rows, nc_);
   W_bar_.resize(rows);
   output_err_.resize(rows);
+  // y_k depends on the control points of x_k (the band of step k - 1), and
+  // with a feedthrough also on those of u_k (the band of step k, k < T). A
+  // column first in the band of step s (the rows of x_{s+1} in S) first
+  // appears in y_{s+1}, or in y_s with a feedthrough.
+  const auto T{static_cast<std::size_t>(T_)};
+  output_cols_.assign(T + 1, 0);
+  for (std::size_t k{1}; k <= T; ++k)
+    output_cols_[k] = band_cols_[k - 1];
+  if (with_inputs)
+    for (std::size_t k{0}; k < T; ++k)
+      output_cols_[k] = band_cols_[k];
+  output_rows_.resize(static_cast<std::size_t>(nc_));
+  for (std::size_t j{0}; j < output_rows_.size(); ++j)
+    output_rows_[j] =
+        (band_rows_[j] / n_ + (with_inputs ? 0 : 1)) * num_outputs;
 }
 
 void CondensedFormulation::addOutputCostMatrix(const MPCData& d)
@@ -388,15 +415,18 @@ void CondensedFormulation::addOutputCostMatrix(const MPCData& d)
   // known; M_T = C_T S_T, no input at T), so P += M^T diag(W) M with W_f at T
   const Index p{d.Cy.rows()};
   const Parameterization& param{input_param_.parameterization()};
-  M_.setZero();
+  // only the band of M is written; it stays zero outside it
   for (int k{0}; k <= T_; ++k) {
     const auto C{d.C(k)};
     W_bar_.segment(k * p, p) = k < T_ ? d.W_diag : d.Wf_diag;
     auto M_k{M_.middleRows(k * p, p)};
-    if (k >= 1) {
-      const int cols{band_cols_[static_cast<std::size_t>(k - 1)]};
-      M_k.leftCols(cols).noalias() = C * S_.block((k - 1) * n_, 0, n_, cols);
-    }
+    const int cols{output_cols_[static_cast<std::size_t>(k)]};
+    const int state_cols{k >= 1 ? band_cols_[static_cast<std::size_t>(k - 1)]
+                                : 0};
+    if (k >= 1)
+      M_k.leftCols(state_cols).noalias() =
+          C * S_.block((k - 1) * n_, 0, n_, state_cols);
+    M_k.middleCols(state_cols, cols - state_cols).setZero();
     if (d.Dy.size() == 0 || k == T_)
       continue; // no feedthrough, or the terminal output
     const auto D{d.D(k)};
@@ -405,9 +435,32 @@ void CondensedFormulation::addOutputCostMatrix(const MPCData& d)
         M_k.col(input_param_.coefficientIndex(ch, param.band_start(k) + i)) +=
             param.band_weights(i, k) * D.col(ch);
   }
-  weighted_M_.noalias() = W_bar_.asDiagonal() * M_;
   startPartialWrite(P_, ownP());
-  ownP().noalias() += M_.transpose() * weighted_M_;
+  auto P{ownP()};
+  if (product_ == StateCostProduct::Dense) {
+    weighted_M_.noalias() = W_bar_.asDiagonal() * M_;
+    P.noalias() += M_.transpose() * weighted_M_;
+    return;
+  }
+  // The upper triangle on the band, as for the state cost
+  // (addStateQuadraticMatrix()), then mirrored. P is symmetric before, so
+  // mirroring its whole upper triangle keeps the other terms.
+  const Index rows_M{M_.rows()};
+  for (Index j{0}; j < nc_; ++j) {
+    const Index row{output_rows_[static_cast<std::size_t>(j)]};
+    const Index rows{rows_M - row};
+    auto weighted{weighted_M_.col(j).tail(rows)};
+    weighted = W_bar_.tail(rows).cwiseProduct(M_.col(j).tail(rows));
+    if (product_ == StateCostProduct::BandGemv)
+      P.col(j).head(j + 1).noalias() +=
+          M_.block(row, 0, rows, j + 1).transpose() * weighted;
+    else
+      for (Index i{0}; i <= j; ++i)
+        P(i, j) += M_.col(i).tail(rows).dot(weighted);
+  }
+  for (Index j{0}; j < nc_; ++j)
+    for (Index i{j + 1}; i < nc_; ++i)
+      P(i, j) = P(j, i);
 }
 
 void CondensedFormulation::addOutputCostVector(const MPCData& d)
@@ -509,6 +562,7 @@ void CondensedFormulation::setStateBounds(const StateConstraints& constraints,
 
 void CondensedFormulation::updateS(const MPCData& d)
 {
+  state_linear_valid_ = false;
   const Parameterization& param{input_param_.parameterization()};
   const MatrixXd& Ad{d.Ad};
   const MatrixXd& Bd{d.Bd};
@@ -554,6 +608,7 @@ void TimeVaryingCondensedFormulation::updateX0(const MPCData& d)
 
 void TimeVaryingCondensedFormulation::updateSVarying(const MPCData& d)
 {
+  state_linear_valid_ = false;
   // S_k = A_k S_{k-1} + B_k W_k, with the model of step k (x_{k+1} = A_k x_k
   // + B_k u_k + w_k, so the rows of x_{k+1} use step k's model)
   const Parameterization& param{input_param_.parameterization()};
