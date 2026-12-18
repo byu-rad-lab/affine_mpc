@@ -143,9 +143,10 @@ Set a representative model trajectory before `initializeSolver()` (e.g. the same
 `isWithinSparsityPattern()` and the debug assertions check every step.
 
 The rest of the pattern does not depend on this choice.
-The sparse formulation tracks every weight position of $P$ (its diagonal, the upper triangle of the terminal state block for a dense $Q_{\mathrm{f}}$, the banded blocks of the input rate and sampled-input costs, and the output cost's blocks for the tracked entries of $C$ and $D$)
+The sparse formulation tracks every weight position of $P$ (its diagonal, the banded blocks of the input rate and sampled-input costs, and the output cost's blocks for the tracked entries of $C$ and $D$)
 and every entry of $H_x$, $H_u$, and $H_{\mathrm{f}}$, whatever their values when `initializeSolver()` is called,
 so its weights and constraint matrices may change between zero and nonzero freely.
+The exception is the terminal state block above its diagonal: the sparse formulation tracks it only when it is nonzero at initialization (a dense $Q_{\mathrm{f}}$, or tracked outputs whose rows combine states), so set a representative dense $Q_{\mathrm{f}}$ before `initializeSolver()` if one will be set later.
 In the condensed formulation, the model and the weights enter $P$ and $A_\mathrm{qp}$ through matrix products,
 and its whole pattern comes from the values at initialization,
 so ensure that any model, weight, or constraint matrix updates you expect to make later will not introduce new nonzero entries into $P$ or $A_\mathrm{qp}$.

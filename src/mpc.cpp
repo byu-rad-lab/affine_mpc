@@ -614,11 +614,17 @@ bool MPC::initializeSolver(std::unique_ptr<QPSolver> solver,
         "[MPC::initializeSolver] ModelSparsity::Full is not supported yet "
         "by the condensed formulation; use ModelSparsity::InitialNonzeros.");
   model_sparsity_ = model_sparsity;
-  // The sparse QP declares every entry of Ad, Bd, C, and D at construction;
-  // with InitialNonzeros, rebuild it with only the nonzero entries of the
-  // model (the condensed QP is dense, and the solver takes its nonzeros below)
-  if (sparse && model_sparsity == ModelSparsity::InitialNonzeros) {
-    const detail::ModelEntries entries{detail::ModelEntries::nonzerosOf(data_)};
+  // The sparse QP declares every entry of Ad, Bd, C, and D and the terminal
+  // state block at construction; rebuild it with only the nonzero entries of
+  // the model with InitialNonzeros, and without the terminal block when Q_f
+  // and the terminal output cost are diagonal (the condensed QP is dense, and
+  // the solver takes its nonzeros below)
+  if (sparse) {
+    detail::TrackedEntries entries{
+        model_sparsity == ModelSparsity::InitialNonzeros
+            ? detail::TrackedEntries::nonzerosOf(data_)
+            : detail::TrackedEntries::all()};
+    entries.trackTerminalFor(data_);
     if (!entries.allFull()) {
       qp_builder_ = std::make_unique<detail::QPBuilder>(
           Formulation::Sparse, state_dim_, input_param_, opts_, entries);
@@ -745,17 +751,17 @@ bool MPC::applyX0(const Ref<const VectorXd>& x0)
   return success;
 }
 
-bool MPC::modelWithinTrackedEntries() const
+bool MPC::withinTrackedEntries() const
 {
   return !solver_initialized_
-         || qp_builder_->formulation().modelWithinTrackedEntries(data_);
+         || qp_builder_->formulation().withinTrackedEntries(data_);
 }
 
 bool MPC::isWithinSparsityPattern() const
 {
   if (!solver_initialized_)
     return true;
-  if (!modelWithinTrackedEntries())
+  if (!withinTrackedEntries())
     return false;
   return solver_->isWithinSparsityPattern(qp());
 }
@@ -899,7 +905,7 @@ void MPC::setModelDiscrete(const Ref<const MatrixXd>& Ad,
     setSharedModel(Ad, Bd, wd);
   }
   // not checked in Release, where it would cost every model update
-  assert(modelWithinTrackedEntries()
+  assert(withinTrackedEntries()
          && "[MPC::setModelDiscrete] Ad or Bd has a nonzero entry the "
             "solver does not track (see ModelSparsity).");
   model_set_ = true;
@@ -929,7 +935,7 @@ void MPC::setModelContinuous2Discrete(const Ref<const MatrixXd>& Ac,
     setSharedModel(data_.A(0), data_.B(0), data_.w(0), 1);
   }
   // not checked in Release, where it would cost every model update
-  assert(modelWithinTrackedEntries()
+  assert(withinTrackedEntries()
          && "[MPC::setModelContinuous2Discrete] The discrete Ad or Bd has "
             "a nonzero entry the solver does not track (see ModelSparsity).");
   model_set_ = true;
@@ -996,7 +1002,7 @@ void MPC::setModelDiscrete(const int k,
   data_.A(k) = Ad;
   data_.B(k) = Bd;
   data_.w(k) = wd;
-  assert(modelWithinTrackedEntries()
+  assert(withinTrackedEntries()
          && "[MPC::setModelDiscrete] Ad or Bd has a nonzero entry the "
             "solver does not track (see ModelSparsity).");
   model_set_ = true;
@@ -1022,7 +1028,7 @@ void MPC::setModelContinuous2Discrete(const int k,
   validateSize(wc.size(), state_dim_, "setModelContinuous2Discrete", "wc");
   discretizer_.discretize(Ac, Bc, wc, dt, data_.A(k), data_.B(k), data_.w(k),
                           tol);
-  assert(modelWithinTrackedEntries()
+  assert(withinTrackedEntries()
          && "[MPC::setModelContinuous2Discrete] The discrete Ad or Bd has "
             "a nonzero entry the solver does not track (see ModelSparsity).");
   model_set_ = true;
@@ -1078,7 +1084,7 @@ void MPC::setModelTrajectoryDiscrete(const Ref<const MatrixXd>& Ad_traj,
   data_.Ad = Ad_traj;
   data_.Bd = Bd_traj;
   copySteps(wd, data_.wd);
-  assert(modelWithinTrackedEntries()
+  assert(withinTrackedEntries()
          && "[MPC::setModelTrajectoryDiscrete] Ad_traj or Bd_traj has a "
             "nonzero entry the solver does not track (see ModelSparsity).");
   model_set_ = true;
@@ -1109,7 +1115,7 @@ void MPC::setModelTrajectoryContinuous2Discrete(
                             Bc_traj.middleCols(k * input_dim_, input_dim_),
                             wc.col(k), dt, data_.A(k), data_.B(k), data_.w(k),
                             tol);
-  assert(modelWithinTrackedEntries()
+  assert(withinTrackedEntries()
          && "[MPC::setModelTrajectoryContinuous2Discrete] A discrete A_k or "
             "B_k has a nonzero entry the solver does not track (see "
             "ModelSparsity).");
@@ -1174,6 +1180,10 @@ void MPC::setStateWeights(const Ref<const VectorXd>& Q_diag,
   validateTerminalWeight(Qf, state_dim_, "setStateWeights");
   data_.Q_diag = Q_diag;
   storeTerminalWeight(Qf, data_.Qf);
+  // not checked in Release, where it would cost every weight update
+  assert(withinTrackedEntries()
+         && "[MPC::setStateWeights] Q_f is dense, but the solver tracks only "
+            "its diagonal (set a dense Q_f before initializeSolver()).");
   pending_ |= DataChange::Weights;
 }
 
@@ -1181,6 +1191,11 @@ void MPC::setStateWeightsTerminal(const Ref<const MatrixXd>& Qf)
 {
   validateTerminalWeight(Qf, state_dim_, "setStateWeightsTerminal");
   storeTerminalWeight(Qf, data_.Qf);
+  // not checked in Release, where it would cost every weight update
+  assert(withinTrackedEntries()
+         && "[MPC::setStateWeightsTerminal] Q_f is dense, but the solver "
+            "tracks only its diagonal (set a dense Q_f before "
+            "initializeSolver()).");
   pending_ |= DataChange::Weights;
 }
 
@@ -1321,7 +1336,7 @@ void MPC::setOutputMatrices(const Ref<const MatrixXd>& C)
     data_.C(k) = C;
   data_.Dy.setZero();
   // not checked in Release, where it would cost every output update
-  assert(modelWithinTrackedEntries()
+  assert(withinTrackedEntries()
          && "[MPC::setOutputMatrices] C has a nonzero entry the solver does "
             "not track (see ModelSparsity).");
   output_set_ = true;
@@ -1339,7 +1354,7 @@ void MPC::setOutputMatrices(const Ref<const MatrixXd>& C,
   for (int k{0}; k < (data_.D_stride == 0 ? 1 : horizon_steps_); ++k)
     data_.D(k) = D;
   // not checked in Release, where it would cost every output update
-  assert(modelWithinTrackedEntries()
+  assert(withinTrackedEntries()
          && "[MPC::setOutputMatrices] C or D has a nonzero entry the solver "
             "does not track (see ModelSparsity).");
   output_set_ = true;
@@ -1368,7 +1383,7 @@ void MPC::setOutputMatrices(const int k, const Ref<const MatrixXd>& C)
   data_.C(k) = C;
   if (opts_.use_output_feedthrough && k < horizon_steps_)
     data_.D(k).setZero();
-  assert(modelWithinTrackedEntries()
+  assert(withinTrackedEntries()
          && "[MPC::setOutputMatrices] C has a nonzero entry the solver does "
             "not track (see ModelSparsity).");
   output_set_ = true;
@@ -1388,7 +1403,7 @@ void MPC::setOutputMatrices(const int k,
   validateShape(D, opts_.num_outputs, input_dim_, "setOutputMatrices", "D");
   data_.C(k) = C;
   data_.D(k) = D;
-  assert(modelWithinTrackedEntries()
+  assert(withinTrackedEntries()
          && "[MPC::setOutputMatrices] C or D has a nonzero entry the solver "
             "does not track (see ModelSparsity).");
   output_set_ = true;
@@ -1405,7 +1420,7 @@ void MPC::setOutputMatricesTrajectory(const Ref<const MatrixXd>& C_traj)
                 "setOutputMatricesTrajectory", "C_traj");
   data_.Cy = C_traj;
   data_.Dy.setZero();
-  assert(modelWithinTrackedEntries()
+  assert(withinTrackedEntries()
          && "[MPC::setOutputMatricesTrajectory] C_traj has a nonzero entry "
             "the solver does not track (see ModelSparsity).");
   output_set_ = true;
@@ -1425,7 +1440,7 @@ void MPC::setOutputMatricesTrajectory(const Ref<const MatrixXd>& C_traj,
                 "setOutputMatricesTrajectory", "D_traj");
   data_.Cy = C_traj;
   data_.Dy = D_traj;
-  assert(modelWithinTrackedEntries()
+  assert(withinTrackedEntries()
          && "[MPC::setOutputMatricesTrajectory] C_traj or D_traj has a "
             "nonzero entry the solver does not track (see ModelSparsity).");
   output_set_ = true;

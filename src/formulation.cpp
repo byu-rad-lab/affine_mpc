@@ -728,9 +728,9 @@ bool everyBlockZeroOutside(const MatrixXd& M,
 
 } // namespace
 
-ModelEntries ModelEntries::nonzerosOf(const MPCData& d)
+TrackedEntries TrackedEntries::nonzerosOf(const MPCData& d)
 {
-  ModelEntries entries;
+  TrackedEntries entries;
   if (d.varyingMatrices()) {
     // one entry set for every step: the union of the steps' nonzeros
     entries.Ad_full = !nonzeroIndicesOfUnion(d.Ad, d.Ad.rows(), entries.Ad);
@@ -778,11 +778,30 @@ Mask sharedRows(const Mask& a, const Mask& b)
   return mask;
 }
 
+bool isDiagonal(const MatrixXd& M)
+{
+  for (Index j{0}; j < M.cols(); ++j)
+    for (Index i{0}; i < M.rows(); ++i)
+      if (i != j && M(i, j) != 0.0)
+        return false;
+  return true;
+}
+
 } // namespace
+
+void TrackedEntries::trackTerminalFor(const MPCData& d)
+{
+  // C has no rows without tracked outputs
+  const Mask C_mask{trackedMask(C_full, C, d.Cy.rows(), d.Ad.rows())};
+  bool coupled{false};
+  for (Index r{0}; r < C_mask.rows(); ++r)
+    coupled = coupled || C_mask.row(r).count() > 1;
+  terminal_full = coupled || !isDiagonal(d.Qf);
+}
 
 SparseFormulation::SparseFormulation(const int state_dim,
                                      const VectorParameterization& input_param,
-                                     const ModelEntries& model_entries,
+                                     const TrackedEntries& tracked_entries,
                                      QP& qp) :
     FormulationImpl{qp},
     n_{state_dim},
@@ -791,15 +810,16 @@ SparseFormulation::SparseFormulation(const int state_dim,
     nx_{state_dim * T_},
     nc_{input_param.numCoefficients()},
     input_param_{input_param},
-    model_entries_{model_entries}
+    tracked_entries_{tracked_entries}
 {}
 
-bool SparseFormulation::modelWithinTrackedEntries(const MPCData& d) const
+bool SparseFormulation::withinTrackedEntries(const MPCData& d) const
 {
-  return (model_entries_.Ad_full || zeroOutside(d.Ad, model_entries_.Ad))
-         && (model_entries_.Bd_full || zeroOutside(d.Bd, model_entries_.Bd))
-         && (model_entries_.C_full || zeroOutside(d.Cy, model_entries_.C))
-         && (model_entries_.D_full || zeroOutside(d.Dy, model_entries_.D));
+  return (tracked_entries_.Ad_full || zeroOutside(d.Ad, tracked_entries_.Ad))
+         && (tracked_entries_.Bd_full || zeroOutside(d.Bd, tracked_entries_.Bd))
+         && (tracked_entries_.C_full || zeroOutside(d.Cy, tracked_entries_.C))
+         && (tracked_entries_.D_full || zeroOutside(d.Dy, tracked_entries_.D))
+         && (tracked_entries_.terminal_full || isDiagonal(d.Qf));
 }
 
 void SparseFormulation::declareModelBlock(QPEntries& entries,
@@ -829,18 +849,23 @@ ConstraintBlock SparseFormulation::declare(QPLayout& layout)
   for (int i{nc_}; i < nc_ + nx_; ++i)
     P_state_entries_.declare(i, i);
   layout.declareP(P_state_entries_);
-  const int terminal{nc_ + nx_ - n_}; // the first column of x_T
-  P_terminal_entries_.reserve(static_cast<std::size_t>(n_ * (n_ - 1) / 2));
-  for (int j{1}; j < n_; ++j)
-    for (int i{0}; i < j; ++i)
-      P_terminal_entries_.declare(terminal + i, terminal + j);
+  // the terminal state block above the diagonal, only when it can be nonzero
+  // (see TrackedEntries): tracked zeros there would make OSQP's factorization
+  // fill the whole x_T block
+  if (tracked_entries_.terminal_full) {
+    const int terminal{nc_ + nx_ - n_}; // the first column of x_T
+    P_terminal_entries_.reserve(static_cast<std::size_t>(n_ * (n_ - 1) / 2));
+    for (int j{1}; j < n_; ++j)
+      for (int i{0}; i < j; ++i)
+        P_terminal_entries_.declare(terminal + i, terminal + j);
+  }
   layout.declareP(P_terminal_entries_);
 
   // the dynamics rows (the first rows of A)
   const ConstraintBlock dynamics{layout.addConstraints(nx_)};
   // Ad and Bd at every step: the tracked entries, or full blocks
   const Parameterization& param{input_param_.parameterization()};
-  const ModelEntries& tracked{model_entries_};
+  const TrackedEntries& tracked{tracked_entries_};
   const std::vector<Index>* Bd_listed{tracked.Bd_full ? nullptr : &tracked.Bd};
   const std::vector<Index>* Ad_listed{tracked.Ad_full ? nullptr : &tracked.Ad};
   const std::size_t Bd_count{tracked.Bd_full ? static_cast<std::size_t>(n_ * m_)
@@ -961,7 +986,10 @@ void SparseFormulation::addTerminalStateQuadraticMatrix(
 void SparseFormulation::addTerminalUpper(const Ref<const MatrixXd>& G)
 {
   // the declared entries are the upper triangle above the diagonal, column by
-  // column; the terminal state and output costs both add to them
+  // column; the terminal state and output costs both add to them. Without
+  // them, G is diagonal (see TrackedEntries).
+  if (!tracked_entries_.terminal_full)
+    return;
   startPartialWrite(P_terminal_, P_terminal_entries_);
   Index i{0};
   for (Index col{1}; col < n_; ++col)
@@ -1028,17 +1056,19 @@ void SparseFormulation::declareOutputCost(QPLayout& layout,
   // the entries C^T W C, D^T W C, and D^T W D can have for any W, from the
   // tracked entries of C and D (every entry, or the nonzeros at
   // initializeSolver(), see ModelSparsity; none of D without inputs)
-  const Mask C_mask{
-      trackedMask(model_entries_.C_full, model_entries_.C, num_outputs, n_)};
-  const Mask D_mask{with_inputs ? trackedMask(model_entries_.D_full,
-                                              model_entries_.D, num_outputs, m_)
-                                : Mask::Constant(num_outputs, m_, false)};
+  const Mask C_mask{trackedMask(tracked_entries_.C_full, tracked_entries_.C,
+                                num_outputs, n_)};
+  const Mask D_mask{with_inputs
+                        ? trackedMask(tracked_entries_.D_full,
+                                      tracked_entries_.D, num_outputs, m_)
+                        : Mask::Constant(num_outputs, m_, false)};
   xx_mask_ = sharedRows(C_mask, C_mask);
   ux_mask_ = sharedRows(D_mask, C_mask);
   uu_mask_ = sharedRows(D_mask, D_mask);
   // the upper triangle of each x_k block, k = 1, ..., T-1, column by column,
   // then the diagonal of the x_T block (the terminal output; its entries above
-  // the diagonal are the terminal state cost's, which are always declared)
+  // the diagonal are the terminal state cost's, declared when xx_mask_ has
+  // any, see TrackedEntries::trackTerminalFor())
   for (int k{1}; k < T_; ++k) {
     const int x{nc_ + (k - 1) * n_};
     for (int j{0}; j < n_; ++j)
@@ -1297,12 +1327,12 @@ void SparseFormulation::setDynamicsMatrixBlocks(const MPCData& d)
   // (only the tracked entries: the model is zero outside them)
   const Parameterization& param{input_param_.parameterization()};
   Index first{0};
-  if (!model_entries_.Bd_full) {
+  if (!tracked_entries_.Bd_full) {
     const double* Bd{d.Bd.data()};
     for (int k{0}; k < T_; ++k)
       for (int i{0}; i < param.band_width; ++i) {
         const double s{param.band_weights(i, k)};
-        for (const Index j : model_entries_.Bd)
+        for (const Index j : tracked_entries_.Bd)
           Bd_entries_.set(first++, s * Bd[j]);
       }
   } else {
@@ -1314,10 +1344,10 @@ void SparseFormulation::setDynamicsMatrixBlocks(const MPCData& d)
 
   // set model constraints that multiply states
   first = 0;
-  if (!model_entries_.Ad_full) {
+  if (!tracked_entries_.Ad_full) {
     const double* Ad{d.Ad.data()};
     for (int k{1}; k < T_; ++k)
-      for (const Index j : model_entries_.Ad)
+      for (const Index j : tracked_entries_.Ad)
         Ad_entries_.set(first++, Ad[j]);
   } else {
     for (int k{1}; k < T_; ++k, first += d.Ad.size())
@@ -1355,19 +1385,19 @@ void TimeVaryingSparseFormulation::updateX0(const MPCData& d)
   qp_.u.head(n_) = qp_.l.head(n_);
 }
 
-bool TimeVaryingSparseFormulation::modelWithinTrackedEntries(
-    const MPCData& d) const
+bool TimeVaryingSparseFormulation::withinTrackedEntries(const MPCData& d) const
 {
   if (!d.varyingMatrices())
-    return SparseFormulation::modelWithinTrackedEntries(d);
-  return (model_entries_.Ad_full
-          || everyBlockZeroOutside(d.Ad, d.Ad.rows(), model_entries_.Ad))
-         && (model_entries_.Bd_full
-             || everyBlockZeroOutside(d.Bd, d.B_cols, model_entries_.Bd))
-         && (model_entries_.C_full
-             || everyBlockZeroOutside(d.Cy, d.Ad.rows(), model_entries_.C))
-         && (model_entries_.D_full
-             || everyBlockZeroOutside(d.Dy, d.B_cols, model_entries_.D));
+    return SparseFormulation::withinTrackedEntries(d);
+  return (tracked_entries_.Ad_full
+          || everyBlockZeroOutside(d.Ad, d.Ad.rows(), tracked_entries_.Ad))
+         && (tracked_entries_.Bd_full
+             || everyBlockZeroOutside(d.Bd, d.B_cols, tracked_entries_.Bd))
+         && (tracked_entries_.C_full
+             || everyBlockZeroOutside(d.Cy, d.Ad.rows(), tracked_entries_.C))
+         && (tracked_entries_.D_full
+             || everyBlockZeroOutside(d.Dy, d.B_cols, tracked_entries_.D))
+         && (tracked_entries_.terminal_full || isDiagonal(d.Qf));
 }
 
 void TimeVaryingSparseFormulation::setVaryingDynamicsMatrixBlocks(
@@ -1377,12 +1407,12 @@ void TimeVaryingSparseFormulation::setVaryingDynamicsMatrixBlocks(
   // entries are the same at every step)
   const Parameterization& param{input_param_.parameterization()};
   Index first{0};
-  if (!model_entries_.Bd_full) {
+  if (!tracked_entries_.Bd_full) {
     for (int k{0}; k < T_; ++k) {
       const double* Bd{d.B(k).data()};
       for (int i{0}; i < param.band_width; ++i) {
         const double s{param.band_weights(i, k)};
-        for (const Index j : model_entries_.Bd)
+        for (const Index j : tracked_entries_.Bd)
           Bd_entries_.set(first++, s * Bd[j]);
       }
     }
@@ -1396,10 +1426,10 @@ void TimeVaryingSparseFormulation::setVaryingDynamicsMatrixBlocks(
   }
 
   first = 0;
-  if (!model_entries_.Ad_full) {
+  if (!tracked_entries_.Ad_full) {
     for (int k{1}; k < T_; ++k) {
       const double* Ad{d.A(k).data()};
-      for (const Index j : model_entries_.Ad)
+      for (const Index j : tracked_entries_.Ad)
         Ad_entries_.set(first++, Ad[j]);
     }
   } else {

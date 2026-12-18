@@ -221,10 +221,10 @@ TEST(TerminalWeightTester, givenDenseQf_CondensedAndSparseAgree)
   }
 }
 
-TEST(TerminalWeightTester, givenDenseQfAfterInitialization_SolvesTheSameQP)
+TEST(TerminalWeightTester, givenDenseQfBeforeInitialization_LaterQfSolvesSame)
 {
-  // the sparse formulation always tracks the terminal block, and the
-  // condensed P is dense here
+  // a dense Q_f at initialization makes both formulations track its
+  // off-diagonal entries, so a different dense Q_f may be set later
   const Vector2d x0{0.3, -0.1};
   for (const ampc::Formulation formulation : kFormulations) {
     SCOPED_TRACE(::testing::Message() << "formulation=" << formulation);
@@ -233,6 +233,7 @@ TEST(TerminalWeightTester, givenDenseQfAfterInitialization_SolvesTheSameQP)
     ampc::MPC& before{*before_owned};
     ampc::MPC& after{*after_owned};
     before.setStateWeightsTerminal(dare());
+    after.setStateWeightsTerminal(MatrixXd{dare() + MatrixXd::Ones(n, n)});
     auto settings{ampc::OSQPSolver::getRecommendedSettings(true)};
     ASSERT_TRUE(before.initializeSolver(settings));
     ASSERT_TRUE(after.initializeSolver(settings));

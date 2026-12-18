@@ -435,8 +435,9 @@ compute it at a representative operating point, prefer the larger cost-to-go whe
 With a time-varying model, the cost after the horizon follows the model near its end, so compute $P_\infty$ from the last step's $A_{T-1}$ and $B_{T-1}$ (or a representative model there); the library does not update $Q_{\mathrm{f}}$ when the model changes.
 `solveDARE()` and the validation of a dense $Q_{\mathrm{f}}$ allocate.
 
-A dense $Q_{\mathrm{f}}$ costs little: in the condensed formulation, one more product with the $n$ rows of $S$ for $\bm{x}_T$ whenever the weights or the model change, and in the sparse formulation nothing extra, since its pattern always holds the terminal state block of $P$.
-In the condensed formulation, set a representative dense $Q_{\mathrm{f}}$ before `initializeSolver()` if one will be set later (see [Runtime Updates](runtime-updates.md)).
+A dense $Q_{\mathrm{f}}$ costs little: in the condensed formulation, one more product with the $n$ rows of $S$ for $\bm{x}_T$ whenever the weights or the model change, and in the sparse formulation the entries of the terminal state block of $P$ above its diagonal.
+In both formulations, the off-diagonal entries of $Q_{\mathrm{f}}$ follow the initial nonzeros of $P$, so set a representative dense $Q_{\mathrm{f}}$ before `initializeSolver()` if one will be set later (see [Runtime Updates](runtime-updates.md)).
+The sparse formulation leaves the terminal block out with a diagonal $Q_{\mathrm{f}}$, since its tracked zeros would cost the solver's factorization fill in that block.
 
 ## From MPC to QP
 

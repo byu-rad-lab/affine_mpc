@@ -159,6 +159,11 @@ void checkNoAllocationsAfterInitialize(const ampc::Parameterization& param,
   if (opts.num_terminal_constraints_soft > 0)
     mpc.setTerminalConstraintPenalties(VectorXd::Constant(1, 10.0),
                                        VectorXd::Constant(1, 100.0));
+  // a dense terminal weight at initialization, so the solver tracks the dense
+  // one set below
+  Matrix2d Qf_init;
+  Qf_init << 1.0, 0.1, 0.1, 1.0;
+  mpc.setStateWeightsTerminal(Qf_init);
   if (use_daqp) {
 #ifdef AFFINE_MPC_WITH_DAQP
     ASSERT_TRUE(mpc.initializeSolver(std::make_unique<ampc::DAQPSolver>()));

@@ -24,7 +24,7 @@ std::unique_ptr<FormulationImpl>
 makeFormulation(const Formulation kind,
                 const int state_dim,
                 const VectorParameterization& input_param,
-                const ModelEntries& model_entries,
+                const TrackedEntries& tracked_entries,
                 const ModelVariation model,
                 QP& qp)
 {
@@ -32,9 +32,9 @@ makeFormulation(const Formulation kind,
   if (kind == Formulation::Sparse) {
     if (varying)
       return std::make_unique<TimeVaryingSparseFormulation>(
-          state_dim, input_param, model_entries, qp);
+          state_dim, input_param, tracked_entries, qp);
     return std::make_unique<SparseFormulation>(state_dim, input_param,
-                                               model_entries, qp);
+                                               tracked_entries, qp);
   }
   if (varying)
     return std::make_unique<TimeVaryingCondensedFormulation>(state_dim,
@@ -98,9 +98,9 @@ QPBuilder::QPBuilder(const Formulation kind,
                      const int state_dim,
                      const VectorParameterization& input_param,
                      const Options& opts,
-                     const ModelEntries& model_entries) :
+                     const TrackedEntries& tracked_entries) :
     formulation_{makeFormulation(
-        kind, state_dim, input_param, model_entries, opts.model, qp_)}
+        kind, state_dim, input_param, tracked_entries, opts.model, qp_)}
 {
   // The options select the terms; each term's rows follow the previous ones
   QPLayout layout{formulation_->numVariables()};

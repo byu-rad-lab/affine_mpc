@@ -659,11 +659,12 @@ public:
    *   last step is counted twice.
    *
    *   A dense Q_f costs one product with the terminal rows of the prediction
-   *   matrix per weight or model update in the condensed formulation, and
-   *   nothing extra in the sparse formulation. In the condensed formulation,
-   *   its off-diagonal entries follow the initial-nonzeros rule of the QP's P
-   *   (see initializeSolver()), so set a representative dense Q_f before
-   *   initializeSolver() if one will be set later. Checking a dense Q_f takes
+   *   matrix per weight or model update in the condensed formulation, and the
+   *   entries of the terminal state block above its diagonal in the sparse
+   *   formulation. In both, its off-diagonal entries follow the
+   *   initial-nonzeros rule of the QP's P (see initializeSolver()), so set a
+   *   representative dense Q_f before initializeSolver() if one will be set
+   *   later. Checking a dense Q_f takes
    *   an eigenvalue decomposition (allocates), so set it when the operating
    *   region changes, not at every solve. A diagonal Q_f, as a vector or a
    *   matrix, is checked without allocating and gives the same QP as its
@@ -1858,9 +1859,9 @@ private:
   // false if a solver update failed, in which case the categories behind it
   // stay pending.
   bool applyPendingChanges();
-  // Whether the model is zero outside the entries the solver tracks (true
-  // before initializeSolver())
-  bool modelWithinTrackedEntries() const;
+  // Whether the model and Q_f are zero outside the entries the solver tracks
+  // (true before initializeSolver())
+  bool withinTrackedEntries() const;
   // Throw std::logic_error, naming the caller, unless the model variation is
   // one of the given ones (`allowed` names them for the message)
   void requireModelVariation(const char* caller,

@@ -58,7 +58,7 @@ public:
             int state_dim,
             const VectorParameterization& input_param,
             const Options& opts,
-            const ModelEntries& model_entries = ModelEntries::all());
+            const TrackedEntries& tracked_entries = TrackedEntries::all());
   // the formulation keeps a reference to qp_
   QPBuilder(const QPBuilder&) = delete;
   QPBuilder& operator=(const QPBuilder&) = delete;

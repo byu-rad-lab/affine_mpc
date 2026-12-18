@@ -701,9 +701,10 @@ TEST(OutputCostTester, givenInitialNonzeros_SparseTracksOutputStructure)
   ASSERT_TRUE(
       full.initializeSolver(tightSettings(), ampc::ModelSparsity::Full));
   // the stretch adds one entry per step k = 1, ..., T-1, (x_1, x_2), to the
-  // diagonal the state cost tracks; every entry adds the whole x_k blocks
-  // and the input blocks
-  EXPECT_EQ(tracked.patternP() - plain.patternP(), T - 1);
+  // diagonal the state cost tracks, and couples two states in an output row,
+  // so the terminal block above the diagonal is tracked too; every entry
+  // adds the whole x_k blocks and the input blocks
+  EXPECT_EQ(tracked.patternP() - plain.patternP(), T - 1 + n * (n - 1) / 2);
   EXPECT_GT(full.patternP(), tracked.patternP() + (T - 1) * n * m);
   ASSERT_EQ(tracked.solve(x0), ampc::SolveStatus::Success);
   ASSERT_EQ(full.solve(x0), ampc::SolveStatus::Success);
@@ -719,10 +720,39 @@ TEST(OutputCostTester, givenInitialNonzeros_SparseTracksOutputStructure)
 #endif
 }
 
+// The sparse formulation tracks the terminal state block above the diagonal
+// only for a dense Q_f at initialization, so a diagonal Q_f costs OSQP no fill
+// in the x_T block; a dense Q_f set after a diagonal one is reported
+TEST(OutputCostTester, givenDiagonalQf_SparseTracksNoTerminalBlock)
+{
+  const auto param{ampc::Parameterization::bspline(12, 2, 5)};
+  Matrix3d Qf;
+  Qf << 2.0, 0.5, 0.0, 0.5, 2.0, 0.1, 0.0, 0.1, 2.0;
+  for (const ampc::ModelSparsity sparsity :
+       {ampc::ModelSparsity::InitialNonzeros, ampc::ModelSparsity::Full}) {
+    CostInspector diagonal{n, m, param, {}, ampc::Formulation::Sparse};
+    CostInspector dense{n, m, param, {}, ampc::Formulation::Sparse};
+    for (ampc::MPC* mpc : {&diagonal, &dense})
+      setModel(*mpc);
+    dense.setStateWeightsTerminal(Qf);
+    ASSERT_TRUE(diagonal.initializeSolver(tightSettings(), sparsity));
+    ASSERT_TRUE(dense.initializeSolver(tightSettings(), sparsity));
+    EXPECT_EQ(dense.patternP() - diagonal.patternP(), n * (n - 1) / 2);
+    EXPECT_TRUE(diagonal.isWithinSparsityPattern());
+    EXPECT_TRUE(dense.isWithinSparsityPattern());
+#ifdef NDEBUG
+    // Debug builds assert in the setter
+    diagonal.setStateWeightsTerminal(Qf);
+    EXPECT_FALSE(diagonal.isWithinSparsityPattern());
+#endif
+  }
+}
+
 // Without a feedthrough, ModelSparsity::Full tracks no input entries for the
-// output cost: only the upper triangle of each x_k block, k = 1, ..., T-1,
-// beyond the diagonal the state cost tracks (x_T's is always tracked). With
-// inputs, a D of zeros is still tracked. Both give the same solution.
+// output cost: only the upper triangle of each x_k block, k = 1, ..., T,
+// beyond the diagonal the state cost tracks (plain, with a diagonal Q_f, does
+// not track x_T's). With inputs, a D of zeros is still tracked. Both give the
+// same solution.
 TEST(OutputCostTester, givenStatesOnly_FullTracksNoInputEntries)
 {
   const auto param{ampc::Parameterization::bspline(12, 2, 5)};
@@ -752,7 +782,7 @@ TEST(OutputCostTester, givenStatesOnly_FullTracksNoInputEntries)
   for (ampc::MPC* mpc : {&plain, &states, &inputs})
     ASSERT_TRUE(
         mpc->initializeSolver(tightSettings(), ampc::ModelSparsity::Full));
-  EXPECT_EQ(states.patternP() - plain.patternP(), (T - 1) * n * (n - 1) / 2);
+  EXPECT_EQ(states.patternP() - plain.patternP(), T * n * (n - 1) / 2);
   EXPECT_GT(inputs.patternP(), states.patternP() + (T - 1) * n * m);
   ASSERT_EQ(states.solve(x0), ampc::SolveStatus::Success);
   ASSERT_EQ(inputs.solve(x0), ampc::SolveStatus::Success);

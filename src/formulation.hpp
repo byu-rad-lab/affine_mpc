@@ -23,27 +23,39 @@ struct ConstraintBlock
 };
 
 /**
- * The entries of the model matrices Ad, Bd and of the output matrices C, D
- * (the output cost) that the sparse formulation tracks, as column-major
- * indices into each matrix, or every entry (`full`). Values outside the
- * tracked entries must be zero. A time-varying model has one entry set per
- * matrix, applied to every step (the indices are into one step's matrix).
+ * The entries the sparse formulation tracks beyond its fixed pattern.
+ *
+ * Of the model matrices Ad, Bd and the output matrices C, D (the output
+ * cost): column-major indices into each matrix, or every entry (`full`), as
+ * chosen by ModelSparsity. Values outside the tracked entries must be zero. A
+ * time-varying model has one entry set per matrix, applied to every step (the
+ * indices are into one step's matrix).
+ *
+ * Of the terminal state block of P above its diagonal: all of it
+ * (`terminal_full`) or none, from the values at initialization whatever the
+ * ModelSparsity (see trackTerminalFor()). Without it, Q_f and the terminal
+ * output cost's C_T^T diag(W_f) C_T must be diagonal.
  */
-struct ModelEntries
+struct TrackedEntries
 {
   bool Ad_full{true}, Bd_full{true}, C_full{true}, D_full{true};
+  bool terminal_full{true};
   std::vector<Eigen::Index> Ad, Bd, C, D; ///< sorted, used when not full
 
   /// Every entry of every matrix.
-  static ModelEntries all() { return {}; }
+  static TrackedEntries all() { return {}; }
   /// The nonzero entries of d.Ad, d.Bd, d.C, and d.D (full when a matrix has
   /// no zero); for a time-varying model, the union of every step's nonzero
-  /// entries.
-  static ModelEntries nonzerosOf(const MPCData& d);
-  /// Whether every matrix is full.
+  /// entries. The terminal block is set by trackTerminalFor().
+  static TrackedEntries nonzerosOf(const MPCData& d);
+  /// Track the terminal block only when it can be nonzero: a dense d.Qf, or an
+  /// output row with two tracked entries of C (so C_T^T diag(W_f) C_T can be
+  /// dense). Untracked, a diagonal Q_f costs OSQP no fill in the x_T block.
+  void trackTerminalFor(const MPCData& d);
+  /// Whether every matrix and the terminal block are full.
   bool allFull() const noexcept
   {
-    return Ad_full && Bd_full && C_full && D_full;
+    return Ad_full && Bd_full && C_full && D_full && terminal_full;
   }
 };
 
@@ -206,12 +218,10 @@ public:
   /// Whether updateX0() writes bounds (those are then sent at every solve).
   virtual bool updateX0WritesBounds() const noexcept = 0;
 
-  /// Whether the model is zero outside the entries the formulation tracks
-  /// (for debugging; formulations that track every entry return true).
-  virtual bool modelWithinTrackedEntries(const MPCData& /*d*/) const
-  {
-    return true;
-  }
+  /// Whether the model and Q_f are zero outside the entries the formulation
+  /// tracks (see TrackedEntries; for debugging, and formulations that track
+  /// every entry return true).
+  virtual bool withinTrackedEntries(const MPCData& /*d*/) const { return true; }
 
   /// Predicted states x = (x_1, ..., x_T) for the QP solution z.
   virtual void
@@ -535,7 +545,7 @@ private:
  * Sparse: z = (c, x), and the model is kept as equality rows
  * x_{k+1} = Ad x_k + Bd u_k + wd, the formulation's own rows.
  *
- * The dynamics rows declare the tracked entries of Ad and Bd (ModelEntries)
+ * The dynamics rows declare the tracked entries of Ad and Bd (TrackedEntries)
  * at every step: full blocks, or only the listed entries.
  */
 class SparseFormulation : public FormulationImpl
@@ -543,7 +553,7 @@ class SparseFormulation : public FormulationImpl
 public:
   SparseFormulation(int state_dim,
                     const VectorParameterization& input_param,
-                    const ModelEntries& model_entries,
+                    const TrackedEntries& tracked_entries,
                     QP& qp);
 
   int numVariables() const noexcept override { return nc_ + nx_; }
@@ -558,7 +568,7 @@ public:
   void
   predictStates(const Eigen::Ref<const Eigen::VectorXd>& z,
                 Eigen::Ref<Eigen::VectorXd> x_traj) const noexcept override;
-  bool modelWithinTrackedEntries(const MPCData& d) const override;
+  bool withinTrackedEntries(const MPCData& d) const override;
 
   void addStateQuadraticMatrix(const Eigen::Ref<const Eigen::VectorXd>& Q,
                                Eigen::Index first) override;
@@ -676,7 +686,7 @@ protected:
   // band entry), Ad on x_k (n x n per step k >= 1), and -x_{k+1}
   QPEntries Bd_entries_, Ad_entries_, minus_I_entries_;
   // the tracked entries of Ad and Bd (full blocks, or the listed entries)
-  const ModelEntries model_entries_;
+  const TrackedEntries tracked_entries_;
   // the entries of the state rows (one set per declareStateConstraints())
   std::vector<std::unique_ptr<QPEntries>> state_constraint_entries_;
 };
@@ -693,7 +703,7 @@ public:
   using SparseFormulation::SparseFormulation;
   Update update(DataChangeSet changes, const MPCData& d) override;
   void updateX0(const MPCData& d) override;
-  bool modelWithinTrackedEntries(const MPCData& d) const override;
+  bool withinTrackedEntries(const MPCData& d) const override;
 
 private:
   void setVaryingDynamicsMatrixBlocks(const MPCData& d);
