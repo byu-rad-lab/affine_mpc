@@ -1,5 +1,6 @@
 #include <Eigen/Core>
 #include <gtest/gtest.h>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -276,5 +277,11 @@ TEST(InputRateCostTester, givenInvalidRateWeights_Throws)
       [&]() { mpc.setInputRateWeights(VectorXd::Ones(3)); }, "must have size");
   expectInvalidArgumentWithMessage(
       [&]() { mpc.setInputRateWeights(Vector2d{1.0, -1.0}); },
-      "must be non-negative");
+      "must be finite and non-negative");
+  expectInvalidArgumentWithMessage(
+      [&]() {
+        mpc.setInputRateWeights(
+            Vector2d{1.0, std::numeric_limits<double>::quiet_NaN()});
+      },
+      "must be finite and non-negative");
 }

@@ -796,7 +796,7 @@ TEST(MPCTester, givenInputCostMode_ReferenceSettersOfTheOtherModeThrow)
       "u_traj must be 4x1 or 1x4, got 2x1.");
   expectInvalidArgumentWithMessage(
       [&]() { trajectory.setInputWeights(VectorXd::Constant(1, -1.0)); },
-      "must be non-negative");
+      "must be finite and non-negative");
 
   // defaults: unit weights and a zero reference, then the set values
   EXPECT_TRUE(
@@ -931,8 +931,15 @@ TEST(MPCTester, givenInvalidStateWeights_Throws)
   MPCTester base{n, m, {T, deg, nc}};
 
   Eigen::Vector2d Q{-1, 1}, Q2{1, 1};
-  expectInvalidArgumentWithMessage([&base, &Q]() { base.setStateWeights(Q); },
-                                   "State weights must be non-negative");
+  expectInvalidArgumentWithMessage(
+      [&base, &Q]() { base.setStateWeights(Q); },
+      "State weights must be finite and non-negative");
+  // a NaN fails every comparison, and an infinite weight is not finite
+  for (const double bad : {std::numeric_limits<double>::quiet_NaN(),
+                           std::numeric_limits<double>::infinity()})
+    expectInvalidArgumentWithMessage(
+        [&base, bad]() { base.setStateWeights(Eigen::Vector2d{bad, 1.0}); },
+        "State weights must be finite and non-negative");
   // same test but on Qf
   expectInvalidArgumentWithMessage(
       [&base, &Q, &Q2]() { base.setStateWeights(Q2, Q); },
@@ -946,8 +953,15 @@ TEST(MPCTester, givenInvalidInputWeights_Throws)
       n, m, {T, deg, nc}, {.input_cost = ampc::InputCostMode::ControlPoints}};
 
   Eigen::Vector<double, 1> R{-1};
-  expectInvalidArgumentWithMessage([&base, &R]() { base.setInputWeights(R); },
-                                   "Input weights must be non-negative");
+  expectInvalidArgumentWithMessage(
+      [&base, &R]() { base.setInputWeights(R); },
+      "Input weights must be finite and non-negative");
+  expectInvalidArgumentWithMessage(
+      [&base]() {
+        base.setInputWeights(
+            Eigen::Vector<double, 1>{std::numeric_limits<double>::quiet_NaN()});
+      },
+      "Input weights must be finite and non-negative");
 }
 
 TEST(MPCTester, givenWrongSizeArguments_Throws)

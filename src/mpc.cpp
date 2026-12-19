@@ -110,7 +110,13 @@ void validateSize(Index size,
                                 + ", got " + std::to_string(size) + ".");
 }
 
-// Penalties of soft limits or constraints: `size` each, non-negative
+// Weights and penalties: finite and non-negative (a NaN fails both)
+bool isWeight(const Ref<const VectorXd>& w)
+{
+  return w.allFinite() && (w.array() >= 0.0).all();
+}
+
+// Penalties of soft limits or constraints: `size` each, weights
 void validatePenalties(const Ref<const VectorXd>& l1,
                        const Ref<const VectorXd>& l2,
                        const Index size,
@@ -118,9 +124,10 @@ void validatePenalties(const Ref<const VectorXd>& l1,
 {
   validateSize(l1.size(), size, func, "l1");
   validateSize(l2.size(), size, func, "l2");
-  if (l1.minCoeff() < 0.0 || l2.minCoeff() < 0.0)
+  if (!isWeight(l1) || !isWeight(l2))
     throw std::invalid_argument(std::string{"[MPC::"} + func
-                                + "] Penalties must be non-negative.");
+                                + "] Penalties must be finite and "
+                                  "non-negative.");
 }
 
 void validateShape(const Ref<const MatrixXd>& mat,
@@ -1109,6 +1116,9 @@ void MPC::setModelTrajectoryContinuous2Discrete(
   const StepView wc{stepView(wc_traj, state_dim_, horizon_steps_,
                              "setModelTrajectoryContinuous2Discrete",
                              "wc_traj")};
+  // marked first, so a discretization that throws partway does not leave
+  // earlier steps changed without a pending rebuild
+  pending_ |= DataChange::Model | DataChange::ModelOffset;
   // one matrix exponential per step, through the discretizer's workspaces
   for (int k{0}; k < horizon_steps_; ++k)
     discretizer_.discretize(Ac_traj.middleCols(k * state_dim_, state_dim_),
@@ -1121,7 +1131,6 @@ void MPC::setModelTrajectoryContinuous2Discrete(
             "ModelSparsity).");
   model_set_ = true;
   model_from_continuous_ = true;
-  pending_ |= DataChange::Model | DataChange::ModelOffset;
 }
 
 void MPC::setModelOffsetTrajectoryDiscrete(const Ref<const MatrixXd>& wd_traj)
@@ -1161,9 +1170,9 @@ void MPC::setStateWeights(const Ref<const VectorXd>& Q_diag)
 {
   requireStateCost("setStateWeights");
   validateSize(Q_diag.size(), state_dim_, "setStateWeights", "Q_diag");
-  if (Q_diag.minCoeff() < 0.0)
-    throw std::invalid_argument(
-        "[MPC::setStateWeights] State weights must be non-negative.");
+  if (!isWeight(Q_diag))
+    throw std::invalid_argument("[MPC::setStateWeights] State weights must be "
+                                "finite and non-negative.");
   data_.Q_diag = Q_diag;
   data_.Qf = Q_diag.asDiagonal();
   pending_ |= DataChange::Weights;
@@ -1174,9 +1183,9 @@ void MPC::setStateWeights(const Ref<const VectorXd>& Q_diag,
 {
   requireStateCost("setStateWeights");
   validateSize(Q_diag.size(), state_dim_, "setStateWeights", "Q_diag");
-  if (Q_diag.minCoeff() < 0.0)
-    throw std::invalid_argument(
-        "[MPC::setStateWeights] State weights must be non-negative.");
+  if (!isWeight(Q_diag))
+    throw std::invalid_argument("[MPC::setStateWeights] State weights must be "
+                                "finite and non-negative.");
   validateTerminalWeight(Qf, state_dim_, "setStateWeights");
   data_.Q_diag = Q_diag;
   storeTerminalWeight(Qf, data_.Qf);
@@ -1205,9 +1214,9 @@ void MPC::setInputWeights(const Ref<const VectorXd>& R_diag)
     throw std::logic_error("[MPC::setInputWeights] Input cost is not enabled "
                            "(input_cost is Off).");
   validateSize(R_diag.size(), input_dim_, "setInputWeights", "R_diag");
-  if (R_diag.minCoeff() < 0.0)
-    throw std::invalid_argument(
-        "[MPC::setInputWeights] Input weights must be non-negative.");
+  if (!isWeight(R_diag))
+    throw std::invalid_argument("[MPC::setInputWeights] Input weights must be "
+                                "finite and non-negative.");
   data_.R_diag = R_diag;
   pending_ |= DataChange::Weights;
 }
@@ -1219,9 +1228,9 @@ void MPC::setInputRateWeights(const Ref<const VectorXd>& R_rate_diag)
         "[MPC::setInputRateWeights] Input rate cost is not enabled.");
   validateSize(R_rate_diag.size(), input_dim_, "setInputRateWeights",
                "R_rate_diag");
-  if (R_rate_diag.minCoeff() < 0.0)
+  if (!isWeight(R_rate_diag))
     throw std::invalid_argument("[MPC::setInputRateWeights] Input rate "
-                                "weights must be non-negative.");
+                                "weights must be finite and non-negative.");
   data_.R_rate = R_rate_diag;
   pending_ |= DataChange::Weights;
 }
@@ -1451,9 +1460,9 @@ void MPC::setOutputWeights(const Ref<const VectorXd>& W_diag)
 {
   requireOutputCost("setOutputWeights");
   validateSize(W_diag.size(), opts_.num_outputs, "setOutputWeights", "W_diag");
-  if (W_diag.minCoeff() < 0.0)
-    throw std::invalid_argument(
-        "[MPC::setOutputWeights] Output weights must be non-negative.");
+  if (!isWeight(W_diag))
+    throw std::invalid_argument("[MPC::setOutputWeights] Output weights must "
+                                "be finite and non-negative.");
   data_.W_diag = W_diag;
   data_.Wf_diag = W_diag;
   pending_ |= DataChange::Weights;
@@ -1464,9 +1473,10 @@ void MPC::setOutputWeightsTerminal(const Ref<const VectorXd>& Wf_diag)
   requireOutputCost("setOutputWeightsTerminal");
   validateSize(Wf_diag.size(), opts_.num_outputs, "setOutputWeightsTerminal",
                "Wf_diag");
-  if (Wf_diag.minCoeff() < 0.0)
+  if (!isWeight(Wf_diag))
     throw std::invalid_argument("[MPC::setOutputWeightsTerminal] Terminal "
-                                "output weights must be non-negative.");
+                                "output weights must be finite and "
+                                "non-negative.");
   data_.Wf_diag = Wf_diag;
   pending_ |= DataChange::Weights;
 }
@@ -1662,7 +1672,8 @@ void MPC::setSlewRate(const Ref<const VectorXd>& slew_rate)
   if (opts_.slew_bounds == SlewBoundMode::Off)
     throw std::logic_error("[MPC::setSlewRate] Slew rate is not enabled.");
   validateSize(slew_rate.size(), input_dim_, "setSlewRate", "slew_rate");
-  if (slew_rate.minCoeff() < 0.0)
+  // infinite rates are allowed (no limit); a NaN fails the comparison
+  if (!(slew_rate.array() >= 0.0).all())
     throw std::invalid_argument(
         "[MPC::setSlewRate] Slew rate must be non-negative.");
   data_.slew_rate = slew_rate;
@@ -1676,7 +1687,7 @@ void MPC::setSlewRateInitial(const Ref<const VectorXd>& u0_slew)
     throw std::logic_error(
         "[MPC::setSlewRateInitial] Initial slew rate is not enabled.");
   validateSize(u0_slew.size(), input_dim_, "setSlewRateInitial", "u0_slew");
-  if (u0_slew.minCoeff() < 0.0)
+  if (!(u0_slew.array() >= 0.0).all())
     throw std::invalid_argument(
         "[MPC::setSlewRateInitial] Slew rate must be non-negative.");
   data_.u0_slew = u0_slew;

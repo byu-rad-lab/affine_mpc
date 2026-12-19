@@ -1049,7 +1049,7 @@ is States or StatesAndOutputs); otherwise set only the terminal weight, with
 setStateWeightsTerminal().
 
 Args:
-    Q_diag: Vector for diagonal of state weight matrix (non-negative).
+    Q_diag: Vector for diagonal of state weight matrix (finite, non-negative).
 
 Raises:
     RuntimeError: If the states are not tracked.
@@ -1063,7 +1063,7 @@ Raises:
 Set the state weights Q and the terminal state weight Q_f.
 
 Args:
-    Q_diag: Vector for diagonal of state weight matrix (non-negative).
+    Q_diag: Vector for diagonal of state weight matrix (finite, non-negative).
     Qf: Terminal state weight, its diagonal or the full matrix (see
         setStateWeightsTerminal()).
 
@@ -1097,7 +1097,7 @@ operating region changes, not at every solve. A diagonal Q_f, as a vector or a
 matrix, is checked without allocating and gives the same QP as its diagonal.
 
 Args:
-    Qf: Terminal state weight: its diagonal (size state_dim, non-negative) or
+    Qf: Terminal state weight: its diagonal (size state_dim, finite, non-negative) or
         the full matrix (state_dim x state_dim, positive semidefinite, and
         symmetric up to a relative tolerance of 1e-10; its symmetric part is
         used).
@@ -1118,7 +1118,7 @@ every control point (InputCostMode.ControlPoints) or every sampled input
 (InputCostMode.Trajectory). Defaults to ones.
 
 Args:
-    R_diag: Vector for diagonal of input weight matrix (non-negative).
+    R_diag: Vector for diagonal of input weight matrix (finite, non-negative).
            )doc",
            py::arg("R_diag"));
 
@@ -1134,7 +1134,7 @@ for every basis.
 
 Args:
     R_rate_diag: Diagonal of the input rate weight matrix (size input_dim,
-        non-negative).
+        finite, non-negative).
            )doc",
            py::arg("R_rate_diag"));
 
@@ -1543,11 +1543,11 @@ outputs L^T C and L^T D with unit weights.
 
 Args:
     W_diag: Diagonal of the output weight matrix (size num_outputs,
-        non-negative).
+        finite, non-negative).
 
 Raises:
     RuntimeError: If the outputs are not tracked.
-    ValueError: If W_diag has the wrong size or a negative entry.
+    ValueError: If W_diag has the wrong size or a negative or non-finite entry.
            )doc",
            py::arg("W_diag"));
   base.def("setOutputWeightsTerminal", &ampc::MPC::setOutputWeightsTerminal,
@@ -1562,11 +1562,11 @@ cost at k = T, set W_f to zero.
 
 Args:
     Wf_diag: Diagonal of the terminal output weight matrix (size num_outputs,
-        non-negative).
+        finite, non-negative).
 
 Raises:
     RuntimeError: If the outputs are not tracked.
-    ValueError: If Wf_diag has the wrong size or a negative entry.
+    ValueError: If Wf_diag has the wrong size or a negative or non-finite entry.
            )doc",
            py::arg("Wf_diag"));
   base.def("setReferenceOutput", &ampc::MPC::setReferenceOutput,
@@ -1671,13 +1671,13 @@ hard limits), and slower with a very large L1 penalty. There is no default: a
 large enough L1 penalty depends on the problem.
 
 Args:
-    l1: Linear penalties, one per bounded state (non-negative).
-    l2: Quadratic penalties, one per bounded state (non-negative).
+    l1: Linear penalties, one per bounded state (finite, non-negative).
+    l2: Quadratic penalties, one per bounded state (finite, non-negative).
 
 Raises:
     RuntimeError: If Options.state_bounds is not Soft.
     ValueError: If a size is not the number of bounded states or a penalty is
-        negative.
+        negative or not finite.
            )doc",
            py::arg("l1"), py::arg("l2"));
   base.def("setGeneralConstraintsHard", &ampc::MPC::setGeneralConstraintsHard,
@@ -1819,13 +1819,13 @@ exact while they can be met, and an L2 penalty on the scale of the state weights
 or larger helps OSQP converge.
 
 Args:
-    l1: Linear penalties, one per soft constraint (non-negative).
-    l2: Quadratic penalties, one per soft constraint (non-negative).
+    l1: Linear penalties, one per soft constraint (finite, non-negative).
+    l2: Quadratic penalties, one per soft constraint (finite, non-negative).
 
 Raises:
     RuntimeError: If `num_general_constraints_soft` is zero.
     ValueError: If a size is not `num_general_constraints_soft` or a penalty is
-        negative.
+        negative or not finite.
            )doc",
            py::arg("l1"), py::arg("l2"));
   base.def("setTerminalConstraintPenalties",
@@ -1841,13 +1841,13 @@ This function can only be called with soft terminal constraints
 setTerminalConstraintsSoft(). The penalties act as for the soft state limits (see setStateBoundPenalties()).
 
 Args:
-    l1: Linear penalties, one per soft constraint (non-negative).
-    l2: Quadratic penalties, one per soft constraint (non-negative).
+    l1: Linear penalties, one per soft constraint (finite, non-negative).
+    l2: Quadratic penalties, one per soft constraint (finite, non-negative).
 
 Raises:
     RuntimeError: If `num_terminal_constraints_soft` is zero.
     ValueError: If a size is not `num_terminal_constraints_soft` or a penalty is
-        negative.
+        negative or not finite.
            )doc",
            py::arg("l1"), py::arg("l2"));
   base.def("setSlewRate", &ampc::MPC::setSlewRate,

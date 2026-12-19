@@ -632,14 +632,16 @@ public:
    *   terminal weight. This method can only be called if the states are
    *   tracked (`state_output_cost` is States or StatesAndOutputs); otherwise
    *   set only the terminal weight, with setStateWeightsTerminal().
-   * @param Q_diag Vector for diagonal of state weight matrix (non-negative).
+   * @param Q_diag Vector for diagonal of state weight matrix (finite,
+   *   non-negative).
    * @throws std::logic_error if the states are not tracked.
    */
   void setStateWeights(const Eigen::Ref<const Eigen::VectorXd>& Q_diag);
 
   /**
    * @brief Set the state weights Q and the terminal state weight Q_f.
-   * @param Q_diag Vector for diagonal of state weight matrix (non-negative).
+   * @param Q_diag Vector for diagonal of state weight matrix (finite,
+   *   non-negative).
    * @param Qf Terminal state weight, its diagonal or the full matrix (see
    *   setStateWeightsTerminal()).
    * @throws std::logic_error if the states are not tracked.
@@ -675,7 +677,7 @@ public:
    *   matrix, is checked without allocating and gives the same QP as its
    *   diagonal.
    * @param Qf Terminal state weight: its diagonal (size state_dim,
-   *   non-negative) or the full matrix (state_dim x state_dim, positive
+   *   finite, non-negative) or the full matrix (state_dim x state_dim, positive
    *   semidefinite, and symmetric up to a relative tolerance of 1e-10; its
    *   symmetric part is used).
    * @throws std::invalid_argument if Qf has the wrong shape, is not finite, has
@@ -690,7 +692,8 @@ public:
    *   This method can only be called if `input_cost` is not Off. The same
    *   R weights every control point (InputCostMode::ControlPoints) or every
    *   sampled input (InputCostMode::Trajectory). Defaults to ones.
-   * @param R_diag Vector for diagonal of input weight matrix (non-negative).
+   * @param R_diag Vector for diagonal of input weight matrix (finite,
+   *   non-negative).
    */
   void setInputWeights(const Eigen::Ref<const Eigen::VectorXd>& R_diag);
 
@@ -704,7 +707,7 @@ public:
    *   The rate cost acts on the sampled inputs, so it penalizes the same
    *   input change equally for every basis.
    * @param R_rate_diag Diagonal of the input rate weight matrix (size
-   *   input_dim, non-negative).
+   *   input_dim, finite, non-negative).
    */
   void
   setInputRateWeights(const Eigen::Ref<const Eigen::VectorXd>& R_rate_diag);
@@ -985,10 +988,10 @@ public:
    *   from solveDARE()). A dense weight W = L L^T needs no special support:
    *   use the outputs L^T C and L^T D with unit weights.
    * @param W_diag Diagonal of the output weight matrix (size num_outputs,
-   *   non-negative).
+   *   finite, non-negative).
    * @throws std::logic_error if the outputs are not tracked.
    * @throws std::invalid_argument if W_diag has the wrong size or a negative
-   *   entry.
+   *   or non-finite entry.
    */
   void setOutputWeights(const Eigen::Ref<const Eigen::VectorXd>& W_diag);
 
@@ -1002,10 +1005,10 @@ public:
    *   horizon more. With a terminal state weight from solveDARE(), which
    *   already includes the stage cost at k = T, set W_f to zero.
    * @param Wf_diag Diagonal of the terminal output weight matrix (size
-   *   num_outputs, non-negative).
+   *   num_outputs, finite, non-negative).
    * @throws std::logic_error if the outputs are not tracked.
    * @throws std::invalid_argument if Wf_diag has the wrong size or a negative
-   *   entry.
+   *   or non-finite entry.
    */
   void
   setOutputWeightsTerminal(const Eigen::Ref<const Eigen::VectorXd>& Wf_diag);
@@ -1080,11 +1083,12 @@ public:
    *   soft limits can take 10 to 30 times the iterations of hard limits), and
    *   slower with a very large L1 penalty. There is no default: a large enough
    *   L1 penalty depends on the problem.
-   * @param l1 Linear penalties, one per bounded state (non-negative).
-   * @param l2 Quadratic penalties, one per bounded state (non-negative).
+   * @param l1 Linear penalties, one per bounded state (finite, non-negative).
+   * @param l2 Quadratic penalties, one per bounded state (finite,
+   *   non-negative).
    * @throws std::logic_error if Options::state_bounds is not Soft.
    * @throws std::invalid_argument if a size is not the number of bounded
-   *   states or a penalty is negative.
+   *   states or a penalty is negative or not finite.
    */
   void setStateBoundPenalties(const Eigen::Ref<const Eigen::VectorXd>& l1,
                               const Eigen::Ref<const Eigen::VectorXd>& l2);
@@ -1216,11 +1220,12 @@ public:
    * limits (see setStateBoundPenalties()): a large enough L1 penalty keeps the
    * constraints exact while they can be met, and an L2 penalty on the scale of
    * the state weights or larger helps OSQP converge.
-   * @param l1 Linear penalties, one per soft constraint (non-negative).
-   * @param l2 Quadratic penalties, one per soft constraint (non-negative).
+   * @param l1 Linear penalties, one per soft constraint (finite, non-negative).
+   * @param l2 Quadratic penalties, one per soft constraint (finite,
+   *   non-negative).
    * @throws std::logic_error if `num_general_constraints_soft` is zero.
    * @throws std::invalid_argument if a size is not
-   *   `num_general_constraints_soft` or a penalty is negative.
+   *   `num_general_constraints_soft` or a penalty is negative or not finite.
    */
   void
   setGeneralConstraintPenalties(const Eigen::Ref<const Eigen::VectorXd>& l1,
@@ -1236,11 +1241,12 @@ public:
    *   `initializeSolver()`. Entry i is the penalty of row i of
    *   setTerminalConstraintsSoft(). The penalties act as for the soft state
    * limits (see setStateBoundPenalties()).
-   * @param l1 Linear penalties, one per soft constraint (non-negative).
-   * @param l2 Quadratic penalties, one per soft constraint (non-negative).
+   * @param l1 Linear penalties, one per soft constraint (finite, non-negative).
+   * @param l2 Quadratic penalties, one per soft constraint (finite,
+   *   non-negative).
    * @throws std::logic_error if `num_terminal_constraints_soft` is zero.
    * @throws std::invalid_argument if a size is not
-   *   `num_terminal_constraints_soft` or a penalty is negative.
+   *   `num_terminal_constraints_soft` or a penalty is negative or not finite.
    */
   void
   setTerminalConstraintPenalties(const Eigen::Ref<const Eigen::VectorXd>& l1,

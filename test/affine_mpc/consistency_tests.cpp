@@ -1124,8 +1124,7 @@ TEST(ConsistencyTester,
 
   // OSQP rejects the matrix update, so solve() must not report Success on
   // the stale QP. Restoring valid data must recover the original solve.
-  auto check = [&](ampc::MPC& mpc, const ampc::Options& opts,
-                   bool nan_in_weights) {
+  auto check = [&](ampc::MPC& mpc, const ampc::Options& opts) {
     configureMsd(mpc, opts);
     mpc.setStateWeights(Vector2d::Ones());
     ASSERT_TRUE(mpc.initializeSolver(settings));
@@ -1135,11 +1134,8 @@ TEST(ConsistencyTester,
     VectorXd u_first{m}, u{m};
     mpc.getNextInput(u_first);
 
-    if (nan_in_weights)
-      mpc.setStateWeights(Vector2d{nan, 1.0});
-    else
-      mpc.setModelDiscrete(Matrix2d::Identity(), Vector2d{0.0, nan},
-                           Vector2d::Zero());
+    mpc.setModelDiscrete(Matrix2d::Identity(), Vector2d{0.0, nan},
+                         Vector2d::Zero());
     EXPECT_EQ(mpc.solve(x0), ampc::SolveStatus::UpdateFailed);
     // stays failed while the data is invalid
     EXPECT_EQ(mpc.solve(x0), ampc::SolveStatus::UpdateFailed);
@@ -1147,10 +1143,7 @@ TEST(ConsistencyTester,
     mpc.getNextInput(u);
     expectEigenNear(u, u_first, 0.0);
 
-    if (nan_in_weights)
-      mpc.setStateWeights(Vector2d::Ones());
-    else
-      setMsdModel(mpc);
+    setMsdModel(mpc);
     mpc.resetWarmStart();
     ASSERT_EQ(mpc.solve(x0), ampc::SolveStatus::Success);
     EXPECT_EQ(mpc.getSolveInfo().iterations, iters_first);
@@ -1163,20 +1156,16 @@ TEST(ConsistencyTester,
                              .state_bounds = state_bounds
                                                  ? ampc::StateBoundMode::Hard
                                                  : ampc::StateBoundMode::Off};
-    for (const bool nan_in_weights : {false, true}) {
-      SCOPED_TRACE(::testing::Message()
-                   << "state_bounds=" << state_bounds
-                   << " nan_in_weights=" << nan_in_weights);
-      {
-        SCOPED_TRACE("condensed");
-        ampc::MPC condensed{n, m, param, opts};
-        check(condensed, opts, nan_in_weights);
-      }
-      {
-        SCOPED_TRACE("sparse");
-        ampc::MPC sparse{n, m, param, opts, ampc::Formulation::Sparse};
-        check(sparse, opts, nan_in_weights);
-      }
+    SCOPED_TRACE(::testing::Message() << "state_bounds=" << state_bounds);
+    {
+      SCOPED_TRACE("condensed");
+      ampc::MPC condensed{n, m, param, opts};
+      check(condensed, opts);
+    }
+    {
+      SCOPED_TRACE("sparse");
+      ampc::MPC sparse{n, m, param, opts, ampc::Formulation::Sparse};
+      check(sparse, opts);
     }
   }
 }

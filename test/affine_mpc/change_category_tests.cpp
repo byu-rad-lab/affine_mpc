@@ -601,13 +601,14 @@ TEST(PrepareTester, givenNonFiniteUpdate_PrepareReportsUpdateFailed)
     const Vector2d x0{0.3, -0.1};
     ASSERT_EQ(mpc.solve(x0), ampc::SolveStatus::Success);
 
-    const double nan{std::numeric_limits<double>::quiet_NaN()};
-    mpc.setStateWeights(Vector2d{nan, 1.0});
+    // a non-finite model passes the setters (they do not scan it), but OSQP
+    // rejects the matrices
+    setModel(mpc, Scales{.model = std::numeric_limits<double>::quiet_NaN()});
     EXPECT_EQ(mpc.prepare(), ampc::SolveStatus::UpdateFailed);
     // the failed update stays pending, so solve() retries and reports it
     EXPECT_EQ(mpc.solve(x0), ampc::SolveStatus::UpdateFailed);
 
-    setWeights(mpc, Scales{});
+    setModel(mpc, Scales{});
     EXPECT_EQ(mpc.prepare(), ampc::SolveStatus::Success);
     EXPECT_EQ(mpc.solve(x0), ampc::SolveStatus::Success);
   };
