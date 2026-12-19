@@ -275,10 +275,11 @@ The docs site deploys from `main` whenever `docs/` changes, so it can describe f
 
 Versions follow semantic versioning with the usual convention before 1.0:
 
-- `0.MINOR.0` for breaking changes: anything that makes users change their code (C++ or Python)
-- `0.MINOR.PATCH` for fixes and backward-compatible features
+- `0.MINOR.0` for breaking changes, anything that makes users change their code (C++ or Python), and for any change to the C++ ABI
+- `0.MINOR.PATCH` for fixes that keep the ABI
 
-A change that only breaks the C++ ABI (e.g. a new field in `SolveInfo` or a new virtual function in `QPSolver`) can go in a patch release, as long as the release notes say that C++ code must be rebuilt.
+The shared library's soname names the major and minor version (`libaffine_mpc.so.0.7`), so programs built against one patch release load the next one without rebuilding.
+A patch release must therefore keep the ABI: a new field in a public struct such as `Options` or `SolveInfo`, a new member of a public class such as `MPC` or `MPCLogger`, or a new virtual function in `QPSolver` needs a minor release, which in practice includes most new features.
 The Python wheels contain the library, so ABI changes do not affect Python users.
 
 ### Steps

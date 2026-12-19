@@ -340,10 +340,16 @@ install(EXPORT ${PROJECT_NAME}Targets
   COMPONENT core
 )
 
+# minor releases may break the API before 1.0
+if(PROJECT_VERSION_MAJOR EQUAL 0)
+  set(affine_mpc_version_compatibility SameMinorVersion)
+else()
+  set(affine_mpc_version_compatibility SameMajorVersion)
+endif()
 write_basic_package_version_file(
   "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}ConfigVersion.cmake"
   VERSION ${PROJECT_VERSION}
-  COMPATIBILITY SameMajorVersion
+  COMPATIBILITY ${affine_mpc_version_compatibility}
 )
 
 if(TARGET ZLIB::ZLIB AND affine_mpc_library_type STREQUAL "STATIC_LIBRARY")
