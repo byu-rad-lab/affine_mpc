@@ -94,6 +94,12 @@ const Options& validateOptions(const Options& opts,
         "[MPC::validateOptions] SlewBoundMode::ControlPoints requires a "
         "B-spline parameterization: differences of custom basis coefficients "
         "do not bound input changes (use SlewBoundMode::Trajectory).");
+  if (opts.input_rate_cost == InputRateCostMode::ControlPoints
+      && param.type != Parameterization::Type::BSpline)
+    throw std::invalid_argument(
+        "[MPC::validateOptions] InputRateCostMode::ControlPoints requires a "
+        "B-spline parameterization: differences of custom basis coefficients "
+        "are not input changes (use InputRateCostMode::Trajectory).");
   return opts;
 }
 
@@ -1223,7 +1229,7 @@ void MPC::setInputWeights(const Ref<const VectorXd>& R_diag)
 
 void MPC::setInputRateWeights(const Ref<const VectorXd>& R_rate_diag)
 {
-  if (!opts_.use_input_rate_cost)
+  if (opts_.input_rate_cost == InputRateCostMode::Off)
     throw std::logic_error(
         "[MPC::setInputRateWeights] Input rate cost is not enabled.");
   validateSize(R_rate_diag.size(), input_dim_, "setInputRateWeights",
@@ -1783,7 +1789,7 @@ VectorXd MPC::getInputWeights() const
 
 const VectorXd& MPC::getInputRateWeights() const
 {
-  if (!opts_.use_input_rate_cost)
+  if (opts_.input_rate_cost == InputRateCostMode::Off)
     throw std::logic_error(
         "[MPC::getInputRateWeights] Input rate cost is not enabled.");
   return data_.R_rate;
@@ -2049,7 +2055,7 @@ std::ostream& print(std::ostream& os, const MPC& mpc, bool capitalize_bools)
   }
   if (mpc.getOptions().input_cost != InputCostMode::Off)
     os << "\n  R = " << mpc.getInputWeights().format(fmt);
-  if (mpc.getOptions().use_input_rate_cost)
+  if (mpc.getOptions().input_rate_cost != InputRateCostMode::Off)
     os << "\n  R_rate = " << mpc.getInputRateWeights().format(fmt);
   os << "\n  u_min = " << mpc.getInputMin().format(fmt)
      << "\n  u_max = " << mpc.getInputMax().format(fmt);
@@ -2140,7 +2146,7 @@ printInline(std::ostream& os, const MPC& mpc, bool capitalize_bools)
   }
   if (mpc.getOptions().input_cost != InputCostMode::Off)
     os << ", R=" << mpc.getInputWeights().format(fmt);
-  if (mpc.getOptions().use_input_rate_cost)
+  if (mpc.getOptions().input_rate_cost != InputRateCostMode::Off)
     os << ", R_rate=" << mpc.getInputRateWeights().format(fmt);
   os << ", u_min=" << mpc.getInputMin().format(fmt)
      << ", u_max=" << mpc.getInputMax().format(fmt);

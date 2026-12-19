@@ -70,7 +70,7 @@ def test_mpc_interface():
 
     assert (
         repr(mpc)
-        == "MPC(formulation=Condensed, state_dim=2, input_dim=1, parameterization=Parameterization(horizon_steps=10, degree=1, num_control_points=5, knots=[0, 0, 2.25, 4.5, 6.75, 9, 9]), options=Options(state_output_cost=States, num_outputs=0, use_output_feedthrough=False, input_cost=ControlPoints, use_input_rate_cost=False, use_linear_cost=False, input_bounds=ControlPoints, min_refined_intervals=16, slew_initial_input=True, slew_bounds=ControlPoints, state_bounds=Hard, bounded_states=[], num_general_constraints_hard=0, num_general_constraints_soft=0, num_terminal_constraints_hard=0, num_terminal_constraints_soft=0, model=TimeInvariant), solver_initialized=False, Q=[1, 1], Qf=[1, 1], R=[1], u_min=[-1], u_max=[1], x_min=[-1, -1], x_max=[1, 1], u0_slew=[1], slew_rate=[1])"
+        == "MPC(formulation=Condensed, state_dim=2, input_dim=1, parameterization=Parameterization(horizon_steps=10, degree=1, num_control_points=5, knots=[0, 0, 2.25, 4.5, 6.75, 9, 9]), options=Options(state_output_cost=States, num_outputs=0, use_output_feedthrough=False, input_cost=ControlPoints, input_rate_cost=Off, use_linear_cost=False, input_bounds=ControlPoints, min_refined_intervals=16, slew_initial_input=True, slew_bounds=ControlPoints, state_bounds=Hard, bounded_states=[], num_general_constraints_hard=0, num_general_constraints_soft=0, num_terminal_constraints_hard=0, num_terminal_constraints_soft=0, model=TimeInvariant), solver_initialized=False, Q=[1, 1], Qf=[1, 1], R=[1], u_min=[-1], u_max=[1], x_min=[-1, -1], x_max=[1, 1], u0_slew=[1], slew_rate=[1])"
     )
     assert str(mpc).startswith(
         "MPC:\n  formulation = Condensed\n  state_dim = 2\n  input_dim = 1\n"
@@ -377,7 +377,7 @@ def test_input_rate_cost(formulation):
             n,
             m,
             param,
-            ampc.Options(use_input_rate_cost=True),
+            ampc.Options(input_rate_cost=ampc.InputRateCostMode.Trajectory),
             formulation=formulation,
         )
         mpc.setModelContinuous2Discrete(

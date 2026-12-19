@@ -92,13 +92,28 @@ J_{\Delta u} = \sum_{k=0}^{T-1} \left\lVert \bm{u}_k - \bm{u}_{k-1} \right\rVert
 $$
 
 This penalizes changes of the sampled inputs, starting from the previous input $\bm{u}_{-1}$.
-Enable it with `use_input_rate_cost` and set $R_\Delta$ with `setInputRateWeights()` (it defaults to ones).
+`Options::input_rate_cost` (`InputRateCostMode`) enables it on the sampled inputs as above (`Trajectory`) or on the control points (`ControlPoints`, below); set $R_\Delta$ with `setInputRateWeights()` (it defaults to ones).
+
+With `ControlPoints`, a B-spline's control point differences take the place of the sampled changes:
+
+$$
+J_{\Delta c} = \left\lVert \bm{c}_0 - \bm{u}_{-1} \right\rVert^2_{R_\Delta}
+    + \sum_{i=1}^{\eta-1} w_i \left\lVert \bm{c}_i - \bm{c}_{i-1} \right\rVert^2_{R_\Delta},
+\qquad w_i = \frac{p}{t_{i+p} - t_i},
+$$
+
+with knots in samples, and $w_i = 1$ for degree 0 and for a jump (a knot of multiplicity $p + 1$).
+The first term is the same as in `Trajectory`, since $\bm{c}_0 = \bm{u}_0$ for the clamped B-splines of the library.
+The other terms are the control points of the derivative, $p (\bm{c}_i - \bm{c}_{i-1}) / (t_{i+p} - t_i)$, squared and weighted by their knot spans, a smoothing penalty on the spline as in P-splines.
+So $R_\Delta$ means the same in both modes: without jumps, $J_{\Delta c} \geq J_{\Delta u}$, with equality for degree 0, and for degree 1 when every knot interval contains whole sample steps (e.g. integer knots).
+It adds a tridiagonal block to the cost matrix instead of a banded one, and requires a B-spline (it throws `std::invalid_argument`, `ValueError` in Python, for a custom basis).
 The previous input is stored after every solve that returns `Success` or `SolvedInaccurate`; call `setPreviousInput()` before the first solve, or after a failed solve if you applied a different input.
 
 **When you may want to use it:**
 
 - You want smooth inputs, e.g. to limit actuator wear or excite fewer high-frequency modes, without the hard limit of a slew rate constraint
-- You compare parameterizations: like $R$ with `InputCostMode::Trajectory`, $R_\Delta$ acts on the sampled inputs, so it penalizes the same input change equally for every basis, including a [custom basis](input-parameterization.md#custom-bases)
+- You compare parameterizations: like $R$ with `InputCostMode::Trajectory`, $R_\Delta$ with `Trajectory` acts on the sampled inputs, so it penalizes the same input change equally for every basis, including a [custom basis](input-parameterization.md#custom-bases)
+- You want a smoothing penalty on the spline itself (`ControlPoints`), which also bounds the sampled cost from above
 
 ### State and Output Tracking
 

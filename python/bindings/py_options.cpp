@@ -26,7 +26,7 @@ that replaces its stage cost there: Q_f on x_T and diag(W_f) on y_T = C_T x_T
 (no input at T). The terminal weights default to the stage weights. The
 terminal state cost exists in every mode (Q_f = 0 unless the states are
 tracked), e.g. for a terminal weight from solveDARE(). The input costs are
-chosen separately (Options.input_cost, Options.use_input_rate_cost).
+chosen separately (Options.input_cost, Options.input_rate_cost).
 )doc")
       .value("States", ampc::StateOutputCostMode::States,
              "Track the states (the default): Q, and Q_f = Q (weights set "
@@ -66,6 +66,35 @@ basis, whose coefficients may have no physical meaning).
              "or MPC.setReferenceInputTrajectory()). Adds a banded block to "
              "the cost matrix (bandwidth 2 degree + 1 for B-splines, dense "
              "for custom bases).")
+      .finalize();
+
+  py::native_enum<ampc::InputRateCostMode>(m, "InputRateCostMode", "enum.Enum",
+                                           R"doc(
+Whether and where the MPC evaluates the input rate cost with weight R_rate,
+chosen with Options.input_rate_cost.
+
+Both modes include the change from the previous input,
+(u_0 - u_prev)^T R_rate (u_0 - u_prev), and weight a rate per sample step, so
+the same R_rate means the same in both.
+)doc")
+      .value("Off", ampc::InputRateCostMode::Off,
+             "No input rate cost (the default).")
+      .value("ControlPoints", ampc::InputRateCostMode::ControlPoints,
+             "The cost on the differences of consecutive control points, "
+             "sum_i p / (t_{i+p} - t_i) (c_i - c_{i-1})^T R_rate "
+             "(c_i - c_{i-1}) (knots in samples; weight 1 for degree 0 and "
+             "for a jump, a knot of multiplicity p + 1): the derivative's "
+             "control points weighted by their knot spans, a smoothing "
+             "penalty on the spline (as in P-splines). Without jumps, it is "
+             "never smaller than the Trajectory cost, and it equals it for "
+             "degree 0, and for degree 1 when every knot interval contains "
+             "whole sample steps (e.g. integer knots). Adds a tridiagonal "
+             "block to the cost matrix. Requires a B-spline parameterization.")
+      .value("Trajectory", ampc::InputRateCostMode::Trajectory,
+             "The cost sum_k (u_k - u_{k-1})^T R_rate (u_k - u_{k-1}) on the "
+             "changes of the sampled inputs, k = 1, ..., T-1. Adds a banded "
+             "block to the cost matrix (bandwidth 2 degree + 1 for B-splines, "
+             "dense for custom bases).")
       .finalize();
 
   py::native_enum<ampc::StateBoundMode>(m, "StateBoundMode", "enum.Enum",
@@ -207,8 +236,9 @@ Costs:
         (requires tracked outputs).
     input_cost: InputCostMode.Off (the default), the input cost on the
         control points (ControlPoints), or on the sampled inputs (Trajectory).
-    use_input_rate_cost: Enables a cost on the change of the sampled inputs
-        ((u_k - u_{k-1})^T R_rate (u_k - u_{k-1}) with u_{-1} = u_prev).
+    input_rate_cost: InputRateCostMode.Off (the default), the input rate cost
+        on the control point differences (ControlPoints), or on the changes of
+        the sampled inputs (Trajectory), both from u_{-1} = u_prev.
     use_linear_cost: Enables the linear cost sum_k q_x,k^T x_k + q_u,k^T u_k
         (set with setLinearCostState() and setLinearCostInput()).
 
@@ -257,7 +287,8 @@ Model:
       py::init([](const ampc::StateOutputCostMode state_output_cost,
                   const int num_outputs, const bool use_output_feedthrough,
                   const ampc::InputCostMode input_cost,
-                  const bool use_input_rate_cost, const bool use_linear_cost,
+                  const ampc::InputRateCostMode input_rate_cost,
+                  const bool use_linear_cost,
                   const ampc::InputBoundMode input_bounds,
                   const int min_refined_intervals,
                   const bool slew_initial_input,
@@ -274,7 +305,7 @@ Model:
         opts.num_outputs = num_outputs;
         opts.use_output_feedthrough = use_output_feedthrough;
         opts.input_cost = input_cost;
-        opts.use_input_rate_cost = use_input_rate_cost;
+        opts.input_rate_cost = input_rate_cost;
         opts.use_linear_cost = use_linear_cost;
         opts.input_bounds = input_bounds;
         opts.min_refined_intervals = min_refined_intervals;
@@ -304,8 +335,9 @@ Args:
         (requires tracked outputs).
     input_cost: InputCostMode.Off (the default), the input cost on the
         control points (ControlPoints), or on the sampled inputs (Trajectory).
-    use_input_rate_cost: Enables a cost on the change of the sampled inputs
-        ((u_k - u_{k-1})^T R_rate (u_k - u_{k-1}) with u_{-1} = u_prev).
+    input_rate_cost: InputRateCostMode.Off (the default), the input rate cost
+        on the control point differences (ControlPoints), or on the changes of
+        the sampled inputs (Trajectory), both from u_{-1} = u_prev.
     use_linear_cost: Enables the linear cost sum_k q_x,k^T x_k + q_u,k^T u_k
         (set with setLinearCostState() and setLinearCostInput()).
     input_bounds: Bound the control points (InputBoundMode.ControlPoints, the
@@ -345,7 +377,7 @@ Args:
       py::arg("state_output_cost") = ampc::StateOutputCostMode::States,
       py::arg("num_outputs") = 0, py::arg("use_output_feedthrough") = false,
       py::arg("input_cost") = ampc::InputCostMode::Off,
-      py::arg("use_input_rate_cost") = false,
+      py::arg("input_rate_cost") = ampc::InputRateCostMode::Off,
       py::arg("use_linear_cost") = false,
       py::arg("input_bounds") = ampc::InputBoundMode::ControlPoints,
       py::arg("min_refined_intervals") = ampc::Options{}.min_refined_intervals,
@@ -364,7 +396,7 @@ Args:
   opt.def_readwrite("use_output_feedthrough",
                     &ampc::Options::use_output_feedthrough);
   opt.def_readwrite("input_cost", &ampc::Options::input_cost);
-  opt.def_readwrite("use_input_rate_cost", &ampc::Options::use_input_rate_cost);
+  opt.def_readwrite("input_rate_cost", &ampc::Options::input_rate_cost);
   opt.def_readwrite("use_linear_cost", &ampc::Options::use_linear_cost);
   opt.def_readwrite("input_bounds", &ampc::Options::input_bounds);
   opt.def_readwrite("min_refined_intervals",
@@ -416,7 +448,11 @@ Args:
           << opts.input_cost;
       prev = true;
     }
-    addField(opts.use_input_rate_cost, "use_input_rate_cost");
+    if (opts.input_rate_cost != ampc::InputRateCostMode::Off) {
+      oss << (prev ? ", " : "") << "input_rate_cost=InputRateCostMode."
+          << opts.input_rate_cost;
+      prev = true;
+    }
     addField(opts.use_linear_cost, "use_linear_cost");
     if (opts.input_bounds != ampc::InputBoundMode::ControlPoints) {
       oss << (prev ? ", " : "") << "input_bounds=InputBoundMode."

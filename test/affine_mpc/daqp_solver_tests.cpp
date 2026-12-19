@@ -119,7 +119,8 @@ std::vector<DAQPCase> daqpCases()
       {"inputCostTrajectory", bspline, {.input_cost = IC::Trajectory}},
       {"inputRateCost",
        bspline,
-       {.input_cost = IC::ControlPoints, .use_input_rate_cost = true}},
+       {.input_cost = IC::ControlPoints,
+        .input_rate_cost = ampc::InputRateCostMode::Trajectory}},
       {"slew",
        linear,
        {.input_cost = IC::ControlPoints,
@@ -242,7 +243,8 @@ TEST_P(DAQPConsistencyTester, givenCondensedMPC_DAQPMatchesReference)
     }
 
     daqp.getNextInput(u);
-    if (c.opts.slew_initial_input || c.opts.use_input_rate_cost) {
+    if (c.opts.slew_initial_input
+        || c.opts.input_rate_cost != ampc::InputRateCostMode::Off) {
       osqp.setPreviousInput(u);
       ref.setPreviousInput(u);
     }

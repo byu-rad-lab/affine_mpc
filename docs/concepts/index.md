@@ -38,6 +38,11 @@ $$
         }_{ \textcolor{red}{\text{input trajectory cost}} } \\
     &\qquad\quad + \:
         \underbrace{
+            \lVert \bm{c}_0 - \bm{u}_{-1} \rVert^2_{R_\Delta}
+            + \sum_{i=1}^{\eta-1} w_i \lVert \bm{c}_i - \bm{c}_{i-1} \rVert^2_{R_\Delta}
+        }_{ \textcolor{red}{\text{control point rate cost}} }
+        \quad \text{OR} \quad
+        \underbrace{
             \sum_{k=0}^{T-1} \lVert \bm{u}_k - \bm{u}_{k-1} \rVert^2_{R_\Delta}
         }_{ \textcolor{red}{\text{input rate cost}} } \\
     &\qquad\quad + \:
@@ -135,7 +140,7 @@ A breve marks the matrices and bounds of the soft constraints ($\breve{H}_x$ is 
     | `num_outputs`                   | `int`                 | `0` (default), positive exactly when the outputs are tracked                                                                                                |
     | `use_output_feedthrough`        | `bool`                | `false` (default) → $D = 0$<br>`true` → $D$ in the $\textcolor{red}{\text{output cost}}$                                                                    |
     | `input_cost`                    | `InputCostMode`       | `Off` (default)<br>`ControlPoints` → $\textcolor{red}{\text{control point cost}}$<br>`Trajectory` → $\textcolor{red}{\text{input trajectory cost}}$         |
-    | `use_input_rate_cost`           | `bool`                | `false` (default)<br>`true` → $\textcolor{red}{\text{input rate cost}}$                                                                                     |
+    | `input_rate_cost`               | `InputRateCostMode`   | `Off` (default)<br>`ControlPoints` → $\textcolor{red}{\text{control point rate cost}}$<br>`Trajectory` → $\textcolor{red}{\text{input rate cost}}$     |
     | `use_linear_cost`               | `bool`                | `false` (default)<br>`true` → $\textcolor{red}{\text{linear cost}}$                                                                                         |
     | `input_bounds`                  | `InputBoundMode`      | `ControlPoints` (default)<br>`Refined` → $\textcolor{red}{\text{refined input bounds}}$<br>`Trajectory` → $\textcolor{red}{\text{trajectory input bounds}}$ |
     | `slew_initial_input`            | `bool`                | `false` (default)<br>`true` → $\textcolor{red}{\text{initial slew rate}}$                                                                                   |

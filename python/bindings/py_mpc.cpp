@@ -1129,13 +1129,15 @@ Args:
 
   base.def("setInputRateWeights", &ampc::MPC::setInputRateWeights,
            R"doc(
-Set the weights of the input rate cost
-sum_k (u_k - u_{k-1})^T R_rate (u_k - u_{k-1}) over the sampled inputs,
-where u_{-1} is the previous input (see setPreviousInput()). Defaults to ones.
+Set the weights of the input rate cost, e.g.
+sum_k (u_k - u_{k-1})^T R_rate (u_k - u_{k-1}) over the sampled inputs
+(InputRateCostMode.Trajectory), where u_{-1} is the previous input (see
+setPreviousInput()). Defaults to ones.
 
-This method can only be called if `use_input_rate_cost` is enabled. The rate
-cost acts on the sampled inputs, so it penalizes the same input change equally
-for every basis.
+This method can only be called if `input_rate_cost` is not Off. With
+InputRateCostMode.Trajectory the rate cost acts on the sampled inputs, so it
+penalizes the same input change equally for every basis; with ControlPoints it
+acts on the knot-scaled control point differences (see InputRateCostMode).
 
 Args:
     R_rate_diag: Diagonal of the input rate weight matrix (size input_dim,
@@ -1903,16 +1905,16 @@ Note:
   base.def("setPreviousInput", &ampc::MPC::setPreviousInput,
            R"doc(
 Set the previous input, which is used by the `slew_initial_input` constraint
-and the `use_input_rate_cost` cost. Defaults to zeros, but should be set prior
-to first solve if a different value is desired.
+and the input rate cost (`input_rate_cost`). Defaults to zeros, but should be
+set prior to first solve if a different value is desired.
 
 This value is automatically set to the next input after each solve that returns
 `Success` or `SolvedInaccurate`, so you really only need to call this function
 once before the first solve, or after a failed solve (which leaves it unchanged)
 if you apply an input other than the stored one.
 
-This function can only be called if `slew_initial_input` or
-`use_input_rate_cost` is enabled.
+This function can only be called if `slew_initial_input` is enabled or
+`input_rate_cost` is not Off.
 
 Args:
     u_prev: Previous input vector.
@@ -2040,7 +2042,7 @@ Raises:
 Get the diagonal of the input rate weight matrix R_rate (size input_dim).
 
 Raises:
-    RuntimeError: If `use_input_rate_cost` is not enabled.
+    RuntimeError: If `input_rate_cost` is Off.
            )doc");
   base.def("getInputMin", &ampc::MPC::getInputMin, copy,
            "Get the lower input limit (-inf until setInputLimits()).");
@@ -2266,8 +2268,8 @@ rate cost. Updated automatically after each solve that returns `Success` or
 `SolvedInaccurate`.
 
 Raises:
-    RuntimeError: If neither `slew_initial_input` nor `use_input_rate_cost` is
-        enabled.
+    RuntimeError: If `slew_initial_input` is disabled and `input_rate_cost` is
+        Off.
            )doc");
   base.def(
       "getReferenceStateTrajectory",

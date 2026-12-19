@@ -96,7 +96,7 @@ See [Input Parameterization](concepts/input-parameterization.md#provided-factory
     opts.state_bounds = affine_mpc::StateBoundMode::Off;
     ```
 
-The options are grouped into costs (`state_output_cost`, `num_outputs`, `use_output_feedthrough`, `input_cost`, `use_input_rate_cost`, `use_linear_cost`), input constraints (`input_bounds`, `min_refined_intervals`, `slew_initial_input`, `slew_bounds`), state constraints (`state_bounds`, `bounded_states`), and general constraints (`num_general_constraints_hard`, `num_general_constraints_soft`, `num_terminal_constraints_hard`, `num_terminal_constraints_soft`), and the model (`model`), in this order.
+The options are grouped into costs (`state_output_cost`, `num_outputs`, `use_output_feedthrough`, `input_cost`, `input_rate_cost`, `use_linear_cost`), input constraints (`input_bounds`, `min_refined_intervals`, `slew_initial_input`, `slew_bounds`), state constraints (`state_bounds`, `bounded_states`), and general constraints (`num_general_constraints_hard`, `num_general_constraints_soft`, `num_terminal_constraints_hard`, `num_terminal_constraints_soft`), and the model (`model`), in this order.
 In Python they are keyword arguments; in C++20, designated initializers must follow this order.
 `input_bounds` chooses how the input limits are enforced: on the control points (`ControlPoints`, the default), on the sampled inputs (`Trajectory`), or on the control points after knot insertion (`Refined`, with at least `min_refined_intervals` refined knot intervals across the horizon); see [Input Bounds](concepts/input-parameterization.md#input-bounds).
 See [Concepts](concepts/index.md) for more details on options.
@@ -280,7 +280,7 @@ The same discretization is available on its own as `Discretizer`, e.g. to simula
     ```python
     if opts.slew_initial_input:
         mpc.setSlewRateInitial(u0_slew)
-    if opts.slew_initial_input or opts.use_input_rate_cost:
+    if opts.slew_initial_input or opts.input_rate_cost != affine_mpc.InputRateCostMode.Off:
         mpc.setPreviousInput(u_prev)  # defaults to zeros
     if opts.slew_bounds != affine_mpc.SlewBoundMode.Off:
         mpc.setSlewRate(u_slew)  # largest change per sample step
@@ -317,7 +317,8 @@ The same discretization is available on its own as `Discretizer`, e.g. to simula
     if (opts.slew_initial_input) {
       mpc.setSlewRateInitial(u0_slew);
     }
-    if (opts.slew_initial_input || opts.use_input_rate_cost) {
+    if (opts.slew_initial_input
+        || opts.input_rate_cost != affine_mpc::InputRateCostMode::Off) {
       mpc.setPreviousInput(u_prev); // defaults to zeros
     }
     if (opts.slew_bounds != affine_mpc::SlewBoundMode::Off) {
@@ -426,7 +427,7 @@ With `InputCostMode::ControlPoints`, the input weight `R` weights the control po
 With non-uniform knots, a control point on a short early interval is weighted the same as one on a long late interval, even though it affects fewer samples.
 Keep this in mind when comparing input penalties across parameterizations.
 
-With input rate cost (`use_input_rate_cost`), which penalizes changes of the sampled inputs instead:
+With an input rate cost (`input_rate_cost`), which penalizes changes of the sampled inputs (`Trajectory`) or the knot-scaled control point differences (`ControlPoints`) instead:
 
 === "Python"
 
@@ -597,7 +598,7 @@ For example, you could reuse the previously applied input or have a fallback con
 Check the returned status: after `PrimalInfeasible`, `DualInfeasible`, or `OtherFailure` the solver has no solution, and the result getters such as `getNextInput()` return NaN.
 After `MaxIterReached` or `TimeLimitReached` they return the solver's last iterate, which is not a solution and may violate the constraints, and after `UpdateFailed` they still return the previous solution.
 To fall back on the previous plan instead, copy the results you need after each successful solve.
-The previous input used by `slew_initial_input` and `use_input_rate_cost` is only updated after `Success` or `SolvedInaccurate`, so after a failure call `setPreviousInput()` with the input you actually applied.
+The previous input used by `slew_initial_input` and the input rate cost is only updated after `Success` or `SolvedInaccurate`, so after a failure call `setPreviousInput()` with the input you actually applied.
 An iterate that stopped early may also be far from the solution, which would slow down the next solve since the solver warm starts from it,
 so call `resetWarmStart()` to start the next solve from zero (after a solve without a solution, OSQP already does).
 
@@ -624,7 +625,7 @@ For real-time use, bound the worst case with `max_iter` or `time_limit` (in seco
         uk = mpc.getNextInput()
     else:
         uk = u_fallback
-        mpc.setPreviousInput(uk)  # if slew_initial_input or use_input_rate_cost is enabled
+        mpc.setPreviousInput(uk)  # with slew_initial_input or an input rate cost
         mpc.resetWarmStart()
     ```
 
@@ -636,7 +637,7 @@ For real-time use, bound the worst case with `max_iter` or `time_limit` (in seco
       mpc.getNextInput(uk);
     } else {
       uk = u_fallback;
-      mpc.setPreviousInput(uk); // if slew_initial_input or use_input_rate_cost is enabled
+      mpc.setPreviousInput(uk); // with slew_initial_input or an input rate cost
       mpc.resetWarmStart();
     }
     ```
@@ -841,4 +842,4 @@ Without a step index it uses the model of step 0.
 - If a model coefficient may become nonzero later, initialize with that structure already present, e.g. with a representative model set before `initializeSolver()`; with the sparse formulation you can instead pass `ModelSparsity::Full` (see [Model Entries](concepts/runtime-updates.md#model-entries-initial-nonzeros-or-full)).
 - With the condensed formulation, the same holds for cost weights and constraint matrix entries (the sparse formulation tracks every one of them).
 - To debug a suspected sparsity problem, call `isWithinSparsityPattern()` after `solve()` or `prepare()`.
-- If you enable `slew_initial_input` or `use_input_rate_cost`, provide the previous input before solving; after each successful solve, it is automatically set to the next input.
+- If you enable `slew_initial_input` or an input rate cost (`input_rate_cost`), provide the previous input before solving; after each successful solve, it is automatically set to the next input.

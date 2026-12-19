@@ -192,7 +192,7 @@ def test_load_log_with_every_option(tmp_path):
         num_outputs=2,
         use_output_feedthrough=True,
         input_cost=ampc.InputCostMode.Trajectory,
-        use_input_rate_cost=True,
+        input_rate_cost=ampc.InputRateCostMode.ControlPoints,
         use_linear_cost=True,
         input_bounds=ampc.InputBoundMode.Refined,
         min_refined_intervals=3,
@@ -368,7 +368,7 @@ def test_options_are_logged_by_member_name(tmp_path):
     with np.load(tmp_path / "log.npz", allow_pickle=False) as data:
         assert data["meta_opt_input_cost"].item() == "Trajectory"
         assert data["meta_opt_slew_bounds"].item() == "ControlPoints"
-        assert data["meta_opt_use_input_rate_cost"].item() == 0
+        assert data["meta_opt_input_rate_cost"].item() == "Off"
         # weights and constraint matrices are left to addMetadata()
         assert not any("diag" in key for key in data.files)
 

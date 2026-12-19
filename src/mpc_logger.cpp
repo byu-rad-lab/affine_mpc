@@ -58,7 +58,7 @@ constexpr std::array<std::string_view, 38> kBuiltinKeys{
     "opt_use_linear_cost",
     "opt_slew_initial_input",
     "opt_slew_bounds",
-    "opt_use_input_rate_cost",
+    "opt_input_rate_cost",
     "opt_input_cost",
     "opt_input_bounds",
     "opt_min_refined_intervals",
@@ -320,8 +320,7 @@ void MPCLogger::captureMPCSnapshot()
                      static_cast<int>(opts.use_output_feedthrough));
   setBuiltinMetadata("opt_use_linear_cost",
                      static_cast<int>(opts.use_linear_cost));
-  setBuiltinMetadata("opt_use_input_rate_cost",
-                     static_cast<int>(opts.use_input_rate_cost));
+  setBuiltinMetadata("opt_input_rate_cost", enumName(opts.input_rate_cost));
   setBuiltinMetadata("opt_input_cost", enumName(opts.input_cost));
   setBuiltinMetadata("opt_input_bounds", enumName(opts.input_bounds));
   setBuiltinMetadata("opt_min_refined_intervals", opts.min_refined_intervals);

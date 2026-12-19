@@ -23,7 +23,7 @@ print(std::ostream& os, const Options& opts, bool capitalize_bools)
      << ", num_outputs=" << opts.num_outputs
      << ", use_output_feedthrough=" << boolStr(opts.use_output_feedthrough)
      << ", input_cost=" << opts.input_cost
-     << ", use_input_rate_cost=" << boolStr(opts.use_input_rate_cost)
+     << ", input_rate_cost=" << opts.input_rate_cost
      << ", use_linear_cost=" << boolStr(opts.use_linear_cost)
      << ", input_bounds=" << opts.input_bounds
      << ", min_refined_intervals=" << opts.min_refined_intervals
@@ -76,6 +76,19 @@ std::ostream& operator<<(std::ostream& os, const InputCostMode mode)
     return os << "Trajectory";
   }
   return os << "InputCostMode(" << static_cast<int>(mode) << ')';
+}
+
+std::ostream& operator<<(std::ostream& os, const InputRateCostMode mode)
+{
+  switch (mode) {
+  case InputRateCostMode::Off:
+    return os << "Off";
+  case InputRateCostMode::ControlPoints:
+    return os << "ControlPoints";
+  case InputRateCostMode::Trajectory:
+    return os << "Trajectory";
+  }
+  return os << "InputRateCostMode(" << static_cast<int>(mode) << ')';
 }
 
 std::ostream& operator<<(std::ostream& os, const StateBoundMode mode)

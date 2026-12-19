@@ -304,7 +304,8 @@ struct AllocationCase
 std::vector<AllocationCase> allocationCases()
 {
   const ampc::Options all{.input_cost = ampc::InputCostMode::ControlPoints,
-                          .use_input_rate_cost = true,
+                          .input_rate_cost =
+                              ampc::InputRateCostMode::Trajectory,
                           .slew_initial_input = true,
                           .slew_bounds = ampc::SlewBoundMode::ControlPoints,
                           .state_bounds = ampc::StateBoundMode::Hard};
@@ -339,7 +340,8 @@ std::vector<AllocationCase> allocationCases()
                                  .slew_bounds =
                                      ampc::SlewBoundMode::Trajectory};
   const ampc::Options trajectory{.input_cost = ampc::InputCostMode::Trajectory,
-                                 .use_input_rate_cost = true,
+                                 .input_rate_cost =
+                                     ampc::InputRateCostMode::Trajectory,
                                  .slew_initial_input = true};
   return {
       {"trajectoryCost", ampc::Parameterization::bspline(10, 2, 5), trajectory},

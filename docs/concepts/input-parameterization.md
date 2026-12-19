@@ -343,7 +343,7 @@ B-spline properties that the MPC relies on do not hold, which changes three feat
   Differences of coefficients do not bound input changes, so `SlewBoundMode::ControlPoints` throws `std::invalid_argument` (`ValueError` in Python) at construction.
   `SlewBoundMode::Trajectory` bounds the sampled changes $\bm{u}_k - \bm{u}_{k-1}$ directly (up to $T-1$ dense constraints per input channel, omitting changes whose basis row norm is at most $10^{-9}$ times the largest), and `slew_initial_input` still works, since it bounds the first sampled input.
 
-The input rate cost (`use_input_rate_cost`) and the general constraints act on the sampled inputs, so they mean the same for a custom basis as for a B-spline.
+The input rate cost with `InputRateCostMode::Trajectory` and the general constraints act on the sampled inputs, so they mean the same for a custom basis as for a B-spline; `InputRateCostMode::ControlPoints`, like `SlewBoundMode::ControlPoints`, throws for a custom basis.
 
 The logger records the basis (`meta_basis`, row by row) instead of the degree and knots.
 

@@ -111,8 +111,8 @@ QPBuilder::QPBuilder(const Formulation kind,
   // before ControlPointTrackingCost, so the sparse formulation assigns its
   // control point block once instead of zeroing it first for
   // ControlPointTrackingCost's diagonal
-  if (opts.use_input_rate_cost)
-    add<InputRateCost>(layout, input_param);
+  if (opts.input_rate_cost != InputRateCostMode::Off)
+    add<InputRateCost>(layout, input_param, opts.input_rate_cost);
   if (opts.input_cost == InputCostMode::ControlPoints)
     add<ControlPointTrackingCost>(layout, input_param);
   else if (opts.input_cost == InputCostMode::Trajectory)

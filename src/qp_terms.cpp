@@ -192,15 +192,40 @@ void InputTrajectoryTrackingCost::updateVector(const MPCData& d,
 
 // ---- InputRateCost ----------------------------------------------------------
 
-InputRateCost::InputRateCost(const VectorParameterization& input_param) :
-    InputRateCost{input_param, input_param.parameterization().getBasisMatrix()}
+InputRateCost::InputRateCost(const VectorParameterization& input_param,
+                             const InputRateCostMode mode) :
+    InputRateCost{input_param, mode,
+                  input_param.parameterization().getBasisMatrix()}
 {}
 
 InputRateCost::InputRateCost(const VectorParameterization& input_param,
+                             const InputRateCostMode mode,
                              const MatrixXd& Phi) :
     input_param_{input_param},
-    G_{[&Phi] {
-      // Construction only: the differences D Phi, and G = (D Phi)^T (D Phi)
+    G_{[&] {
+      // Construction only
+      if (mode == InputRateCostMode::ControlPoints) {
+        // e_0 e_0^T for u_0 = c_0, and w_i (e_i - e_{i-1}) (e_i - e_{i-1})^T:
+        // the derivative's control points p (c_i - c_{i-1}) / (t_{i+p} - t_i)
+        // squared, times their basis functions' integrals (t_{i+p} - t_i) / p
+        // (knots in samples), so the sum bounds the integral of u'^2 and with
+        // it the sampled changes squared (exact for degree 0). A jump (a knot
+        // of multiplicity p + 1, span 0) counts once, like a degree-0 change.
+        const Parameterization& param{input_param.parameterization()};
+        const int n{param.num_control_points}, p{param.degree};
+        MatrixXd G{MatrixXd::Zero(n, n)};
+        G(0, 0) = 1.0;
+        for (int i{1}; i < n; ++i) {
+          const double span{p == 0 ? 0.0 : param.knots(i + p) - param.knots(i)};
+          const double w{span > 0.0 ? p / span : 1.0};
+          G(i - 1, i - 1) += w;
+          G(i, i) += w;
+          G(i - 1, i) -= w;
+          G(i, i - 1) -= w;
+        }
+        return G;
+      }
+      // the differences D Phi, and G = (D Phi)^T (D Phi)
       const Index T{Phi.rows()};
       MatrixXd DPhi{Phi};
       DPhi.bottomRows(T - 1) -= Phi.topRows(T - 1);

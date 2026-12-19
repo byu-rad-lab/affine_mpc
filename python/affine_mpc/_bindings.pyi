@@ -16,6 +16,7 @@ __all__: list[str] = [
     "Formulation",
     "InputBoundMode",
     "InputCostMode",
+    "InputRateCostMode",
     "MPC",
     "MPCLogger",
     "ModelSparsity",
@@ -47,7 +48,7 @@ class StateOutputCostMode(enum.Enum):
     (no input at T). The terminal weights default to the stage weights. The
     terminal state cost exists in every mode (Q_f = 0 unless the states are
     tracked), e.g. for a terminal weight from solveDARE(). The input costs are
-    chosen separately (Options.input_cost, Options.use_input_rate_cost).
+    chosen separately (Options.input_cost, Options.input_rate_cost).
     """
 
     Off: typing.ClassVar[StateOutputCostMode]
@@ -68,6 +69,20 @@ class InputCostMode(enum.Enum):
     ControlPoints: typing.ClassVar[InputCostMode]
     Off: typing.ClassVar[InputCostMode]
     Trajectory: typing.ClassVar[InputCostMode]
+
+class InputRateCostMode(enum.Enum):
+    """
+    Whether and where the MPC evaluates the input rate cost with weight R_rate,
+    chosen with Options.input_rate_cost.
+
+    Both modes include the change from the previous input,
+    (u_0 - u_prev)^T R_rate (u_0 - u_prev), and weight a rate per sample step, so
+    the same R_rate means the same in both.
+    """
+
+    ControlPoints: typing.ClassVar[InputRateCostMode]
+    Off: typing.ClassVar[InputRateCostMode]
+    Trajectory: typing.ClassVar[InputRateCostMode]
 
 class StateBoundMode(enum.Enum):
     """
@@ -145,8 +160,9 @@ class Options:
             (requires tracked outputs).
         input_cost: InputCostMode.Off (the default), the input cost on the
             control points (ControlPoints), or on the sampled inputs (Trajectory).
-        use_input_rate_cost: Enables a cost on the change of the sampled inputs
-            ((u_k - u_{k-1})^T R_rate (u_k - u_{k-1}) with u_{-1} = u_prev).
+        input_rate_cost: InputRateCostMode.Off (the default), the input rate cost
+            on the control point differences (ControlPoints), or on the changes of
+            the sampled inputs (Trajectory), both from u_{-1} = u_prev.
         use_linear_cost: Enables the linear cost sum_k q_x,k^T x_k + q_u,k^T u_k
             (set with setLinearCostState() and setLinearCostInput()).
 
@@ -194,12 +210,12 @@ class Options:
 
     input_bounds: InputBoundMode
     input_cost: InputCostMode
+    input_rate_cost: InputRateCostMode
     model: ModelVariation
     slew_bounds: SlewBoundMode
     slew_initial_input: bool
     state_bounds: StateBoundMode
     state_output_cost: StateOutputCostMode
-    use_input_rate_cost: bool
     use_linear_cost: bool
     use_output_feedthrough: bool
     def __init__(
@@ -209,7 +225,7 @@ class Options:
         num_outputs: int = 0,
         use_output_feedthrough: bool = False,
         input_cost: InputCostMode = InputCostMode.Off,
-        use_input_rate_cost: bool = False,
+        input_rate_cost: InputRateCostMode = InputRateCostMode.Off,
         use_linear_cost: bool = False,
         input_bounds: InputBoundMode = InputBoundMode.ControlPoints,
         min_refined_intervals: int = 16,
@@ -238,8 +254,9 @@ class Options:
                 (requires tracked outputs).
             input_cost: InputCostMode.Off (the default), the input cost on the
                 control points (ControlPoints), or on the sampled inputs (Trajectory).
-            use_input_rate_cost: Enables a cost on the change of the sampled inputs
-                ((u_k - u_{k-1})^T R_rate (u_k - u_{k-1}) with u_{-1} = u_prev).
+            input_rate_cost: InputRateCostMode.Off (the default), the input rate cost
+                on the control point differences (ControlPoints), or on the changes of
+                the sampled inputs (Trajectory), both from u_{-1} = u_prev.
             use_linear_cost: Enables the linear cost sum_k q_x,k^T x_k + q_u,k^T u_k
                 (set with setLinearCostState() and setLinearCostInput()).
             input_bounds: Bound the control points (InputBoundMode.ControlPoints, the
@@ -1598,7 +1615,7 @@ class MPC:
         Get the diagonal of the input rate weight matrix R_rate (size input_dim).
 
         Raises:
-            RuntimeError: If `use_input_rate_cost` is not enabled.
+            RuntimeError: If `input_rate_cost` is Off.
         """
 
     @typing.overload
@@ -1842,8 +1859,8 @@ class MPC:
         `SolvedInaccurate`.
 
         Raises:
-            RuntimeError: If neither `slew_initial_input` nor `use_input_rate_cost` is
-                enabled.
+            RuntimeError: If `slew_initial_input` is disabled and `input_rate_cost` is
+                Off.
         """
 
     def getQP(self) -> QuadraticProgram:
@@ -2463,13 +2480,15 @@ class MPC:
         R_rate_diag: typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"],
     ) -> None:
         """
-        Set the weights of the input rate cost
-        sum_k (u_k - u_{k-1})^T R_rate (u_k - u_{k-1}) over the sampled inputs,
-        where u_{-1} is the previous input (see setPreviousInput()). Defaults to ones.
+        Set the weights of the input rate cost, e.g.
+        sum_k (u_k - u_{k-1})^T R_rate (u_k - u_{k-1}) over the sampled inputs
+        (InputRateCostMode.Trajectory), where u_{-1} is the previous input (see
+        setPreviousInput()). Defaults to ones.
 
-        This method can only be called if `use_input_rate_cost` is enabled. The rate
-        cost acts on the sampled inputs, so it penalizes the same input change equally
-        for every basis.
+        This method can only be called if `input_rate_cost` is not Off. With
+        InputRateCostMode.Trajectory the rate cost acts on the sampled inputs, so it
+        penalizes the same input change equally for every basis; with ControlPoints it
+        acts on the knot-scaled control point differences (see InputRateCostMode).
 
         Args:
             R_rate_diag: Diagonal of the input rate weight matrix (size input_dim,
@@ -3108,16 +3127,16 @@ class MPC:
     ) -> None:
         """
         Set the previous input, which is used by the `slew_initial_input` constraint
-        and the `use_input_rate_cost` cost. Defaults to zeros, but should be set prior
-        to first solve if a different value is desired.
+        and the input rate cost (`input_rate_cost`). Defaults to zeros, but should be
+        set prior to first solve if a different value is desired.
 
         This value is automatically set to the next input after each solve that returns
         `Success` or `SolvedInaccurate`, so you really only need to call this function
         once before the first solve, or after a failed solve (which leaves it unchanged)
         if you apply an input other than the stored one.
 
-        This function can only be called if `slew_initial_input` or
-        `use_input_rate_cost` is enabled.
+        This function can only be called if `slew_initial_input` is enabled or
+        `input_rate_cost` is not Off.
 
         Args:
             u_prev: Previous input vector.

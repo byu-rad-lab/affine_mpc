@@ -147,7 +147,12 @@ Case drawCase(Draw& draw)
   o.use_output_feedthrough = outputs == 2;
   o.num_outputs = outputs == 0 ? 0 : draw.integer(1, 3);
   o.input_cost = cost_modes[draw.integer(0, 2)];
-  o.use_input_rate_cost = draw.coin();
+  // ControlPoints needs a B-spline
+  const ampc::InputRateCostMode rate_modes[]{
+      ampc::InputRateCostMode::Off, ampc::InputRateCostMode::Trajectory,
+      c.param.type == P::Type::BSpline ? ampc::InputRateCostMode::ControlPoints
+                                       : ampc::InputRateCostMode::Trajectory};
+  o.input_rate_cost = rate_modes[draw.integer(0, 2)];
   const ampc::InputBoundMode input_modes[]{ampc::InputBoundMode::ControlPoints,
                                            ampc::InputBoundMode::Trajectory,
                                            ampc::InputBoundMode::Refined};
@@ -217,7 +222,7 @@ void setAll(ampc::MPC& mpc,
     mpc.setReferenceInputControlPoints(draw.sparse(nc, 1));
   if (o.input_cost == ampc::InputCostMode::Trajectory)
     mpc.setReferenceInputTrajectory(draw.sparse(m * T, 1));
-  if (o.use_input_rate_cost)
+  if (o.input_rate_cost != ampc::InputRateCostMode::Off)
     mpc.setInputRateWeights(draw.weights(m));
   mpc.setReferenceStateTrajectory(draw.sparse(n * T, 1));
   mpc.setInputLimits(VectorXd::Constant(m, -2.0), VectorXd::Constant(m, 2.0));
@@ -250,7 +255,7 @@ void setAll(ampc::MPC& mpc,
     mpc.setSlewRate(VectorXd::Constant(m, 0.7));
   if (o.slew_initial_input)
     mpc.setSlewRateInitial(VectorXd::Constant(m, 0.3));
-  if (o.slew_initial_input || o.use_input_rate_cost)
+  if (o.slew_initial_input || o.input_rate_cost != ampc::InputRateCostMode::Off)
     mpc.setPreviousInput(draw.sparse(m, 1));
 }
 
@@ -266,9 +271,9 @@ std::string describe(const Case& c)
        + std::to_string(o.use_linear_cost) + " outputs "
        + std::to_string(o.use_output_feedthrough) + "/"
        + std::to_string(o.num_outputs) + " ";
-  s += std::to_string(static_cast<int>(o.input_cost));
-  for (const bool b : {o.use_input_rate_cost, o.slew_initial_input})
-    s += b ? '1' : '0';
+  s += std::to_string(static_cast<int>(o.input_cost))
+       + std::to_string(static_cast<int>(o.input_rate_cost))
+       + (o.slew_initial_input ? '1' : '0');
   s += " slew_bounds " + std::to_string(static_cast<int>(o.slew_bounds));
   s += " input_bounds " + std::to_string(static_cast<int>(o.input_bounds))
        + " intervals " + std::to_string(o.min_refined_intervals);
@@ -769,7 +774,7 @@ namespace {
 // Mass-spring-damper with every constraint kind (hard state bounds)
 const ampc::Options constrained_msd_opts{
     .input_cost = ampc::InputCostMode::ControlPoints,
-    .use_input_rate_cost = true,
+    .input_rate_cost = ampc::InputRateCostMode::Trajectory,
     .slew_initial_input = true,
     .slew_bounds = ampc::SlewBoundMode::ControlPoints,
     .state_bounds = ampc::StateBoundMode::Hard,

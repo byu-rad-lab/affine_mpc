@@ -305,19 +305,25 @@ private:
   Eigen::VectorXd q_c_; // the linear part, on all coefficients
 };
 
-/// 1/2 sum_k (u_k - u_{k-1})^T R_rate (u_k - u_{k-1}) over the sampled inputs,
-/// with u_{-1} = u_prev (`use_input_rate_cost`).
+/// 1/2 sum_k (u_k - u_{k-1})^T R_rate (u_k - u_{k-1}) over the sampled inputs
+/// (InputRateCostMode::Trajectory), or its control point form
+/// 1/2 sum_i w_i (c_i - c_{i-1})^T R_rate (c_i - c_{i-1}) with
+/// w_i = p / (t_{i+p} - t_i) (InputRateCostMode::ControlPoints), both with the
+/// first change u_0 - u_prev.
 ///
 /// Per input channel, the differences are D Phi c - e_0 u_prev, where Phi maps
 /// the channel's control points to its samples and D takes differences (its
 /// first row is e_0^T). So the matrix part is G = (D Phi)^T (D Phi) times the
 /// channel's weight, and the linear part is -Phi_0^T R_rate u_prev (Phi_0 is
-/// the first row of Phi, the basis weights of u_0). G is banded and depends
-/// only on the basis, so it is computed once.
+/// the first row of Phi, the basis weights of u_0). With ControlPoints, G is
+/// instead e_0 e_0^T + sum_i w_i (e_i - e_{i-1}) (e_i - e_{i-1})^T
+/// (tridiagonal), since u_0 = c_0 for a clamped B-spline. G is banded and
+/// depends only on the basis, so it is computed once.
 class InputRateCost final : public QPTerm
 {
 public:
-  explicit InputRateCost(const VectorParameterization& input_param);
+  InputRateCost(const VectorParameterization& input_param,
+                InputRateCostMode mode);
   bool isCost() const noexcept override { return true; }
   DataChangeSet matrixDependsOn(const FormulationImpl&) const override
   {
@@ -339,6 +345,7 @@ private:
   };
 
   InputRateCost(const VectorParameterization& input_param,
+                InputRateCostMode mode,
                 const Eigen::MatrixXd& Phi);
 
   const VectorParameterization& input_param_;

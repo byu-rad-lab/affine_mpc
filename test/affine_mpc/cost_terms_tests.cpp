@@ -365,7 +365,7 @@ TEST(LinearCostTester, givenOnlyLinearInputCost_InputsGoToLimits)
     ampc::MPC mpc{
         n, m, param,
         ampc::Options{.state_output_cost = ampc::StateOutputCostMode::Off,
-                      .use_input_rate_cost = true,
+                      .input_rate_cost = ampc::InputRateCostMode::Trajectory,
                       .use_linear_cost = true},
         f};
     setModel(mpc);
@@ -589,7 +589,7 @@ TEST(OutputCostTester, givenEveryCost_FormulationsAgree)
                         .num_outputs = 2,
                         .use_output_feedthrough = true,
                         .input_cost = ampc::InputCostMode::Trajectory,
-                        .use_input_rate_cost = true,
+                        .input_rate_cost = ampc::InputRateCostMode::Trajectory,
                         .use_linear_cost = true},
           f};
       setModel(mpc);

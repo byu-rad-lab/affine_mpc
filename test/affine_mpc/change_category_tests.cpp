@@ -99,7 +99,7 @@ void setWeights(ampc::MPC& mpc, const Scales& s)
                       s.weights * Vector2d{3.0, 0.4});
   if (mpc.getOptions().input_cost != ampc::InputCostMode::Off)
     mpc.setInputWeights(VectorXd::Constant(1, s.weights * 0.1));
-  if (mpc.getOptions().use_input_rate_cost)
+  if (mpc.getOptions().input_rate_cost != ampc::InputRateCostMode::Off)
     mpc.setInputRateWeights(VectorXd::Constant(1, s.weights * 0.5));
   if (mpc.getOptions().state_bounds == ampc::StateBoundMode::Soft) {
     const auto k{static_cast<Index>(mpc.getBoundedStates().size())};
@@ -165,7 +165,7 @@ void setSlew0(ampc::MPC& mpc, const Scales& s)
 void setPreviousInput(ampc::MPC& mpc, const Scales& s)
 {
   if (mpc.getOptions().slew_initial_input
-      || mpc.getOptions().use_input_rate_cost)
+      || mpc.getOptions().input_rate_cost != ampc::InputRateCostMode::Off)
     mpc.setPreviousInput(VectorXd::Constant(1, 0.1 * s.u_prev));
 }
 
@@ -273,13 +273,14 @@ void checkCategoriesAgainstFreshQP(const ampc::Options& opts)
 
 const ampc::Options all_options{
     .input_cost = ampc::InputCostMode::ControlPoints,
-    .use_input_rate_cost = true,
+    .input_rate_cost = ampc::InputRateCostMode::Trajectory,
     .slew_initial_input = true,
     .slew_bounds = ampc::SlewBoundMode::ControlPoints,
     .state_bounds = ampc::StateBoundMode::Hard};
 
 // the rate cost alone (it then needs the previous input by itself)
-const ampc::Options rate_cost{.use_input_rate_cost = true};
+const ampc::Options rate_cost{.input_rate_cost =
+                                  ampc::InputRateCostMode::Trajectory};
 
 // soft limits on the velocity only (slack variables, selected states)
 const ampc::Options soft_velocity{.input_cost =
@@ -310,10 +311,10 @@ const ampc::Options soft_constraints{.input_cost =
                                      .num_terminal_constraints_soft = 1};
 
 // the input cost on the sampled inputs, with the rate cost and initial slew
-const ampc::Options trajectory_cost{.input_cost =
-                                        ampc::InputCostMode::Trajectory,
-                                    .use_input_rate_cost = true,
-                                    .slew_initial_input = true};
+const ampc::Options trajectory_cost{
+    .input_cost = ampc::InputCostMode::Trajectory,
+    .input_rate_cost = ampc::InputRateCostMode::Trajectory,
+    .slew_initial_input = true};
 
 } // namespace
 

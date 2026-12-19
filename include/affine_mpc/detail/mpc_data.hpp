@@ -261,9 +261,10 @@ struct MPCData
       u_ref.setZero(input_dim * horizon_steps);
     if (opts.slew_initial_input)
       u0_slew.setConstant(input_dim, inf);
-    if (opts.slew_initial_input || opts.use_input_rate_cost)
+    if (opts.slew_initial_input
+        || opts.input_rate_cost != InputRateCostMode::Off)
       u_prev.setZero(input_dim);
-    if (opts.use_input_rate_cost)
+    if (opts.input_rate_cost != InputRateCostMode::Off)
       R_rate.setOnes(input_dim);
     if (opts.slew_bounds != SlewBoundMode::Off)
       slew_rate.setConstant(input_dim, inf);
@@ -343,7 +344,7 @@ struct MPCData
   Eigen::MatrixXd Qf;
   /// diagonal input weights, one per input (`input_cost` not Off)
   Eigen::VectorXd R_diag;
-  /// diagonal input rate weights, one per input (`use_input_rate_cost`)
+  /// diagonal input rate weights, one per input (`input_rate_cost`)
   Eigen::VectorXd R_rate;
 
   /// linear cost on the states x_1, ..., x_T and the sampled inputs
@@ -384,7 +385,7 @@ struct MPCData
   /// slew rate per sample step, |u_k - u_{k-1}| for k >= 1 (`slew_bounds`)
   Eigen::VectorXd slew_rate;
   Eigen::VectorXd u0_slew; ///< initial input slew rate
-  /// previous input (`slew_initial_input` or `use_input_rate_cost`)
+  /// previous input (`slew_initial_input` or `input_rate_cost`)
   Eigen::VectorXd u_prev;
 
   /// general constraints (empty without them)

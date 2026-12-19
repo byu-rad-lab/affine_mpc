@@ -14,7 +14,7 @@ def test_options_interface():
     opts = ampc.Options(num_outputs=0)
     opts = ampc.Options(use_output_feedthrough=False)
     opts = ampc.Options(input_cost=ampc.InputCostMode.Off)
-    opts = ampc.Options(use_input_rate_cost=False)
+    opts = ampc.Options(input_rate_cost=ampc.InputRateCostMode.Off)
     opts = ampc.Options(use_linear_cost=False)
     opts = ampc.Options(slew_initial_input=False)
     opts = ampc.Options(slew_bounds=ampc.SlewBoundMode.Off)
@@ -41,7 +41,7 @@ def test_options_costs():
     )
     assert str(opts).startswith(
         "Options(state_output_cost=Outputs, num_outputs=2, "
-        "use_output_feedthrough=True, input_cost=Off, use_input_rate_cost=False, "
+        "use_output_feedthrough=True, input_cost=Off, input_rate_cost=Off, "
         "use_linear_cost=True,"
     )
     assert list(ampc.StateOutputCostMode) == [
@@ -139,10 +139,16 @@ def test_options_input_cost():
     assert repr(opts) == "Options(input_cost=InputCostMode.Trajectory)"
     assert "use_output_feedthrough=False, input_cost=Trajectory, " in str(opts)
     opts.input_cost = ampc.InputCostMode.ControlPoints
-    opts.use_input_rate_cost = True
+    opts.input_rate_cost = ampc.InputRateCostMode.ControlPoints
     assert repr(opts) == (
-        "Options(input_cost=InputCostMode.ControlPoints, use_input_rate_cost=True)"
+        "Options(input_cost=InputCostMode.ControlPoints, "
+        "input_rate_cost=InputRateCostMode.ControlPoints)"
     )
+    assert list(ampc.InputRateCostMode) == [
+        ampc.InputRateCostMode.Off,
+        ampc.InputRateCostMode.ControlPoints,
+        ampc.InputRateCostMode.Trajectory,
+    ]
     assert list(ampc.InputCostMode) == [
         ampc.InputCostMode.Off,
         ampc.InputCostMode.ControlPoints,

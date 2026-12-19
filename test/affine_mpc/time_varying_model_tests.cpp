@@ -186,7 +186,7 @@ void configure(ampc::MPC& mpc, double scale = 1.0)
   if (opts.input_cost == ampc::InputCostMode::Trajectory)
     mpc.setReferenceInputTrajectory(scale
                                     * VectorXd::LinSpaced(m * T, -0.3, 0.3));
-  if (opts.use_input_rate_cost)
+  if (opts.input_rate_cost != ampc::InputRateCostMode::Off)
     mpc.setInputRateWeights(scale * VectorXd::LinSpaced(m, 0.2, 0.3));
   if (opts.slew_initial_input) {
     mpc.setSlewRateInitial(scale * VectorXd::LinSpaced(m, 0.4, 0.6));
@@ -290,7 +290,7 @@ void expectModeError(const std::function<void()>& fn, const char* what)
 
 const ampc::Options every_feature{
     .input_cost = ampc::InputCostMode::ControlPoints,
-    .use_input_rate_cost = true,
+    .input_rate_cost = ampc::InputRateCostMode::Trajectory,
     .slew_initial_input = true,
     .slew_bounds = ampc::SlewBoundMode::ControlPoints,
     .state_bounds = ampc::StateBoundMode::Hard,
@@ -839,7 +839,7 @@ TEST(TimeVaryingModelTester, givenVaryingModel_CondensedAndSparseQPsMatch)
        .input_bounds = IB::Refined,
        .min_refined_intervals = 0},
       {.input_cost = IC::ControlPoints,
-       .use_input_rate_cost = true,
+       .input_rate_cost = ampc::InputRateCostMode::Trajectory,
        .slew_initial_input = true,
        .slew_bounds = ampc::SlewBoundMode::ControlPoints,
        .state_bounds = SB::Hard},

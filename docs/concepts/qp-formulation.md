@@ -931,6 +931,15 @@ Since $\Psi = \Phi \otimes I_m$, $(D \Psi)^\T \bar{R}_\Delta (D \Psi) = G \otime
 $G$ depends only on the basis (banded for B-splines, dense for a custom basis), so it is computed once; a weight change only rescales it.
 The previous input $\bm{u}_{-1}$ changes after every solve, so $\bm{q}$ is updated at every solve when this cost is enabled.
 
+With `InputRateCostMode::ControlPoints`, $D_T \Phi$ is replaced by the weighted control point differences: $G = \bm{e}_1 \bm{e}_1^\T + D_\eta^\T W D_\eta$ with $W = \diag(w_1, \dots, w_{\eta-1})$, which is tridiagonal, and $\Phi_0 = \bm{e}_1^\T$ (since $\bm{u}_0 = \bm{c}_0$), so the linear part is the same.
+The weights come from the derivative of each input channel: $u'(t) = \sum_i d_i B_{i,p-1}(t)$ with $d_i = p (c_i - c_{i-1}) / (t_{i+p} - t_i)$, so by convexity $u'(t)^2 \leq \sum_i d_i^2 B_{i,p-1}(t)$, and integrating, with $\int B_{i,p-1} = (t_{i+p} - t_i) / p$,
+
+$$
+\sum_{k=1}^{T-1} (u_k - u_{k-1})^2 \leq \int_0^{T-1} u'(t)^2 \, dt \leq \sum_{i=1}^{\eta-1} w_i (c_i - c_{i-1})^2,
+$$
+
+where the first inequality is Cauchy-Schwarz on each sample step.
+
 ### Input Cost on the Sampled Inputs
 
 The derivations above use the input cost on the control points (`InputCostMode::ControlPoints`), whose block of $P$ is $\bar{R} = I_\eta \otimes R$.

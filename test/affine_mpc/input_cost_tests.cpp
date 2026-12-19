@@ -316,7 +316,8 @@ TEST(InputCostTester, givenTrajectory_CondensedAndSparseAgree)
     SCOPED_TRACE(name(param));
     const int T{param.horizon_steps};
     const ampc::Options opts{.input_cost = Trajectory,
-                             .use_input_rate_cost = true};
+                             .input_rate_cost =
+                                 ampc::InputRateCostMode::Trajectory};
     ampc::MPC condensed{2, 2, param, opts};
     ampc::MPC sparse{2, 2, param, opts, ampc::Formulation::Sparse};
     for (ampc::MPC* mpc : {&condensed, &sparse}) {

@@ -26,7 +26,7 @@ namespace affine_mpc {
  * weights. The terminal state cost exists in every mode (Q_f = 0 unless the
  * states are tracked), e.g. for a terminal weight from solveDARE(). The input
  * costs are chosen separately (Options::input_cost,
- * Options::use_input_rate_cost).
+ * Options::input_rate_cost).
  */
 enum class StateOutputCostMode
 {
@@ -65,6 +65,35 @@ enum class InputCostMode
   /// u_k, k = 0, ..., T-1, which weights the input trajectory itself
   /// (references set with MPC::setReferenceInput() or
   /// MPC::setReferenceInputTrajectory()). Adds a banded block to the cost
+  /// matrix (bandwidth 2 degree + 1 for B-splines, dense for custom bases).
+  Trajectory,
+};
+
+/**
+ * @enum InputRateCostMode
+ * @brief Whether and where the MPC evaluates the input rate cost with weight
+ *   R_rate, chosen with Options::input_rate_cost.
+ *
+ * Both modes include the change from the previous input,
+ * (u_0 - u_prev)^T R_rate (u_0 - u_prev), and weight a rate per sample step,
+ * so the same R_rate means the same in both.
+ */
+enum class InputRateCostMode
+{
+  /// No input rate cost (the default).
+  Off,
+  /// The cost on the differences of consecutive control points,
+  /// sum_i p / (t_{i+p} - t_i) (c_i - c_{i-1})^T R_rate (c_i - c_{i-1})
+  /// (knots in samples; weight 1 for degree 0 and for a jump, a knot of
+  /// multiplicity p + 1): the derivative's control points weighted by their
+  /// knot spans, a smoothing penalty on the spline (as in P-splines). Without
+  /// jumps, it is never smaller than the Trajectory cost, and it equals it
+  /// for degree 0, and for degree 1 when every knot interval contains whole
+  /// sample steps (e.g. integer knots). Adds a tridiagonal block to the cost
+  /// matrix. Requires a B-spline parameterization.
+  ControlPoints,
+  /// The cost sum_k (u_k - u_{k-1})^T R_rate (u_k - u_{k-1}) on the changes
+  /// of the sampled inputs, k = 1, ..., T-1. Adds a banded block to the cost
   /// matrix (bandwidth 2 degree + 1 for B-splines, dense for custom bases).
   Trajectory,
 };
@@ -211,8 +240,9 @@ enum class ModelVariation
  * - input_cost: Off (the default), the input cost on the control points
  *     (ControlPoints), or on the sampled inputs (Trajectory) (see
  *     InputCostMode).
- * - use_input_rate_cost: Enables a cost on the change of the sampled inputs
- *     ((u_k - u_{k-1})^T R_rate (u_k - u_{k-1}) with u_{-1} = u_prev).
+ * - input_rate_cost: Off (the default), the input rate cost on the control
+ *     point differences (ControlPoints), or on the changes of the sampled
+ *     inputs (Trajectory), both from u_{-1} = u_prev (see InputRateCostMode).
  * - use_linear_cost: Enables the linear cost
  *     sum_k q_x,k^T x_k + q_u,k^T u_k on the predicted states and sampled
  *     inputs (set with MPC::setLinearCostState() and
@@ -278,9 +308,10 @@ struct Options
   /// Whether and where the input cost is evaluated (see InputCostMode)
   InputCostMode input_cost{InputCostMode::Off};
 
-  /// Enables a cost on the change of the sampled inputs (u_k - u_{k-1}),
-  /// starting from the previous input (i.e. u_0 - u_prev)
-  bool use_input_rate_cost = false;
+  /// Whether and where to evaluate the input rate cost (see
+  /// InputRateCostMode); both modes start from the previous input
+  /// (u_0 - u_prev)
+  InputRateCostMode input_rate_cost = InputRateCostMode::Off;
 
   /// Enables the linear cost sum_k q_x,k^T x_k + q_u,k^T u_k on the predicted
   /// states x_1, ..., x_T and the sampled inputs u_0, ..., u_{T-1} (set with
@@ -412,6 +443,9 @@ std::ostream& operator<<(std::ostream& os, StateOutputCostMode mode);
 
 /// @brief Stream the name of an input cost mode (e.g. `Trajectory`).
 std::ostream& operator<<(std::ostream& os, InputCostMode mode);
+
+/// @brief Stream the name of an input rate cost mode (e.g. `ControlPoints`).
+std::ostream& operator<<(std::ostream& os, InputRateCostMode mode);
 
 /// @brief Stream the name of a state bound mode (e.g. `Hard`).
 std::ostream& operator<<(std::ostream& os, StateBoundMode mode);
