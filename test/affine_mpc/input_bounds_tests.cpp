@@ -431,6 +431,52 @@ TEST(RefinedInputBoundsTest, givenTooManyRefinedRows_UsesTrajectoryRows)
                               make(ampc::InputBoundMode::Trajectory, 10), 0.0));
 }
 
+// With at least T - 1 intervals, every refined interval is at most one sample
+// step long, so the samples use at least T refined control points and the
+// sampled rows are used: InputBounds skips the refinement (whose cost grows
+// with the number of intervals) from there on. Checked on uniform, geometric,
+// random, and clustered knots.
+TEST(RefinedInputBoundsTest, givenAtLeastTMinus1Intervals_RefinementIsUnused)
+{
+  std::mt19937 rng{7};
+  for (int T{3}; T <= 30; ++T)
+    for (int deg{2}; deg <= 4 && deg < T; ++deg) {
+      std::vector<ampc::Parameterization> params;
+      for (const double ratio : {1.0, 0.7, 1.4})
+        params.push_back(ampc::Parameterization::bspline(
+            T, deg, std::min(T, deg + 3), ratio));
+      // at most T - 1 - deg interior knots, for at most T control points
+      for (int trial{0}; trial < 20 && T - 1 - deg >= 1; ++trial) {
+        // random interior knots, half of the trials clustered near a point
+        std::uniform_real_distribution<double> where{0.0, T - 1.0};
+        const double center{where(rng)};
+        const int num_interior{
+            std::uniform_int_distribution<int>{1, T - 1 - deg}(rng)};
+        VectorXd active{num_interior + 2};
+        active(0) = 0.0;
+        for (int i{1}; i <= num_interior; ++i)
+          active(i) = trial % 2 == 0
+                          ? where(rng)
+                          : std::clamp(center + 0.05 * (where(rng) - center),
+                                       0.0, T - 1.0);
+        active(num_interior + 1) = T - 1.0;
+        std::sort(active.begin(), active.end());
+        if (std::adjacent_find(active.begin(), active.end()) != active.end())
+          continue;
+        try {
+          params.push_back(ampc::Parameterization::bspline(T, deg, active));
+        } catch (const std::invalid_argument&) {
+          // a basis without full column rank
+        }
+      }
+      for (const ampc::Parameterization& param : params)
+        for (const int K : {T - 1, T, 2 * T})
+          ASSERT_GE(refine(param, K).sampled.size(), std::size_t(T))
+              << "T = " << T << ", degree " << deg << ", K = " << K
+              << ", knots " << param.knots.transpose();
+    }
+}
+
 TEST(RefinedInputBoundsTest, givenShortHorizon_IsTighterThanControlPoints)
 {
   // T = 40, 6 quadratic control points: K = 0 splits every interval (9.75

@@ -252,11 +252,14 @@ InputBounds::boundRows(const VectorParameterization& input_param,
 
   // Refined, degree >= 2: the refined control points the samples depend on,
   // unless they are at least as many as the samples (T); the sampled rows are
-  // then exact and fewer. Degree 0 and 1 already have exact bounds with few
-  // rows, so Refined uses them (the control points for degree 0, the knot
-  // samples for degree 1).
+  // then exact and fewer. That is always the case from T - 1 intervals on
+  // (each is at most one sample step long), so the refinement, whose cost
+  // grows with the intervals, is skipped there. Degree 0 and 1 already have
+  // exact bounds with few rows, so Refined uses them (the control points for
+  // degree 0, the knot samples for degree 1).
   const VectorParameterization::KnotRefinement r{
       bspline && mode == InputBoundMode::Refined && param.degree >= 2
+              && min_refined_intervals < param.horizon_steps - 1
           ? input_param.refineKnots(min_refined_intervals)
           : VectorParameterization::KnotRefinement{}};
   if (!r.sampled.empty()
