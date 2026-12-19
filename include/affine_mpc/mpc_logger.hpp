@@ -11,6 +11,7 @@
  */
 
 #include <Eigen/Core>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -63,6 +64,13 @@ public:
     Npy,             ///< Writes `*.npy`
     NpzUncompressed, ///< Writes uncompressed `.npz`
     NpzCompressed,   ///< Writes compressed `.npz`
+  };
+
+  /// The element type of a custom stream (see addStream()).
+  enum class StreamType
+  {
+    Float64, ///< float64 values (the default)
+    Int64,   ///< int64 values, e.g. counts, flags, or indices
   };
 
   using MetadataValue = std::
@@ -143,12 +151,55 @@ public:
    *   automatically. With tracked outputs, the predicted outputs
    *   (y_k = C_k x_k + D_k u_k, and y_T = C_T x_T) and their references are
    *   logged as `outputs` and `ref_outputs` at the logged prediction steps.
-   * @throws std::logic_error if the MPC solver has not been initialized.
+   *   The custom streams (see addStream()) are written with the step.
+   * @throws std::logic_error if the MPC solver has not been initialized, or
+   *   if a stream was not set with setStream() since the last logStep()
+   *   (nothing is written then).
    * @throws std::invalid_argument if x0 does not have size state_dim.
    */
   void logStep(double t,
                const Eigen::Ref<const Eigen::VectorXd>& x0,
                double loop_time = -1.0);
+
+  /**
+   * @brief Register a custom stream: `size` values per logged step, saved
+   *   next to the built-in arrays as `stream_<name>`, shape (N, size).
+   *
+   *   A stream holds per-step values the logger can not know, e.g. the true
+   *   plant state, a disturbance, an estimate, or a timing of your own.
+   *   Register every stream before the first logStep(), then set each one
+   *   with setStream() before every logStep(), which writes them with the
+   *   step, so they stay aligned with `time`. load_log() reads them into
+   *   `MPCLog.streams[name]`.
+   * @param name Stream name: letters, digits, and underscores, unique among
+   *   the streams.
+   * @param size Number of values per step (positive).
+   * @param type Element type (setStream() rounds Int64 values to the nearest
+   *   integer).
+   * @return The handle to pass to setStream().
+   * @throws std::invalid_argument if the name is invalid or taken, or size is
+   *   not positive.
+   * @throws std::logic_error after the first logStep() or after finalize().
+   */
+  int addStream(const std::string& name,
+                int size,
+                StreamType type = StreamType::Float64);
+
+  /**
+   * @brief Set a stream's values for the next logStep().
+   *
+   *   Copies the values into the stream's buffer, without allocating.
+   * @param stream Handle returned by addStream().
+   * @param values The stream's `size` values.
+   * @throws std::invalid_argument if the handle or the size is wrong, or an
+   *   Int64 value is not finite or out of the int64 range.
+   */
+  void setStream(int stream, const Eigen::Ref<const Eigen::VectorXd>& values);
+
+  /**
+   * @brief Set the value of a stream of size 1 (see setStream()).
+   */
+  void setStream(int stream, double value);
 
   /**
    * @brief Add or overwrite custom metadata to be saved in both the binary
@@ -207,6 +258,18 @@ private:
     std::filesystem::path data_path;
     std::filesystem::path header_path;
     std::vector<size_t> shape;
+    std::string descr{"<f8"}; // NPY element type: "<f8" or "<i8"
+  };
+
+  struct Stream
+  {
+    std::string name;
+    int size;
+    StreamType type;
+    Eigen::VectorXd values;               // Float64
+    std::vector<std::int64_t> int_values; // Int64
+    bool set;                             // since the last logStep()
+    std::ofstream bin;
   };
 
   void initRawFiles();
@@ -271,8 +334,7 @@ private:
   std::map<std::string, MetadataEntry> metadata_registry_;
 
   double loop_time_, mpc_solve_time_, qp_solve_time_, prepare_time_;
-  // stored as doubles, like every payload
-  double status_, iterations_;
+  std::int64_t status_, iterations_;
   Eigen::VectorXd x_traj_buf_, u_traj_buf_;
   Eigen::VectorXd states_out_buf_, inputs_out_buf_;
   Eigen::VectorXd ref_states_out_buf_, ref_inputs_out_buf_;
@@ -291,6 +353,7 @@ private:
   std::ofstream ref_inputs_bin_;
   std::ofstream outputs_bin_;
   std::ofstream ref_outputs_bin_;
+  std::vector<Stream> streams_;
 };
 
 } // namespace affine_mpc

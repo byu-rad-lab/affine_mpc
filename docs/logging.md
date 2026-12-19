@@ -118,8 +118,9 @@ Common arrays in the `.npy` or `.npz` outputs include:
 - `qp_solve_time`: `(N,)` time the QP solver spent solving (`SolveInfo.qp_solve_time`; for OSQP, zero if it is built without profiling)
 - `prepare_time`: `(N,)` total time of the `prepare()` calls before each solve (`SolveInfo.prepare_time`, zero when `prepare()` is not used)
 - `loop_time`: `(N,)` optional user-measured time passed to `logStep()`, e.g. of the whole control loop on hardware (`-1` when not provided)
-- `status`: `(N,)` the `SolveStatus` of each solve, as its integer value (`SolveInfo.status`), so failed or inaccurate solves show up in the log
-- `iterations`: `(N,)` the solver iterations of each solve (`SolveInfo.iterations`)
+- `status`: `(N,)` int64, the `SolveStatus` of each solve, as its integer value (`SolveInfo.status`), so failed or inaccurate solves show up in the log
+- `iterations`: `(N,)` int64, the solver iterations of each solve (`SolveInfo.iterations`)
+- `stream_<name>`: `(N, size)` float64 or int64, each [custom stream](#custom-streams)
 - `meta_*`: the metadata, with ints, doubles, and strings as 0-d arrays (read them with `.item()`) and vectors as 1-d float64 arrays; `meta.npz` holds the same arrays for the `.npy` and raw outputs
 
 The logged `states` start at the current state `x0` passed to `logStep()` (prediction step $k = 0$), followed by the predicted states.
@@ -173,6 +174,46 @@ logger.addMetadata("example_name", std::string{"mass_spring_damper"});
 logger.addMetadata("Q_diag", Q_diag);
 ```
 
+## Custom Streams
+
+Metadata holds one value per log; a stream holds one row per logged step, for values the logger can not know, such as the true plant state next to the measured `x0`, a disturbance, an estimate, or a timing of your own.
+Register each stream with `addStream(name, size[, type])` before the first `logStep()`, then set it with `setStream()` before every `logStep()`, which writes the streams with the step, so they stay aligned with `time`:
+
+=== "Python"
+
+    ```python
+    plant = logger.addStream("plant_state", n)
+    hits = logger.addStream("constraint_hits", 1, ampc.MPCLogger.StreamType.Int64)
+    for k in range(num_steps):
+        ...
+        logger.setStream(plant, x_true)
+        logger.setStream(hits, num_active)
+        logger.logStep(t, x_measured)
+
+    log = ampc.load_log(save_dir)
+    log.streams["plant_state"]  # (N, n) float64
+    ```
+
+=== "C++"
+
+    ```cpp
+    const int plant{logger.addStream("plant_state", n)};
+    const int hits{logger.addStream("constraint_hits", 1,
+                                    affine_mpc::MPCLogger::StreamType::Int64)};
+    for (int k{0}; k < num_steps; ++k) {
+      // ...
+      logger.setStream(plant, x_true);
+      logger.setStream(hits, num_active);
+      logger.logStep(t, x_measured);
+    }
+    ```
+
+- Names are letters, digits, and underscores, unique among the streams; each stream is stored as `stream_<name>`, so names never clash with the built-in arrays.
+- `type` is `StreamType::Float64` (the default) or `StreamType::Int64` (`MPCLogger.StreamType` in Python), for counts, flags, or indices; `setStream()` takes doubles and rounds them to the nearest integer for an `Int64` stream.
+- `logStep()` throws `std::logic_error` (`RuntimeError` in Python) if a stream was not set since the last step, and writes nothing then, so a missed value can not shift a stream against the steps.
+- `setStream()` copies into a buffer allocated by `addStream()`, so it does not allocate in the control loop; `addStream()` after the first step throws `std::logic_error`.
+- Streams are staged like the built-in arrays, so a log that is never finalized keeps them.
+
 ## Loading Logs in Python
 
 `load_log()` reads a log written in any mode, by either interface, and returns an `MPCLog`.
@@ -204,12 +245,14 @@ log.x_min                  # None without state bounds
 (log.status != ampc.SolveStatus.Success.value).sum()  # failed or inaccurate solves
 log.iterations
 
-# metadata added with addMetadata()
+# metadata added with addMetadata(), and custom streams by name
 log.meta["example_name"]
+log.streams["plant_state"]
 ```
 
 Given `save_dir`, it reads `<save_name>.npz`, `<save_name>_npy/`, or `<save_name>_raw/`, whichever exists (pass `name=` for a `save_name` other than `log`); it raises `ValueError` if more than one does, and you can pass the artifact itself instead.
 The array fields (`time`, `loop_time`, `mpc_solve_time`, `qp_solve_time`, `prepare_time`, `status`, `iterations`, `states`, `ref_states`, `inputs`, `ref_inputs`, `outputs`, `ref_outputs`) have the names and shapes listed above, with `status` and `iterations` as int64, `ref_inputs` set to `None` without an input cost, and `outputs` and `ref_outputs` set to `None` without tracked outputs.
+`streams` maps each [custom stream](#custom-streams)'s name, without the `stream_` prefix, to its `(N, size)` array (empty without streams).
 
 The properties give the logged data in one form, whatever the stride and `log_control_points`:
 

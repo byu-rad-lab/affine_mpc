@@ -43,9 +43,12 @@ public:
   void addArray(const std::string& name,
                 const std::int64_t* data,
                 const std::vector<size_t>& shape);
-  void addDoubleArrayFromFile(const std::string& name,
-                              const std::filesystem::path& raw_path,
-                              const std::vector<size_t>& shape);
+  /// Adds a raw file of 8-byte little-endian elements described by `descr`,
+  /// "<f8" (float64) or "<i8" (int64).
+  void addArrayFromFile(const std::string& name,
+                        const std::filesystem::path& raw_path,
+                        const std::vector<size_t>& shape,
+                        const std::string& descr);
 
   void addScalar(const std::string& name, float value);
   void addScalar(const std::string& name, double value);

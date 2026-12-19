@@ -72,7 +72,7 @@ int main(int argc, char** argv)
       }
 
       ampc::NpzWriter writer(output_path);
-      writer.addDoubleArrayFromFile("file_data", raw_path, {2, 2});
+      writer.addArrayFromFile("file_data", raw_path, {2, 2}, "<f8");
       writer.finalize();
       fs::remove(raw_path);
     } else if (case_name == "npz_file_empty") {
@@ -83,7 +83,7 @@ int main(int argc, char** argv)
       }
 
       ampc::NpzWriter writer(output_path);
-      writer.addDoubleArrayFromFile("empty_file_data", raw_path, {0});
+      writer.addArrayFromFile("empty_file_data", raw_path, {0}, "<f8");
       writer.finalize();
       fs::remove(raw_path);
     } else if (case_name == "npz_file_size_mismatch") {
@@ -97,7 +97,7 @@ int main(int argc, char** argv)
       }
 
       ampc::NpzWriter writer(output_path);
-      writer.addDoubleArrayFromFile("bad_file_data", raw_path, {2, 2});
+      writer.addArrayFromFile("bad_file_data", raw_path, {2, 2}, "<f8");
       writer.finalize();
     } else if (case_name == "npy_basic") {
       const fs::path raw_path = output_path.parent_path() / "npy_basic.raw";
@@ -107,14 +107,14 @@ int main(int argc, char** argv)
         fout.write(reinterpret_cast<const char*>(data.data()),
                    static_cast<std::streamsize>(data.size() * sizeof(double)));
       }
-      ampc::NpyWriter::writeDoubleArrayFromFile(output_path, raw_path, {2, 2});
+      ampc::NpyWriter::writeArrayFromFile(output_path, raw_path, {2, 2}, "<f8");
       fs::remove(raw_path);
     } else if (case_name == "npy_empty") {
       const fs::path raw_path = output_path.parent_path() / "npy_empty.raw";
       {
         std::ofstream fout(raw_path, std::ios::binary | std::ios::out);
       }
-      ampc::NpyWriter::writeDoubleArrayFromFile(output_path, raw_path, {0});
+      ampc::NpyWriter::writeArrayFromFile(output_path, raw_path, {0}, "<f8");
       fs::remove(raw_path);
     } else {
       throw std::invalid_argument("Unknown fixture case: " + case_name);

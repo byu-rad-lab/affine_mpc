@@ -5,6 +5,7 @@
 #include <array>
 #include <cassert>
 #include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -30,8 +31,11 @@ namespace {
 // and limits), with one opt_<field> key per Options field (renamed and added
 // with the fields, e.g. opt_min_refined_intervals and
 // opt_num_general_constraints_hard/soft) and the options' enums by name (e.g.
-// ControlPoints); the predicted and reference outputs with tracked outputs
+// ControlPoints); the predicted and reference outputs with tracked outputs;
+// status and iterations as int64; and the custom streams as stream_<name>
 constexpr int kLogFormatVersion{2};
+
+constexpr const char* kStreamPrefix{"stream_"};
 
 // Every key the logger writes itself, whether or not the options log it.
 // addMetadata() rejects them, so load_log() can tell built-in values from user
@@ -180,6 +184,11 @@ template <class Enum> std::string enumName(const Enum value)
   return oss.str();
 }
 
+std::string dtypeName(const std::string& descr)
+{
+  return descr == "<i8" ? "int64" : "float64";
+}
+
 std::string makeShapeString(const std::vector<size_t>& shape)
 {
   std::ostringstream oss;
@@ -226,8 +235,8 @@ MPCLogger::MPCLogger(const MPC* const mpc,
     mpc_solve_time_{0.0},
     qp_solve_time_{0.0},
     prepare_time_{0.0},
-    status_{0.0},
-    iterations_{0.0},
+    status_{0},
+    iterations_{0},
     x_traj_buf_{state_dim_ * horizon_steps_},
     u_traj_buf_{input_dim_ * horizon_steps_}
 {
@@ -391,12 +400,18 @@ void MPCLogger::logStep(double t,
     throw std::invalid_argument("[MPCLogger::logStep] x0 must have size "
                                 + std::to_string(state_dim_) + ", got "
                                 + std::to_string(x0.size()) + ".");
+  for (const Stream& s : streams_)
+    if (!s.set)
+      throw std::logic_error("[MPCLogger::logStep] Stream '" + s.name
+                             + "' was not set since the last logStep(); set "
+                               "every stream with setStream() before each "
+                               "step.");
   const SolveInfo info{mpc_->getSolveInfo()};
   loop_time_ = loop_time;
   mpc_solve_time_ = info.mpc_solve_time;
   qp_solve_time_ = info.qp_solve_time;
   prepare_time_ = info.prepare_time;
-  status_ = static_cast<double>(info.status);
+  status_ = static_cast<std::int64_t>(info.status);
   iterations_ = info.iterations;
 
   mpc_->getPredictedStateTrajectory(x_traj_buf_);
@@ -470,6 +485,80 @@ void MPCLogger::logOutputs(const Eigen::Index i, const int k, bool feedthrough)
   }
   ref_outputs_out_buf_.segment(i * p, p) =
       mpc_->getReferenceOutputTrajectory().segment(k * p, p);
+}
+
+int MPCLogger::addStream(const std::string& name,
+                         const int size,
+                         const StreamType type)
+{
+  if (is_finalized_ || num_logged_steps_ > 0)
+    throw std::logic_error("[MPCLogger::addStream] Streams must be added "
+                           "before the first logStep() and finalize().");
+  const bool valid_name{
+      !name.empty() && std::all_of(name.begin(), name.end(), [](char c) {
+        return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
+      })};
+  if (!valid_name)
+    throw std::invalid_argument("[MPCLogger::addStream] The name '" + name
+                                + "' must be letters, digits, and "
+                                  "underscores.");
+  for (const Stream& s : streams_)
+    if (s.name == name)
+      throw std::invalid_argument("[MPCLogger::addStream] A stream named '"
+                                  + name + "' was already added.");
+  if (size <= 0)
+    throw std::invalid_argument(
+        "[MPCLogger::addStream] size must be positive, got "
+        + std::to_string(size) + ".");
+
+  Stream s{name, size, type, {}, {}, false, {}};
+  if (type == StreamType::Int64)
+    s.int_values.assign(static_cast<std::size_t>(size), 0);
+  else
+    s.values.setZero(size);
+  const std::filesystem::path path{rawDataPath(kStreamPrefix + name)};
+  s.bin.open(path, std::ios::binary | std::ios::out);
+  if (!s.bin.is_open())
+    throw std::runtime_error("[MPCLogger] Failed to open raw payload file: "
+                             + path.string());
+  streams_.push_back(std::move(s));
+  // so a log that is never finalized can still be loaded with the stream
+  writeStagingInfoFile(buildPayloadEntries(),
+                       rawDirPath() / "staging_info.yaml");
+  return static_cast<int>(streams_.size()) - 1;
+}
+
+void MPCLogger::setStream(const int stream,
+                          const Eigen::Ref<const Eigen::VectorXd>& values)
+{
+  if (stream < 0 || stream >= static_cast<int>(streams_.size()))
+    throw std::invalid_argument("[MPCLogger::setStream] Unknown stream handle "
+                                + std::to_string(stream) + ".");
+  Stream& s{streams_[static_cast<std::size_t>(stream)]};
+  if (values.size() != s.size)
+    throw std::invalid_argument("[MPCLogger::setStream] Stream '" + s.name
+                                + "' has size " + std::to_string(s.size)
+                                + ", got " + std::to_string(values.size())
+                                + ".");
+  if (s.type == StreamType::Float64) {
+    s.values = values;
+  } else {
+    // within the int64 range (2^63), where llround is defined
+    constexpr double limit{9.2e18};
+    for (Eigen::Index i{0}; i < values.size(); ++i) {
+      if (!(std::abs(values(i)) < limit))
+        throw std::invalid_argument("[MPCLogger::setStream] Stream '" + s.name
+                                    + "' is int64, so its values must be "
+                                      "finite and within the int64 range.");
+      s.int_values[static_cast<std::size_t>(i)] = std::llround(values(i));
+    }
+  }
+  s.set = true;
+}
+
+void MPCLogger::setStream(const int stream, const double value)
+{
+  setStream(stream, Eigen::Matrix<double, 1, 1>{value});
 }
 
 void MPCLogger::finalize()
@@ -555,6 +644,9 @@ void MPCLogger::closeRawFiles()
     outputs_bin_.close();
   if (ref_outputs_bin_.is_open())
     ref_outputs_bin_.close();
+  for (Stream& s : streams_)
+    if (s.bin.is_open())
+      s.bin.close();
 }
 
 std::vector<MPCLogger::PayloadEntry> MPCLogger::buildPayloadEntries() const
@@ -567,9 +659,12 @@ std::vector<MPCLogger::PayloadEntry> MPCLogger::buildPayloadEntries() const
 
   std::vector<PayloadEntry> payloads;
   payloads.push_back({"time", rawDataPath("time"), rawHeaderPath("time"), {N}});
-  for (const char* name : {"loop_time", "mpc_solve_time", "qp_solve_time",
-                           "prepare_time", "status", "iterations"})
+  for (const char* name :
+       {"loop_time", "mpc_solve_time", "qp_solve_time", "prepare_time"})
     payloads.push_back({name, rawDataPath(name), rawHeaderPath(name), {N}});
+  for (const char* name : {"status", "iterations"})
+    payloads.push_back(
+        {name, rawDataPath(name), rawHeaderPath(name), {N}, "<i8"});
 
   if (K == 1) {
     payloads.push_back(
@@ -606,6 +701,14 @@ std::vector<MPCLogger::PayloadEntry> MPCLogger::buildPayloadEntries() const
     for (const char* name : {"outputs", "ref_outputs"})
       payloads.push_back({name, rawDataPath(name), rawHeaderPath(name), shape});
   }
+  for (const Stream& s : streams_) {
+    const std::string name{kStreamPrefix + s.name};
+    payloads.push_back({name,
+                        rawDataPath(name),
+                        rawHeaderPath(name),
+                        {N, static_cast<size_t>(s.size)},
+                        s.type == StreamType::Int64 ? "<i8" : "<f8"});
+  }
 
   return payloads;
 }
@@ -622,7 +725,7 @@ void MPCLogger::finalizeRawRecoverable(
 {
   const std::filesystem::path raw_dir = rawDirPath();
   for (const auto& payload : payloads)
-    NpyWriter::writeDoubleHeader(payload.header_path, payload.shape);
+    NpyWriter::writeHeader(payload.header_path, payload.shape, payload.descr);
 
   writeParamFileToPath(raw_dir / "params.yaml");
   writeMetaNpzFile(raw_dir / "meta.npz");
@@ -694,8 +797,8 @@ void MPCLogger::writeNpzFromPayloads(const std::vector<PayloadEntry>& payloads,
   NpzWriter writer(npz_path, compress ? NpzWriter::CompressionMode::Deflated
                                       : NpzWriter::CompressionMode::Stored);
   for (const auto& payload : payloads)
-    writer.addDoubleArrayFromFile(payload.name, payload.data_path,
-                                  payload.shape);
+    writer.addArrayFromFile(payload.name, payload.data_path, payload.shape,
+                            payload.descr);
   addMetadataEntries(writer);
   writer.finalize();
 }
@@ -739,8 +842,9 @@ void MPCLogger::writeNpyOutputs(const std::vector<PayloadEntry>& payloads,
   std::filesystem::create_directories(npy_dir);
 
   for (const auto& payload : payloads) {
-    NpyWriter::writeDoubleArrayFromFile(npy_dir / (payload.name + ".npy"),
-                                        payload.data_path, payload.shape);
+    NpyWriter::writeArrayFromFile(npy_dir / (payload.name + ".npy"),
+                                  payload.data_path, payload.shape,
+                                  payload.descr);
   }
 }
 
@@ -765,7 +869,7 @@ void MPCLogger::writeDataInfoFile(
     fout << "    data_file: " << payload.data_path.filename().string() << "\n";
     fout << "    header_file: " << payload.header_path.filename().string()
          << "\n";
-    fout << "    dtype: float64\n";
+    fout << "    dtype: " << dtypeName(payload.descr) << "\n";
     fout << "    shape: " << makeShapeString(payload.shape) << "\n";
     fout << "    endianness: little\n";
     fout << "    fortran_order: false\n";
@@ -792,7 +896,8 @@ void MPCLogger::writeStagingInfoFile(
                              + staging_info_path.string());
   }
 
-  // each `<name>.bin` holds float64 rows of row_shape, one per logged step
+  // each `<name>.bin` holds rows of row_shape, one per logged step, of the
+  // payload's dtype (float64 unless listed under dtypes)
   fout << "format_version: 1\n";
   fout << "mode: " << loggingModeToString(logging_mode_) << "\n";
   fout << "save_name: " << formatString(save_name_) << "\n";
@@ -802,6 +907,10 @@ void MPCLogger::writeStagingInfoFile(
          << makeShapeString({payload.shape.begin() + 1, payload.shape.end()})
          << "\n";
   }
+  fout << "dtypes:\n";
+  for (const auto& payload : payloads)
+    if (payload.descr != "<f8")
+      fout << "  " << payload.name << ": " << dtypeName(payload.descr) << "\n";
 
   fout.close();
   if (!fout) {
@@ -866,9 +975,10 @@ void MPCLogger::writeStep(double t)
                            sizeof(double));
   prepare_time_bin_.write(reinterpret_cast<const char*>(&prepare_time_),
                           sizeof(double));
-  status_bin_.write(reinterpret_cast<const char*>(&status_), sizeof(double));
+  status_bin_.write(reinterpret_cast<const char*>(&status_),
+                    sizeof(std::int64_t));
   iterations_bin_.write(reinterpret_cast<const char*>(&iterations_),
-                        sizeof(double));
+                        sizeof(std::int64_t));
   writeBinary(states_bin_, states_out_buf_);
   writeBinary(inputs_bin_, inputs_out_buf_);
   writeBinary(ref_states_bin_, ref_states_out_buf_);
@@ -877,6 +987,15 @@ void MPCLogger::writeStep(double t)
   if (num_outputs_ > 0) {
     writeBinary(outputs_bin_, outputs_out_buf_);
     writeBinary(ref_outputs_bin_, ref_outputs_out_buf_);
+  }
+  for (Stream& s : streams_) {
+    if (s.type == StreamType::Int64)
+      s.bin.write(reinterpret_cast<const char*>(s.int_values.data()),
+                  static_cast<std::streamsize>(s.int_values.size()
+                                               * sizeof(std::int64_t)));
+    else
+      writeBinary(s.bin, s.values);
+    s.set = false;
   }
   ++num_logged_steps_;
 }

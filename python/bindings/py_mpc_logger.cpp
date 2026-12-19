@@ -48,6 +48,15 @@ from an MPC object.
           "Write all data arrays into a single compressed NPZ (`.npz`) file.")
       .finalize();
 
+  py::native_enum<ampc::MPCLogger::StreamType>(
+      log, "StreamType", "enum.Enum",
+      "The element type of a custom stream (see addStream()).")
+      .value("Float64", ampc::MPCLogger::StreamType::Float64,
+             "float64 values (the default).")
+      .value("Int64", ampc::MPCLogger::StreamType::Int64,
+             "int64 values, e.g. counts, flags, or indices.")
+      .finalize();
+
   log.def(py::init<const ampc::MPC* const, const std::filesystem::path&, double,
                    int, bool, const std::string&, ampc::MPCLogger::Mode>(),
           R"doc(
@@ -113,13 +122,67 @@ Args:
         loop iteration on hardware. Logged as `loop_time` (-1 when not
         provided). The `mpc_solve_time`, `qp_solve_time`, `prepare_time`,
         `status`, and `iterations` of the last solve (see SolveInfo) are logged
-        automatically.
+        automatically. With tracked outputs, the predicted outputs
+        (y_k = C_k x_k + D_k u_k, and y_T = C_T x_T) and their references are
+        logged as `outputs` and `ref_outputs` at the logged prediction steps.
+        The custom streams (see addStream()) are written with the step.
 
 Raises:
-    RuntimeError: If the MPC solver has not been initialized.
+    RuntimeError: If the MPC solver has not been initialized, or if a stream
+        was not set with setStream() since the last logStep() (nothing is
+        written then).
     ValueError: If x0 does not have size state_dim.
           )doc",
           py::arg("t"), py::arg("x0"), py::arg("loop_time") = -1.0);
+
+  log.def("addStream", &ampc::MPCLogger::addStream,
+          R"doc(
+Register a custom stream: `size` values per logged step, saved next to the
+built-in arrays as `stream_<name>`, shape (N, size).
+
+A stream holds per-step values the logger can not know, e.g. the true plant
+state, a disturbance, an estimate, or a timing of your own. Register every
+stream before the first logStep(), then set each one with setStream() before
+every logStep(), which writes them with the step, so they stay aligned with
+`time`. load_log() reads them into `MPCLog.streams[name]`.
+
+Args:
+    name: Stream name: letters, digits, and underscores, unique among the
+        streams.
+    size: Number of values per step (positive).
+    type: Element type (setStream() rounds StreamType.Int64 values to the
+        nearest integer).
+
+Returns:
+    The handle to pass to setStream().
+
+Raises:
+    ValueError: If the name is invalid or taken, or size is not positive.
+    RuntimeError: After the first logStep() or after finalize().
+          )doc",
+          py::arg("name"), py::arg("size"),
+          py::arg("type") = ampc::MPCLogger::StreamType::Float64);
+
+  log.def("setStream",
+          py::overload_cast<int, const Eigen::Ref<const Eigen::VectorXd>&>(
+              &ampc::MPCLogger::setStream),
+          R"doc(
+Set a stream's values for the next logStep().
+
+Args:
+    stream: Handle returned by addStream().
+    values: The stream's `size` values (a 1D array), or a number for a stream
+        of size 1.
+
+Raises:
+    ValueError: If the handle or the size is wrong, or an Int64 value is not
+        finite or out of the int64 range.
+          )doc",
+          py::arg("stream"), py::arg("values"));
+  log.def("setStream",
+          py::overload_cast<int, double>(&ampc::MPCLogger::setStream),
+          "Set the value of a stream of size 1 (see the overload above).",
+          py::arg("stream"), py::arg("values"));
 
   log.def(
       "addMetadata",

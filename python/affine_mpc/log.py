@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import enum
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
@@ -23,7 +23,10 @@ from ._bindings import (
 
 __all__ = ["MPCLog", "load_log"]
 
+# every payload has 8-byte little-endian elements, float64 or int64
 _ROW_BYTES = np.dtype("<f8").itemsize
+_DTYPES = {"float64": np.dtype("<f8"), "int64": np.dtype("<i8")}
+_STREAM_PREFIX = "stream_"
 # the log_format_version this reader understands
 _FORMAT_VERSION = 2
 
@@ -72,6 +75,9 @@ class MPCLog:
     terminal step), with tracked outputs (options.num_outputs > 0)"""
     ref_outputs: NDArray[np.float64] | None = None
     """same shape as outputs"""
+    streams: dict[str, NDArray[Any]] = field(default_factory=dict)
+    """(N, size) custom streams added with MPCLogger.addStream(), by name,
+    float64 or int64"""
 
     # logger settings
     ts: float
@@ -308,8 +314,6 @@ def _vector(value: np.ndarray) -> NDArray[np.float64]:
 
 # per-step arrays logged only with some options
 _OPTIONAL_FIELDS = ("ref_inputs", "outputs", "ref_outputs")
-# per-step arrays logged as float64 that hold integers
-_INT_FIELDS = ("status", "iterations")
 # converters for the built-in metadata that becomes an attribute of the same
 # name; the opt_<field> keys and bounded_states become MPCLog.options, and the
 # _UNUSED keys are for readers without this module
@@ -386,10 +390,13 @@ def _make_log(
         )
 
     fields: dict[str, Any] = {f: arrays[f] for f in _DATA_FIELDS}
-    for f in _INT_FIELDS:
-        fields[f] = np.asarray(fields[f], dtype=np.int64)
     for f in _OPTIONAL_FIELDS:
         fields[f] = arrays.get(f)
+    fields["streams"] = {
+        key[len(_STREAM_PREFIX) :]: value
+        for key, value in arrays.items()
+        if key.startswith(_STREAM_PREFIX)
+    }
     options: dict[str, Any] = {}
     meta: dict[str, Any] = {}
     for key, value in raw_meta.items():
@@ -444,7 +451,7 @@ def _read_raw(raw_dir: Path, mmap: bool) -> tuple[dict[str, np.ndarray], bool]:
     those of a logger that was never finalized have their row shapes in
     staging_info.yaml, and the step count follows from the file sizes."""
     finalized = (raw_dir / "data_info.yaml").exists()
-    shapes = {}
+    shapes, dtypes = {}, {}
     if finalized:
         for header in raw_dir.glob("*.npyh"):
             with open(header, "rb") as f:
@@ -453,18 +460,21 @@ def _read_raw(raw_dir: Path, mmap: bool) -> tuple[dict[str, np.ndarray], bool]:
                     shape, fortran_order, dtype = np.lib.format.read_array_header_1_0(f)
                 else:
                     shape, fortran_order, dtype = np.lib.format.read_array_header_2_0(f)
-            if fortran_order or dtype != np.dtype("<f8"):
+            if fortran_order or dtype not in _DTYPES.values():
                 raise ValueError(
-                    f"{header} must describe little-endian float64 in C order"
+                    f"{header} must describe little-endian float64 or int64 in "
+                    "C order"
                 )
             shapes[header.stem] = tuple(shape)
+            dtypes[header.stem] = dtype
     else:
         staging_info = raw_dir / "staging_info.yaml"
         if not staging_info.exists():
             raise ValueError(
                 f"{raw_dir} has neither data_info.yaml nor staging_info.yaml"
             )
-        rows = _read_row_shapes(staging_info)
+        rows, row_dtypes = _read_staging_info(staging_info)
+        dtypes = {key: _DTYPES[row_dtypes.get(key, "float64")] for key in rows}
         sizes = {key: (raw_dir / f"{key}.bin").stat().st_size for key in rows}
         num_steps = min(
             sizes[key] // (_ROW_BYTES * int(np.prod(row))) for key, row in rows.items()
@@ -477,23 +487,35 @@ def _read_raw(raw_dir: Path, mmap: bool) -> tuple[dict[str, np.ndarray], bool]:
         count = int(np.prod(shape))
         if data_file.stat().st_size < count * _ROW_BYTES:
             raise ValueError(f"{data_file} is shorter than its shape {shape}")
+        dtype = dtypes[key]
         if mmap and count > 0:
-            arrays[key] = np.memmap(data_file, dtype="<f8", mode="r", shape=shape)
+            arrays[key] = np.memmap(data_file, dtype=dtype, mode="r", shape=shape)
         else:
-            arrays[key] = np.fromfile(data_file, dtype="<f8", count=count).reshape(
+            arrays[key] = np.fromfile(data_file, dtype=dtype, count=count).reshape(
                 shape
             )
     return arrays, finalized
 
 
-def _read_row_shapes(path: Path) -> dict[str, tuple[int, ...]]:
-    rows, in_rows = {}, False
+def _read_staging_info(
+    path: Path,
+) -> tuple[dict[str, tuple[int, ...]], dict[str, str]]:
+    """The row shape of every payload, and the dtype of those that are not
+    float64."""
+    rows: dict[str, tuple[int, ...]] = {}
+    dtypes: dict[str, str] = {}
+    section = None
     for line in path.read_text().splitlines():
-        if line.startswith("row_shapes:"):
-            in_rows = True
-        elif in_rows and line.startswith("  "):
+        if line.startswith(("row_shapes:", "dtypes:")):
+            section = line[:-1]
+        elif section is not None and line.startswith("  "):
             key, value = line.strip().split(": ", 1)
-            rows[key] = tuple(int(v) for v in value.strip("[]").split(",") if v.strip())
+            if section == "row_shapes":
+                rows[key] = tuple(
+                    int(v) for v in value.strip("[]").split(",") if v.strip()
+                )
+            else:
+                dtypes[key] = value
         else:
-            in_rows = False
-    return rows
+            section = None
+    return rows, dtypes

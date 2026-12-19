@@ -3662,6 +3662,14 @@ class MPCLogger:
         NpzUncompressed: typing.ClassVar[MPCLogger.Mode]
         RawRecoverable: typing.ClassVar[MPCLogger.Mode]
 
+    class StreamType(enum.Enum):
+        """
+        The element type of a custom stream (see addStream()).
+        """
+
+        Float64: typing.ClassVar[MPCLogger.StreamType]
+        Int64: typing.ClassVar[MPCLogger.StreamType]
+
     def __init__(
         self,
         mpc: MPC,
@@ -3737,6 +3745,37 @@ class MPCLogger:
                 opt_input_cost).
         """
 
+    def addStream(
+        self,
+        name: str,
+        size: int,
+        type: MPCLogger.StreamType = MPCLogger.StreamType.Float64,
+    ) -> int:
+        """
+        Register a custom stream: `size` values per logged step, saved next to the
+        built-in arrays as `stream_<name>`, shape (N, size).
+
+        A stream holds per-step values the logger can not know, e.g. the true plant
+        state, a disturbance, an estimate, or a timing of your own. Register every
+        stream before the first logStep(), then set each one with setStream() before
+        every logStep(), which writes them with the step, so they stay aligned with
+        `time`. load_log() reads them into `MPCLog.streams[name]`.
+
+        Args:
+            name: Stream name: letters, digits, and underscores, unique among the
+                streams.
+            size: Number of values per step (positive).
+            type: Element type (setStream() rounds StreamType.Int64 values to the
+                nearest integer).
+
+        Returns:
+            The handle to pass to setStream().
+
+        Raises:
+            ValueError: If the name is invalid or taken, or size is not positive.
+            RuntimeError: After the first logStep() or after finalize().
+        """
+
     def captureMPCSnapshot(self) -> None:
         """
         Manually capture a snapshot of an MPC object's current parameters.
@@ -3771,11 +3810,41 @@ class MPCLogger:
                 loop iteration on hardware. Logged as `loop_time` (-1 when not
                 provided). The `mpc_solve_time`, `qp_solve_time`, `prepare_time`,
                 `status`, and `iterations` of the last solve (see SolveInfo) are logged
-                automatically.
+                automatically. With tracked outputs, the predicted outputs
+                (y_k = C_k x_k + D_k u_k, and y_T = C_T x_T) and their references are
+                logged as `outputs` and `ref_outputs` at the logged prediction steps.
+                The custom streams (see addStream()) are written with the step.
 
         Raises:
-            RuntimeError: If the MPC solver has not been initialized.
+            RuntimeError: If the MPC solver has not been initialized, or if a stream
+                was not set with setStream() since the last logStep() (nothing is
+                written then).
             ValueError: If x0 does not have size state_dim.
+        """
+
+    @typing.overload
+    def setStream(
+        self,
+        stream: int,
+        values: typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"],
+    ) -> None:
+        """
+        Set a stream's values for the next logStep().
+
+        Args:
+            stream: Handle returned by addStream().
+            values: The stream's `size` values (a 1D array), or a number for a stream
+                of size 1.
+
+        Raises:
+            ValueError: If the handle or the size is wrong, or an Int64 value is not
+                finite or out of the int64 range.
+        """
+
+    @typing.overload
+    def setStream(self, stream: int, values: float) -> None:
+        """
+        Set the value of a stream of size 1 (see the overload above).
         """
 
     def writeParamFile(self, filename: os.PathLike[str] | str | bytes = "") -> None:

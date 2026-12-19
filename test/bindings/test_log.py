@@ -37,6 +37,7 @@ DATA_FIELDS = (
     "ref_inputs",
     "outputs",
     "ref_outputs",
+    "streams",
 )
 # custom metadata, including values a text format would round (0.1 + 0.2),
 # turn into ints (2.0), or read as numbers or vectors (the strings)
@@ -569,9 +570,13 @@ def test_load_log_recovers_a_log_that_was_never_finalized(tmp_path):
 
         mpc = _make_mpc()
         logger = ampc.MPCLogger(mpc, {str(tmp_path)!r}, 0.1, prediction_stride=5)
+        plant = logger.addStream("plant", 2)
+        count = logger.addStream("count", 1, ampc.MPCLogger.StreamType.Int64)
         x = np.array([1.0, 0.0])
         assert mpc.solve(x) == ampc.SolveStatus.Success
         for k in range({steps}):
+            logger.setStream(plant, np.array([k, -k], dtype=float))
+            logger.setStream(count, k)
             logger.logStep(0.1 * k, x)
         os._exit(0)
         """)
@@ -591,6 +596,13 @@ def test_load_log_recovers_a_log_that_was_never_finalized(tmp_path):
     assert log.states.shape == (N, 3, 2)
     assert log.options.input_cost == ampc.InputCostMode.ControlPoints
     assert log.meta == {}
+    assert log.status.dtype == np.int64
+    # the streams, whose types are in staging_info.yaml (the shortest file
+    # sets N, so the streams have at least N rows written)
+    assert log.streams["plant"].dtype == np.float64
+    np.testing.assert_array_equal(log.streams["plant"][:, 0], np.arange(N))
+    np.testing.assert_array_equal(log.streams["count"][:, 0], np.arange(N))
+    assert log.streams["count"].dtype == np.int64
 
     # a partly written last step is dropped
     states_bin = raw_dir / "states.bin"
@@ -598,6 +610,84 @@ def test_load_log_recovers_a_log_that_was_never_finalized(tmp_path):
     with open(states_bin, "r+b") as f:
         f.truncate(N * row_bytes - 5)
     assert ampc.load_log(tmp_path).num_steps == N - 1
+
+
+def _write_stream_log(save_dir, mode):
+    mpc = _make_mpc()
+    logger = ampc.MPCLogger(mpc, save_dir, 0.1, mode=mode)
+    plant = logger.addStream("plant_state", 2)
+    flag = logger.addStream("flag", 1, ampc.MPCLogger.StreamType.Int64)
+    idx = logger.addStream("indices", 3, type=ampc.MPCLogger.StreamType.Int64)
+    x = np.array([1.0, 0.0])
+    for k in range(4):
+        assert mpc.solve(x) == ampc.SolveStatus.Success
+        logger.setStream(plant, x + 0.5)
+        logger.setStream(flag, float(k % 2))
+        logger.setStream(idx, np.array([k, 2.4 * k, -2.6]))
+        logger.logStep(0.1 * k, x)
+        x = x + 0.1 * np.array([x[1], -x[0]])
+    logger.finalize()
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_load_log_with_streams(tmp_path, mode):
+    _write_stream_log(tmp_path, mode)
+    log = ampc.load_log(tmp_path)
+
+    assert set(log.streams) == {"plant_state", "flag", "indices"}
+    # aligned with the steps
+    np.testing.assert_array_equal(log.streams["plant_state"], log.x + 0.5)
+    np.testing.assert_array_equal(log.streams["flag"], [[0], [1], [0], [1]])
+    # Int64 values are rounded to the nearest integer
+    np.testing.assert_array_equal(
+        log.streams["indices"], [[k, round(2.4 * k), -3] for k in range(4)]
+    )
+    assert log.streams["plant_state"].dtype == np.float64
+    assert log.streams["flag"].dtype == np.int64
+    assert log.streams["indices"].dtype == np.int64
+    assert log.status.dtype == np.int64 and log.iterations.dtype == np.int64
+    # streams are not metadata
+    assert log.meta == {}
+
+
+def test_streams_are_checked(tmp_path):
+    mpc = _make_mpc()
+    logger = ampc.MPCLogger(mpc, tmp_path, 0.1)
+    for name in ("", "has space", "dash-name", "dot.name"):
+        with pytest.raises(ValueError, match="letters, digits, and underscores"):
+            logger.addStream(name, 1)
+    with pytest.raises(ValueError, match="must be positive"):
+        logger.addStream("a", 0)
+    a = logger.addStream("a", 2)
+    with pytest.raises(ValueError, match="already added"):
+        logger.addStream("a", 1)
+    b = logger.addStream("b", 1, ampc.MPCLogger.StreamType.Int64)
+    with pytest.raises(ValueError, match="has size 2, got 3"):
+        logger.setStream(a, np.ones(3))
+    with pytest.raises(ValueError, match="Unknown stream handle"):
+        logger.setStream(7, 1.0)
+    for bad in (np.nan, np.inf, 1e19):
+        with pytest.raises(ValueError, match="finite and within the int64 range"):
+            logger.setStream(b, bad)
+
+    # every stream must be set before each step, and nothing is written then
+    x = np.array([1.0, 0.0])
+    assert mpc.solve(x) == ampc.SolveStatus.Success
+    logger.setStream(a, np.ones(2))
+    with pytest.raises(RuntimeError, match="Stream 'b' was not set"):
+        logger.logStep(0.0, x)
+    logger.setStream(b, 3)
+    logger.logStep(0.0, x)
+    with pytest.raises(RuntimeError, match="Stream 'a' was not set"):
+        logger.logStep(0.1, x)
+    with pytest.raises(RuntimeError, match="before the first logStep"):
+        logger.addStream("late", 1)
+    logger.finalize()
+
+    log = ampc.load_log(tmp_path)
+    assert log.num_steps == 1
+    np.testing.assert_array_equal(log.streams["a"], [[1.0, 1.0]])
+    np.testing.assert_array_equal(log.streams["b"], [[3]])
 
 
 def test_raw_recoverable_finalize_replaces_staging_info(tmp_path):

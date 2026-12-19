@@ -68,6 +68,8 @@ pybind11_stubgen.main(
         "--enum-class-locations",
         "Mode$:MPCLogger",
         "--enum-class-locations",
+        "StreamType$:MPCLogger",
+        "--enum-class-locations",
         "ModelSparsity$:affine_mpc._bindings",
         "--enum-class-locations",
         "StateBoundMode$:affine_mpc._bindings",

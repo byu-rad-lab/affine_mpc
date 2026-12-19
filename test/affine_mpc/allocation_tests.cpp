@@ -1,5 +1,6 @@
 #include "affine_mpc/discretizer.hpp"
 #include "affine_mpc/mpc.hpp"
+#include "affine_mpc/mpc_logger.hpp"
 #include "affine_mpc/options.hpp"
 #include "affine_mpc/parameterization.hpp"
 #ifdef AFFINE_MPC_WITH_DAQP
@@ -662,6 +663,32 @@ INSTANTIATE_TEST_SUITE_P(
     [](const ::testing::TestParamInfo<AllocationCase>& info) {
       return info.param.name;
     });
+
+// setStream() copies into the buffers addStream() allocated
+TEST(AllocationTester, givenLoggerStreams_SetStreamDoesNotAllocate)
+{
+#ifndef AMPC_COUNT_ALLOCATIONS
+  GTEST_SKIP() << "allocation counting needs glibc and no sanitizer";
+#endif
+  ampc::MPC mpc{2, 1, ampc::Parameterization::bspline(10, 2, 5)};
+  const std::string dir{uniqueTempDir("allocation_streams").string()};
+  {
+    ampc::MPCLogger logger{&mpc, dir, 0.1};
+    const int plant{logger.addStream("plant", 2)};
+    const int count{
+        logger.addStream("count", 3, ampc::MPCLogger::StreamType::Int64)};
+    const Vector2d x{0.5, -0.2};
+    const Vector3d c{1.0, 2.0, 3.0};
+    EXPECT_EQ(countAllocations([&] {
+                logger.setStream(plant, x);
+                logger.setStream(count, c);
+              }),
+              0u);
+    const int scalar{logger.addStream("scalar", 1)};
+    EXPECT_EQ(countAllocations([&] { logger.setStream(scalar, 0.3); }), 0u);
+  }
+  std::filesystem::remove_all(dir);
+}
 
 TEST(AllocationCounter, givenHeapAllocation_CountsIt)
 {

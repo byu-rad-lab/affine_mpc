@@ -114,6 +114,41 @@ TEST_F(MPCLoggerTest, RawRecoverableModeWritesRecoverableOutputs)
   EXPECT_FALSE(fs::exists(test_dir_ / "raw_log.npz"));
 }
 
+// Custom streams are written with each step, with their element types in the
+// raw headers' descriptions (the values are checked with load_log() in Python)
+TEST_F(MPCLoggerTest, StreamsAreWrittenWithTheirTypes)
+{
+  {
+    ampc::MPCLogger logger(mpc_.get(), test_dir_, 0.1, 1, false, "log",
+                           ampc::MPCLogger::Mode::RawRecoverable);
+    const int plant{logger.addStream("plant", 2)};
+    const int count{
+        logger.addStream("count", 1, ampc::MPCLogger::StreamType::Int64)};
+    EXPECT_THROW(logger.addStream("plant", 1), std::invalid_argument);
+    EXPECT_THROW(logger.addStream("bad name", 1), std::invalid_argument);
+    EXPECT_THROW(logger.setStream(plant, 1.0), std::invalid_argument);
+
+    const Eigen::Vector2d x0{1.0, 0.5};
+    ASSERT_EQ(mpc_->solve(x0), ampc::SolveStatus::Success);
+    logger.setStream(plant, x0);
+    EXPECT_THROW(logger.logStep(0.0, x0), std::logic_error); // count not set
+    logger.setStream(count, 2.0);
+    logger.logStep(0.0, x0);
+    EXPECT_THROW(logger.addStream("late", 1), std::logic_error);
+    logger.finalize();
+  }
+  const fs::path raw_dir{test_dir_ / "log_raw"};
+  auto header = [&](const std::string& name) {
+    std::ifstream fin{raw_dir / (name + ".npyh"), std::ios::binary};
+    return std::string{std::istreambuf_iterator<char>{fin}, {}};
+  };
+  EXPECT_NE(header("stream_plant").find("'<f8'"), std::string::npos);
+  EXPECT_NE(header("stream_plant").find("(1, 2)"), std::string::npos);
+  EXPECT_NE(header("stream_count").find("'<i8'"), std::string::npos);
+  EXPECT_NE(header("status").find("'<i8'"), std::string::npos);
+  EXPECT_EQ(fs::file_size(raw_dir / "stream_count.bin"), 8u);
+}
+
 TEST_F(MPCLoggerTest, ParamFileQuotesAmbiguousStrings)
 {
   ampc::MPCLogger logger(mpc_.get(), test_dir_, 0.1, 1, false, "log",
