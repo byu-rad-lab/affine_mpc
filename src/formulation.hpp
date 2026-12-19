@@ -678,9 +678,9 @@ protected:
   QPEntries P_output_state_, P_output_cross_, P_output_ctrl_;
   Eigen::MatrixXd WC_, WD_, G_xx_, G_ux_, G_uu_, P_output_c_;
   Eigen::VectorXd P_output_ctrl_values_, output_q_c_, output_r_weighted_;
-  // the terminal state block of P above the diagonal, column by column (always
-  // declared, so a dense terminal weight or C_T can be set after
-  // initialization)
+  // the terminal state block of P above the diagonal, column by column,
+  // declared only when it can be nonzero at initialization (see
+  // TrackedEntries::trackTerminalFor())
   QPEntries P_terminal_entries_;
   // The dynamics rows: Bd times the basis weights (an n x m block per step and
   // band entry), Ad on x_k (n x n per step k >= 1), and -x_{k+1}

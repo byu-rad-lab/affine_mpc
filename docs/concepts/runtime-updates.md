@@ -219,8 +219,8 @@ The categories differ in cost:
 | --- | --- | --- | --- | --- |
 | Initial state $\bm{x}_0$ | `solve()` | $\bm{v}$, $q$, state-limit and constraint bounds | first dynamics-row bounds, general constraint bounds | No |
 | Model offset $\bm{w}$ | `setModelOffset*()` | $\bm{v}$, $q$, state-limit and constraint bounds | dynamics-row bounds | No |
-| Model $A$, $B$ | `setModelDiscrete()`, `setModelContinuous2Discrete()` | $S$, $P$, state-bound and constraint rows of $A_\mathrm{qp}$ | dynamics blocks of $A_\mathrm{qp}$ | Yes |
-| Weights | `setStateWeights()`, `setStateWeightsTerminal()`, `setInputWeights()`, `setInputRateWeights()`, `setStateBoundPenalties()`, `setGeneralConstraintPenalties()`, `setTerminalConstraintPenalties()`, `setOutputMatrices()`, `setOutputWeights()` | $P$, $q$ | weight blocks of $P$, $q$ | Yes |
+| Model $A$, $B$ | `setModelDiscrete()`, `setModelContinuous2Discrete()`, `setModelTrajectoryDiscrete()`, `setModelTrajectoryContinuous2Discrete()` | $S$, $P$, state-bound and constraint rows of $A_\mathrm{qp}$ | dynamics blocks of $A_\mathrm{qp}$ | Yes |
+| Weights | `setStateWeights()`, `setStateWeightsTerminal()`, `setInputWeights()`, `setInputRateWeights()`, `setStateBoundPenalties()`, `setGeneralConstraintPenalties()`, `setTerminalConstraintPenalties()`, `setOutputMatrices()`, `setOutputMatricesTrajectory()`, `setOutputWeights()`, `setOutputWeightsTerminal()` | $P$, $q$ | weight blocks of $P$, $q$ | Yes |
 | References and linear costs | `setReference*()`, `setLinearCost*()` | $q$ | $q$ | No |
 | Limits and slew rates | `setInputLimits()`, `setStateLimits()`, `setSlewRate()`, `setSlewRateInitial()`, constraint bounds | $\bm{\ell}$, $\bm{\upsilon}$ | $\bm{\ell}$, $\bm{\upsilon}$ | No |
 | Constraint matrices $H_x$, $H_u$, $H_\mathrm{f}$ | `setGeneralConstraints*()`, `setTerminalConstraints*()` | constraint rows of $A_\mathrm{qp}$ (with $S$) and their bounds | constraint rows of $A_\mathrm{qp}$, general constraint bounds | Yes |

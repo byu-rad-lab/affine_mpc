@@ -136,7 +136,8 @@ class MPCLog:
 
     @property
     def t_pred(self) -> NDArray[np.float64]:
-        """(N, K) time of each logged prediction sample, aligned with x_pred and u_pred."""
+        """(N, K) time of each logged prediction sample, aligned with x_pred and
+        u_pred."""
         return self.time[:, None] + self._pred_steps() * self.ts
 
     @property
@@ -156,7 +157,8 @@ class MPCLog:
 
     @property
     def x_ref_pred(self) -> NDArray[np.float64]:
-        """(N, K, n) reference states at the logged prediction steps (a view of ref_states)."""
+        """(N, K, n) reference states at the logged prediction steps (a view of
+        ref_states)."""
         return _with_k_axis(self.ref_states)
 
     @property
@@ -261,7 +263,8 @@ def load_log(
         if len(found) > 1:
             listed = ", ".join(p.name for p in found)
             raise ValueError(
-                f"Found several logs named '{name}' in {path} ({listed}); pass one of them as path"
+                f"Found several logs named '{name}' in {path} ({listed}); "
+                "pass one of them as path"
             )
         path = found[0]
 

@@ -27,8 +27,10 @@ namespace {
 // the NPY and raw directories, and <save_name>_params.yaml
 // 2: the per-step status and iterations; the snapshot keeps only what is
 // needed to interpret the trajectories (dimensions, options, parameterization,
-// and limits), with the options' enums by name (e.g. ControlPoints); the
-// predicted and reference outputs with tracked outputs
+// and limits), with one opt_<field> key per Options field (renamed and added
+// with the fields, e.g. opt_min_refined_intervals and
+// opt_num_general_constraints_hard/soft) and the options' enums by name (e.g.
+// ControlPoints); the predicted and reference outputs with tracked outputs
 constexpr int kLogFormatVersion{2};
 
 // Every key the logger writes itself, whether or not the options log it.

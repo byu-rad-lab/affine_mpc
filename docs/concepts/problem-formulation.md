@@ -376,7 +376,7 @@ at the cost $\bm{\rho}_{h,1}^\T \bm{s}_h + \lVert \bm{s}_h \rVert^2_{\diag(\bm{\
 Set the penalties with `setGeneralConstraintPenalties(l1, l2)` and `setTerminalConstraintPenalties(l1, l2)`, one entry per soft constraint (there is no default).
 They act as for the [soft state bounds](#soft): a large enough L1 penalty keeps the constraints exact while they can be met, and an L2 penalty helps OSQP converge.
 Both counts default to zero, so constraints are hard unless you choose otherwise.
-Soften the constraints that involve the states and can become impossible to meet; a constraint on the inputs only can always be met, so softening it only adds rows.
+Soften the constraints that involve the states and can become impossible to meet; a constraint on the inputs only does not depend on the state, but it can still conflict with the input limits, another input constraint, or the slew rates (the initial slew rate depends on the previous input), so soften it only if such a conflict is possible, since softening adds rows.
 
 Changing a constraint matrix ($H_x$, $H_u$, $H_{\mathrm{f}}$, or their soft counterparts) rebuilds QP matrices and makes OSQP refactor, like a model change; changing only the bounds is cheap.
 With the condensed formulation, as with the model, an entry of these matrices that may become nonzero later must be nonzero when the solver is initialized; the sparse formulation keeps every entry in its sparsity pattern (see [Runtime Updates](runtime-updates.md)).

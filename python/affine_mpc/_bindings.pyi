@@ -2247,7 +2247,9 @@ class MPC:
         """
         Propagate the internal discrete-time model for one step.
 
-        Model must be set prior to calling this method.
+        Model must be set prior to calling this method. With a time-varying model or
+        offset, it uses step 0's model; propagateModel(k, x, u) propagates another
+        step's.
 
         Args:
             x: Current state vector.
@@ -2267,7 +2269,9 @@ class MPC:
         """
         Propagate the internal discrete-time model for one step.
 
-        Model must be set prior to calling this method.
+        Model must be set prior to calling this method. With a time-varying model or
+        offset, it uses step 0's model; propagateModel(k, x, u) propagates another
+        step's.
 
         Args:
             x: Current state vector.
@@ -2873,9 +2877,10 @@ class MPC:
         Set the discrete model of every horizon step (ModelVariation.TimeVarying), with
         step k at index k: Ad_traj[k] is A_k.
 
-        Allocate the arrays once (e.g. Ad_traj = np.empty((T, n, n))) and fill them in
-        place each update (Ad_traj[k] = ...); a list of arrays also works but is
-        converted on every call.
+        Allocate the arrays once with emptyModel(), in the layout this setter uses
+        without a copy, and fill them in place each update (Ad_traj[k] = ...); other
+        arrays, such as numpy.empty((T, n, n)) or a list of arrays, also work but are
+        copied on every call.
 
         Args:
             Ad_traj: A_0, ..., A_{T-1} (T x state_dim x state_dim).

@@ -335,7 +335,9 @@ public:
   /**
    * @brief Propagate the internal discrete-time model for one step.
    *
-   *   Model must be set prior to calling this method.
+   *   Model must be set prior to calling this method. With a time-varying
+   *   model or offset, it uses step 0's model; propagateModel(int, ...)
+   *   propagates another step's.
    * @param x Current state.
    * @param u Current input.
    * @param x_next Output vector for next state.
