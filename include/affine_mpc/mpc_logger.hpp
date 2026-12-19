@@ -140,7 +140,9 @@ public:
    *   control loop iteration on hardware. Logged as `loop_time` (-1 when not
    *   provided). The `mpc_solve_time`, `qp_solve_time`, `prepare_time`,
    *   `status`, and `iterations` of the last solve (see SolveInfo) are logged
-   *   automatically.
+   *   automatically. With tracked outputs, the predicted outputs
+   *   (y_k = C_k x_k + D_k u_k, and y_T = C_T x_T) and their references are
+   *   logged as `outputs` and `ref_outputs` at the logged prediction steps.
    * @throws std::logic_error if the MPC solver has not been initialized.
    * @throws std::invalid_argument if x0 does not have size state_dim.
    */
@@ -231,6 +233,7 @@ private:
                    int precision);
   void writeMetaNpzFile(const std::filesystem::path& path) const;
   void addMetadataEntries(NpzWriter& writer) const;
+  void logOutputs(Eigen::Index i, int k, bool feedthrough);
   void writeStep(double t);
 
   std::filesystem::path rawDirPath() const;
@@ -252,10 +255,12 @@ private:
   // at the strided steps, like ref_states
   const bool log_ref_inputs_;
   const bool ref_inputs_control_points_;
+  // outputs and ref_outputs are logged when positive (tracked outputs)
+  const int num_outputs_;
   const Mode logging_mode_;
 
   std::vector<int> strided_k_;
-  Eigen::Index logged_x_dim_, logged_u_dim_, logged_ref_u_dim_;
+  Eigen::Index logged_x_dim_, logged_u_dim_, logged_ref_u_dim_, logged_y_dim_;
 
   std::filesystem::path save_dir_;
   std::string save_name_;
@@ -271,6 +276,7 @@ private:
   Eigen::VectorXd x_traj_buf_, u_traj_buf_;
   Eigen::VectorXd states_out_buf_, inputs_out_buf_;
   Eigen::VectorXd ref_states_out_buf_, ref_inputs_out_buf_;
+  Eigen::VectorXd outputs_out_buf_, ref_outputs_out_buf_;
 
   std::ofstream time_bin_;
   std::ofstream loop_time_bin_;
@@ -283,6 +289,8 @@ private:
   std::ofstream inputs_bin_;
   std::ofstream ref_states_bin_;
   std::ofstream ref_inputs_bin_;
+  std::ofstream outputs_bin_;
+  std::ofstream ref_outputs_bin_;
 };
 
 } // namespace affine_mpc

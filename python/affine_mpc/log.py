@@ -33,12 +33,12 @@ class MPCLog:
     """One log written by MPCLogger.
 
     The per-step arrays are stored as MPCLogger writes them, with `N` logged
-    steps, `K` logged prediction samples, `n` states, `m` inputs, and `nc`
-    control points; the properties give the same data in fixed shapes. Every
-    value the logger records about itself and the MPC is an attribute, and
-    `meta` holds only the metadata added with `MPCLogger.addMetadata()` (such
-    as weights, which the logger does not record). Attributes for values that depend on an option are None when the option
-    leaves them out.
+    steps, `K` logged prediction samples, `n` states, `m` inputs, `p` outputs,
+    and `nc` control points; the properties give the same data in fixed shapes.
+    Every value the logger records about itself and the MPC is an attribute,
+    and `meta` holds only the metadata added with `MPCLogger.addMetadata()`
+    (such as weights, which the logger does not record). Attributes for values
+    that depend on an option are None when the option leaves them out.
     """
 
     # per-step data
@@ -67,6 +67,11 @@ class MPCLog:
     ref_inputs: NDArray[np.float64] | None = None
     """logged with an input cost (see the logging docs for its shape); u_ref_pred
     gives the sampled reference in every case"""
+    outputs: NDArray[np.float64] | None = None
+    """(N, K, p) or (N, p) predicted outputs C_k x_k + D_k u_k (C_T x_T at the
+    terminal step), with tracked outputs (options.num_outputs > 0)"""
+    ref_outputs: NDArray[np.float64] | None = None
+    """same shape as outputs"""
 
     # logger settings
     ts: float
@@ -187,6 +192,32 @@ class MPCLog:
             return self._evaluate(self.ref_inputs)
         return _with_k_axis(self.ref_inputs)
 
+    @property
+    def y(self) -> NDArray[np.float64] | None:
+        """(N, p) output at each step, from the state passed to logStep(), or
+        None without tracked outputs."""
+        y_pred = self.y_pred
+        return None if y_pred is None else y_pred[:, 0]
+
+    @property
+    def y_ref(self) -> NDArray[np.float64] | None:
+        """(N, p) reference output at each step, or None without tracked
+        outputs."""
+        y_ref_pred = self.y_ref_pred
+        return None if y_ref_pred is None else y_ref_pred[:, 0]
+
+    @property
+    def y_pred(self) -> NDArray[np.float64] | None:
+        """(N, K, p) predicted outputs at the logged prediction steps, starting at
+        y_0, or None without tracked outputs (a view of outputs)."""
+        return None if self.outputs is None else _with_k_axis(self.outputs)
+
+    @property
+    def y_ref_pred(self) -> NDArray[np.float64] | None:
+        """(N, K, p) reference outputs at the logged prediction steps, or None
+        without tracked outputs (a view of ref_outputs)."""
+        return None if self.ref_outputs is None else _with_k_axis(self.ref_outputs)
+
     def _evaluate(self, control_points: NDArray[np.float64]) -> NDArray[np.float64]:
         rows = self.basis[np.minimum(self._pred_steps(), self.horizon_steps - 1)]
         return np.einsum("kc,ncm->nkm", rows, control_points)
@@ -272,6 +303,8 @@ def _vector(value: np.ndarray) -> NDArray[np.float64]:
     return np.asarray(value, dtype=np.float64)
 
 
+# per-step arrays logged only with some options
+_OPTIONAL_FIELDS = ("ref_inputs", "outputs", "ref_outputs")
 # per-step arrays logged as float64 that hold integers
 _INT_FIELDS = ("status", "iterations")
 # converters for the built-in metadata that becomes an attribute of the same
@@ -352,7 +385,8 @@ def _make_log(
     fields: dict[str, Any] = {f: arrays[f] for f in _DATA_FIELDS}
     for f in _INT_FIELDS:
         fields[f] = np.asarray(fields[f], dtype=np.int64)
-    fields["ref_inputs"] = arrays.get("ref_inputs")
+    for f in _OPTIONAL_FIELDS:
+        fields[f] = arrays.get(f)
     options: dict[str, Any] = {}
     meta: dict[str, Any] = {}
     for key, value in raw_meta.items():

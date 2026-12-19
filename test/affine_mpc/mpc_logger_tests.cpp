@@ -483,3 +483,46 @@ TEST(MPCLoggerOptionsTest, givenTrajectoryInputCost_LogsSampledReferenceOnly)
   }
   fs::remove_all(test_dir);
 }
+
+TEST(MPCLoggerOptionsTest, givenTrackedOutputs_LogsOutputsAndReferences)
+{
+  // the values are checked against load_log() in the Python tests
+  const fs::path test_dir{uniqueTempDir("mpc_logger_outputs")};
+  const int n{2}, m{1}, T{5};
+  const auto param{ampc::Parameterization::linearInterp(T, 3)};
+  for (const int num_outputs : {0, 1}) {
+    SCOPED_TRACE(num_outputs);
+    fs::remove_all(test_dir);
+    const ampc::Options opts{
+        .state_output_cost = num_outputs > 0
+                                 ? ampc::StateOutputCostMode::StatesAndOutputs
+                                 : ampc::StateOutputCostMode::States,
+        .num_outputs = num_outputs,
+        .use_output_feedthrough = num_outputs > 0};
+    ampc::MPC mpc{n, m, param, opts};
+    Eigen::Matrix2d A;
+    A << 1, 0.1, 0, 1;
+    mpc.setModelContinuous2Discrete(A, Eigen::Vector2d{0, 0.1},
+                                    Eigen::Vector2d::Zero(), 0.1);
+    mpc.setInputLimits(Eigen::VectorXd::Constant(m, -1),
+                       Eigen::VectorXd::Constant(m, 1));
+    if (num_outputs > 0) {
+      mpc.setOutputMatrices(Eigen::RowVector2d{1.0, -1.0},
+                            Eigen::VectorXd::Ones(1));
+      mpc.setReferenceOutput(Eigen::VectorXd::Constant(1, 0.5));
+    }
+    ASSERT_TRUE(mpc.initializeSolver());
+    {
+      ampc::MPCLogger logger{
+          &mpc, test_dir, 0.1, 2, false, "log", ampc::MPCLogger::Mode::Npy};
+      const Eigen::Vector2d x0{1.0, 0.5};
+      ASSERT_EQ(mpc.solve(x0), ampc::SolveStatus::Success);
+      logger.logStep(0.0, x0, 0.001);
+      logger.finalize();
+    }
+    for (const char* name : {"outputs.npy", "ref_outputs.npy"})
+      EXPECT_EQ(fs::exists(test_dir / "log_npy" / name), num_outputs > 0)
+          << name;
+  }
+  fs::remove_all(test_dir);
+}

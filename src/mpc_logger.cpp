@@ -27,7 +27,8 @@ namespace {
 // the NPY and raw directories, and <save_name>_params.yaml
 // 2: the per-step status and iterations; the snapshot keeps only what is
 // needed to interpret the trajectories (dimensions, options, parameterization,
-// and limits), with the options' enums by name (e.g. ControlPoints)
+// and limits), with the options' enums by name (e.g. ControlPoints); the
+// predicted and reference outputs with tracked outputs
 constexpr int kLogFormatVersion{2};
 
 // Every key the logger writes itself, whether or not the options log it.
@@ -213,6 +214,7 @@ MPCLogger::MPCLogger(const MPC* const mpc,
     ref_inputs_control_points_{log_control_points
                                && mpc_->getOptions().input_cost
                                       == InputCostMode::ControlPoints},
+    num_outputs_{mpc_->getOptions().num_outputs},
     logging_mode_{mode},
     save_dir_{save_dir.lexically_normal()},
     save_name_{save_name},
@@ -225,8 +227,7 @@ MPCLogger::MPCLogger(const MPC* const mpc,
     status_{0.0},
     iterations_{0.0},
     x_traj_buf_{state_dim_ * horizon_steps_},
-    u_traj_buf_{log_control_points ? input_dim_ * num_ctrls_
-                                   : input_dim_ * horizon_steps_}
+    u_traj_buf_{input_dim_ * horizon_steps_}
 {
   if (prediction_stride_ <= 0) {
     strided_k_.push_back(0);
@@ -244,11 +245,14 @@ MPCLogger::MPCLogger(const MPC* const mpc,
   logged_ref_u_dim_ = ref_inputs_control_points_
                           ? input_dim_ * num_ctrls_
                           : input_dim_ * strided_k_.size();
+  logged_y_dim_ = num_outputs_ * strided_k_.size();
 
   states_out_buf_.resize(logged_x_dim_);
   inputs_out_buf_.resize(logged_u_dim_);
   ref_states_out_buf_.resize(logged_x_dim_);
   ref_inputs_out_buf_.resize(logged_ref_u_dim_);
+  outputs_out_buf_.resize(logged_y_dim_);
+  ref_outputs_out_buf_.resize(logged_y_dim_);
 
   // read by load_log() to tell log layouts apart
   setBuiltinMetadata("log_format_version", kLogFormatVersion);
@@ -396,16 +400,18 @@ void MPCLogger::logStep(double t,
 
   mpc_->getPredictedStateTrajectory(x_traj_buf_);
   const bool strided_input_ref{log_ref_inputs_ && !ref_inputs_control_points_};
-  const bool sampled_input_ref{mpc_->getOptions().input_cost
-                               == InputCostMode::Trajectory};
+  const Options& opts{mpc_->getOptions()};
+  const bool sampled_input_ref{opts.input_cost == InputCostMode::Trajectory};
+  // the sampled inputs are also needed for the outputs' D_k u_k
+  const bool feedthrough{num_outputs_ > 0 && opts.use_output_feedthrough};
 
   if (log_control_points_) {
     mpc_->getInputControlPoints(inputs_out_buf_);
     if (ref_inputs_control_points_)
       ref_inputs_out_buf_ = mpc_->getReferenceInputControlPoints();
-  } else {
-    mpc_->getInputTrajectory(u_traj_buf_);
   }
+  if (!log_control_points_ || feedthrough)
+    mpc_->getInputTrajectory(u_traj_buf_);
 
   for (size_t i = 0; i < strided_k_.size(); ++i) {
     const int k{strided_k_[i]};
@@ -438,9 +444,31 @@ void MPCLogger::logStep(double t,
           u_idx, mpc_->getReferenceInputControlPoints(),
           ref_inputs_out_buf_.segment(i_idx * input_dim_, input_dim_));
     }
+
+    if (num_outputs_ > 0)
+      logOutputs(i_idx, k, feedthrough);
   }
 
   writeStep(t);
+}
+
+void MPCLogger::logOutputs(const Eigen::Index i, const int k, bool feedthrough)
+{
+  // C holds C_0, ..., C_T and D holds D_0, ..., D_{T-1} side by side with a
+  // time-varying model, else the shared C and D
+  const bool varying{mpc_->getOptions().model == ModelVariation::TimeVarying};
+  const Eigen::Index p{num_outputs_};
+  auto y_k{outputs_out_buf_.segment(i * p, p)};
+  y_k.noalias() = mpc_->getOutputStateMatrix().middleCols(
+                      varying ? k * state_dim_ : 0, state_dim_)
+                  * states_out_buf_.segment(i * state_dim_, state_dim_);
+  if (feedthrough && k < horizon_steps_) {
+    y_k.noalias() += mpc_->getOutputInputMatrix().middleCols(
+                         varying ? k * input_dim_ : 0, input_dim_)
+                     * u_traj_buf_.segment(k * input_dim_, input_dim_);
+  }
+  ref_outputs_out_buf_.segment(i * p, p) =
+      mpc_->getReferenceOutputTrajectory().segment(k * p, p);
 }
 
 void MPCLogger::finalize()
@@ -496,6 +524,10 @@ void MPCLogger::initRawFiles()
   open_bin(ref_states_bin_, "ref_states");
   if (log_ref_inputs_)
     open_bin(ref_inputs_bin_, "ref_inputs");
+  if (num_outputs_ > 0) {
+    open_bin(outputs_bin_, "outputs");
+    open_bin(ref_outputs_bin_, "ref_outputs");
+  }
 
   // written up front so the payloads can still be loaded if the process ends
   // before finalize()
@@ -518,6 +550,10 @@ void MPCLogger::closeRawFiles()
   ref_states_bin_.close();
   if (ref_inputs_bin_.is_open())
     ref_inputs_bin_.close();
+  if (outputs_bin_.is_open())
+    outputs_bin_.close();
+  if (ref_outputs_bin_.is_open())
+    ref_outputs_bin_.close();
 }
 
 std::vector<MPCLogger::PayloadEntry> MPCLogger::buildPayloadEntries() const
@@ -561,6 +597,13 @@ std::vector<MPCLogger::PayloadEntry> MPCLogger::buildPayloadEntries() const
     payloads.push_back(
         {"ref_inputs", rawDataPath("ref_inputs"), rawHeaderPath("ref_inputs"),
          ref_inputs_control_points_ ? control_point_shape : strided_shape});
+  }
+  if (num_outputs_ > 0) {
+    const size_t p{static_cast<size_t>(num_outputs_)};
+    const std::vector<size_t> shape{K == 1 ? std::vector<size_t>{N, p}
+                                           : std::vector<size_t>{N, K, p}};
+    for (const char* name : {"outputs", "ref_outputs"})
+      payloads.push_back({name, rawDataPath(name), rawHeaderPath(name), shape});
   }
 
   return payloads;
@@ -830,6 +873,10 @@ void MPCLogger::writeStep(double t)
   writeBinary(ref_states_bin_, ref_states_out_buf_);
   if (log_ref_inputs_)
     writeBinary(ref_inputs_bin_, ref_inputs_out_buf_);
+  if (num_outputs_ > 0) {
+    writeBinary(outputs_bin_, outputs_out_buf_);
+    writeBinary(ref_outputs_bin_, ref_outputs_out_buf_);
+  }
   ++num_logged_steps_;
 }
 

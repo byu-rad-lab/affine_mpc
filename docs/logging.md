@@ -112,6 +112,8 @@ Common arrays in the `.npy` or `.npz` outputs include:
 - `ref_states`: same shape as `states`
 - `inputs`: `(N, K, m)`, `(N, nc, m)`, or `(N, m)` depending on mode
 - `ref_inputs`: logged with an input cost; the reference control points, `(N, nc, m)`, for `InputCostMode::ControlPoints` with `log_control_points`, and otherwise the reference at the logged steps like `ref_states`, `(N, K, m)` or `(N, m)`: the reference control points evaluated there (`ControlPoints`) or the sampled reference (`Trajectory`, also with `log_control_points`, since a sampled reference has no control point form)
+- `outputs`: logged with tracked outputs (`num_outputs > 0`); the predicted outputs $\bm{y}_k = C_k \bm{x}_k + D_k \bm{u}_k$ at the logged steps, `(N, K, p)` or `(N, p)` like `states`, with $\bm{y}_T = C_T \bm{x}_T$ at the terminal step
+- `ref_outputs`: logged with `outputs`, the output references $\bm{y}_{\mathrm{ref},k}$ at the same steps
 - `mpc_solve_time`: `(N,)` duration of each whole `solve()` call (`SolveInfo.mpc_solve_time`)
 - `qp_solve_time`: `(N,)` time the QP solver spent solving (`SolveInfo.qp_solve_time`; for OSQP, zero if it is built without profiling)
 - `prepare_time`: `(N,)` total time of the `prepare()` calls before each solve (`SolveInfo.prepare_time`, zero when `prepare()` is not used)
@@ -132,6 +134,7 @@ Here:
 - `K` is the number of strided prediction samples
 - `n` is state dimension
 - `m` is input dimension
+- `p` is the number of outputs (`num_outputs`)
 - `nc` is the number of control points
 
 ## Metadata
@@ -206,7 +209,7 @@ log.meta["example_name"]
 ```
 
 Given `save_dir`, it reads `<save_name>.npz`, `<save_name>_npy/`, or `<save_name>_raw/`, whichever exists (pass `name=` for a `save_name` other than `log`); it raises `ValueError` if more than one does, and you can pass the artifact itself instead.
-The array fields (`time`, `loop_time`, `mpc_solve_time`, `qp_solve_time`, `prepare_time`, `status`, `iterations`, `states`, `ref_states`, `inputs`, `ref_inputs`) have the names and shapes listed above, with `status` and `iterations` as int64 and `ref_inputs` set to `None` without an input cost.
+The array fields (`time`, `loop_time`, `mpc_solve_time`, `qp_solve_time`, `prepare_time`, `status`, `iterations`, `states`, `ref_states`, `inputs`, `ref_inputs`, `outputs`, `ref_outputs`) have the names and shapes listed above, with `status` and `iterations` as int64, `ref_inputs` set to `None` without an input cost, and `outputs` and `ref_outputs` set to `None` without tracked outputs.
 
 The properties give the logged data in one form, whatever the stride and `log_control_points`:
 
@@ -214,6 +217,7 @@ The properties give the logged data in one form, whatever the stride and `log_co
 - `x_pred` and `x_ref_pred` `(N, K, n)`, the logged states and reference states; `x` and `x_ref` `(N, n)` are their first samples, the state passed to `logStep()` and its reference
 - `u_pred` and `u_ref_pred` `(N, K, m)`, the inputs and reference inputs at the logged prediction steps, evaluated from the control points with `log_control_points` (the terminal step $T$ repeats the input of step $T - 1$, since the horizon has one input fewer than states); `u` and `u_ref` `(N, m)` are their first samples, the applied input and its reference
 - `u_ref_pred` and `u_ref` are `None` without an input cost
+- `y_pred` and `y_ref_pred` `(N, K, p)`, the predicted outputs and output references; `y` and `y_ref` `(N, p)` are their first samples, the output of the state passed to `logStep()` and its reference; all four are `None` without tracked outputs
 
 Except for `u_pred` and `u_ref_pred` with `log_control_points`, which are computed, these are views of the stored arrays, not copies.
 
