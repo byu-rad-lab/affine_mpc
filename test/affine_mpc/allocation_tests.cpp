@@ -513,6 +513,17 @@ void checkTimeVaryingModelDoesNotAllocate(const ampc::ModelVariation model,
     // a dense terminal weight, whose condensed product follows the model
     mpc.setStateWeightsTerminal(Matrix2d{{2.0, 0.5}, {0.5, 1.0}});
   }
+  // the output matrices of every step: C_0, ..., C_T and D_0, ..., D_{T-1}
+  const int p{opts.num_outputs};
+  const MatrixXd C{RowVector2d{1.0, 0.5}}, D{MatrixXd::Constant(1, 1, 0.1)};
+  MatrixXd C_traj{p, n * (T + 1)}, D_traj{p, m * T};
+  if (p > 0) {
+    for (int k{0}; k <= T; ++k)
+      C_traj.middleCols(k * n, n) = (1.0 + 0.05 * k) * C;
+    D_traj = D.replicate(1, T);
+    mpc.setOutputMatrices(C, D);
+    mpc.setReferenceOutput(VectorXd::Constant(p, 0.5));
+  }
   if (use_daqp) {
 #ifdef AFFINE_MPC_WITH_DAQP
     ASSERT_TRUE(mpc.initializeSolver(std::make_unique<ampc::DAQPSolver>()));
@@ -561,6 +572,20 @@ void checkTimeVaryingModelDoesNotAllocate(const ampc::ModelVariation model,
     expectNoAllocations("continuous model trajectory", [&] {
       mpc.setModelTrajectoryContinuous2Discrete(Ac_traj, Bc_traj, wc_traj, 0.1);
     });
+    if (p > 0) {
+      expectNoAllocations("outputs of one step", [&] {
+        mpc.setOutputMatrices(3, C_traj.middleCols(3 * n, n),
+                              D_traj.middleCols(3 * m, m));
+      });
+      expectNoAllocations("terminal output", [&] {
+        mpc.setOutputMatrices(T, C_traj.middleCols(T * n, n));
+      });
+      expectNoAllocations("output trajectory", [&] {
+        mpc.setOutputMatricesTrajectory(C_traj, D_traj);
+      });
+      expectNoAllocations("shared outputs",
+                          [&] { mpc.setOutputMatrices(C, D); });
+    }
   } else {
     mpc.setModelContinuous2Discrete(Ac0, Bc0, wc0, 0.1);
     expectNoAllocations("shared continuous offset",
@@ -585,7 +610,10 @@ const ampc::Options varying_model_options[]{
      .state_bounds = ampc::StateBoundMode::Soft,
      .num_general_constraints_hard = 1,
      .num_general_constraints_soft = 1,
-     .num_terminal_constraints_soft = 1}};
+     .num_terminal_constraints_soft = 1},
+    {.state_output_cost = ampc::StateOutputCostMode::StatesAndOutputs,
+     .num_outputs = 1,
+     .use_output_feedthrough = true}};
 
 TEST(AllocationTester, givenTimeVaryingModel_CondensedDoesNotAllocate)
 {

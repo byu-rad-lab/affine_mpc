@@ -786,6 +786,47 @@ TEST(GeneralConstraintsTester, givenInfeasibleConstraints_SoftSolves)
       checkSoftRecoversInfeasible<ampc::Formulation::Sparse>(), 1e-7));
 }
 
+// A soft x_k + u_k <= 3 from position 6.5 with |u| <= 3: the k = 0 row, which
+// involves the measured state, can not be met (x_0 + u_0 >= 3.5), so the hard
+// constraint is infeasible and the soft one is violated by 0.5 at u_0 = -3
+template <ampc::Formulation F> VectorXd checkSoftInitialRow()
+{
+  const Vector2d x0{6.5, 0.0};
+  auto set = [](ampc::MPC& mpc) {
+    configure(mpc);
+    setGeneral(mpc, RowVector2d{1.0, 0.0}, MatrixXd::Ones(1, 1), -inf, 3.0);
+  };
+  ampc::MPC hard{2, 1, param, general_only, F};
+  set(hard);
+  EXPECT_TRUE(hard.initializeSolver(polishedSettings()));
+  EXPECT_EQ(hard.solve(x0), ampc::SolveStatus::PrimalInfeasible);
+
+  ConstraintInspector soft{2, 1, param,
+                           ampc::Options{.num_general_constraints_soft = 1}, F};
+  set(soft);
+  soft.setGeneralConstraintPenalties(VectorXd::Constant(1, 10.0),
+                                     VectorXd::Constant(1, 100.0));
+  // the input limit is active, where polishing does not finish, so tight
+  // tolerances instead
+  ampc::OSQPSettings settings{polishedSettings()};
+  settings.eps_abs = settings.eps_rel = 1e-10;
+  settings.max_iter = 1000000;
+  EXPECT_TRUE(soft.initializeSolver(settings));
+  EXPECT_EQ(soft.solve(x0), ampc::SolveStatus::Success);
+  VectorXd c{param.num_control_points};
+  soft.getInputControlPoints(c);
+  EXPECT_NEAR(inputs(soft)(0), -3.0, 1e-7);
+  EXPECT_NEAR(soft.variables("general_slacks")(0), 0.5, 1e-7);
+  return c;
+}
+
+TEST(GeneralConstraintsTester, givenInfeasibleInitialRow_SoftSolves)
+{
+  EXPECT_TRUE(
+      expectEigenNear(checkSoftInitialRow<ampc::Formulation::Condensed>(),
+                      checkSoftInitialRow<ampc::Formulation::Sparse>(), 1e-7));
+}
+
 // Hard x_k + u_k <= 3 and a soft position limit |x_k| <= 0.5 starting past
 // it: the hard constraint holds exactly at every step, the soft one is
 // violated by its slack, and each family's blocks hold only its constraints
