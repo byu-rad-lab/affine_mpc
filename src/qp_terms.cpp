@@ -84,14 +84,19 @@ void ControlPointTrackingCost::updateVector(const MPCData& d,
 
 // ---- LinearCost -------------------------------------------------------------
 
-LinearCost::LinearCost(const VectorParameterization& input_param) :
-    input_param_{input_param}, q_c_{input_param.numCoefficients()}
+LinearCost::LinearCost(const int state_dim,
+                       const VectorParameterization& input_param) :
+    input_param_{input_param},
+    half_q_x_{state_dim * input_param.parameterization().horizon_steps},
+    q_c_{input_param.numCoefficients()}
 {}
 
 void LinearCost::updateVector(const MPCData& d, FormulationImpl& f, QP&)
 {
-  f.addStateLinear(d.q_x);
-  // sum_k q_u,k^T u_k with u_k = Psi_k c, accumulated from each sample's band
+  half_q_x_.noalias() = 0.5 * d.q_x;
+  f.addStateLinear(half_q_x_);
+  // sum_k q_u,k^T u_k / 2 with u_k = Psi_k c, accumulated from each sample's
+  // band
   const Parameterization& param{input_param_.parameterization()};
   const int m{input_param_.inputDim()};
   q_c_.setZero();
@@ -99,7 +104,7 @@ void LinearCost::updateVector(const MPCData& d, FormulationImpl& f, QP&)
     for (int i{0}; i < param.band_width; ++i)
       for (int ch{0}; ch < m; ++ch)
         q_c_(input_param_.coefficientIndex(ch, param.band_start(k) + i)) +=
-            param.band_weights(i, k) * d.q_u(k * m + ch);
+            0.5 * param.band_weights(i, k) * d.q_u(k * m + ch);
   f.addControlLinear(q_c_);
 }
 

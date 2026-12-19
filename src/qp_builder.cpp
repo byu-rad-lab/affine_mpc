@@ -120,7 +120,7 @@ QPBuilder::QPBuilder(const Formulation kind,
   if (tracksOutputs(opts.state_output_cost))
     add<OutputCost>(layout, opts.num_outputs, opts.use_output_feedthrough);
   if (opts.use_linear_cost)
-    add<LinearCost>(layout, input_param);
+    add<LinearCost>(layout, state_dim, input_param);
   constraint_blocks_.input_bounds =
       add<InputBounds>(layout, input_param, opts.input_bounds,
                        opts.min_refined_intervals)

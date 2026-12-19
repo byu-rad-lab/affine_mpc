@@ -132,6 +132,7 @@ $$
 
 Enable it with `use_linear_cost` and set it with `setLinearCostState()` and `setLinearCostInput()` (constant over the horizon) or `setLinearCostStateTrajectory()` and `setLinearCostInputTrajectory()` (one vector per step); it defaults to zero.
 A linear cost pulls in one direction instead of toward a reference: it only changes the QP vector $\bm{q}$, so updating it never makes the solver refactor, even at every solve.
+It adds to the quadratic terms as written: with a scalar state, $Q x^2 + q x$ is smallest at $x = -q / (2 Q)$, and approximating a cost by its gradient $\bm{g}$ at an operating point uses $\bm{q} = \bm{g}$.
 
 **When you may want to use it:**
 

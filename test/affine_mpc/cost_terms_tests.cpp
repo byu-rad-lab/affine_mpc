@@ -214,8 +214,8 @@ TEST(StateOutputCostModeTester, givenInconsistentOptions_Throws)
 
 // ---- linear cost ------------------------------------------------------------
 
-// The linear cost only adds to q: q_x on the sparse states, Phi^T q_u on the
-// control points (from the basis), and the condensed and sparse solutions agree
+// The linear cost only adds to q, halved like the rest of the cost: q_x / 2 on
+// the sparse states, Phi^T q_u / 2 on the control points (from the basis)
 TEST(LinearCostTester, givenLinearCost_AddsOnlyToCostVector)
 {
   const auto param{ampc::Parameterization::bspline(12, 2, 5)};
@@ -233,7 +233,7 @@ TEST(LinearCostTester, givenLinearCost_AddsOnlyToCostVector)
   EXPECT_TRUE(expectEigenNear(MatrixXd(a.P), MatrixXd(b.P), 0.0));
   const int nc{m * param.num_control_points};
   EXPECT_TRUE(
-      expectEigenNear((a.q - b.q).segment(nc, n * T).eval(), q_x, 1e-14));
+      expectEigenNear((a.q - b.q).segment(nc, n * T).eval(), 0.5 * q_x, 1e-14));
   // Phi^T q_u per channel, interleaved like the control points
   const MatrixXd basis{denseBasis(param)};
   VectorXd expected_c{nc};
@@ -241,11 +241,56 @@ TEST(LinearCostTester, givenLinearCost_AddsOnlyToCostVector)
     VectorXd q_ch{T};
     for (int k{0}; k < T; ++k)
       q_ch(k) = q_u(k * m + ch);
-    const VectorXd per_point{basis.transpose() * q_ch};
+    const VectorXd per_point{0.5 * basis.transpose() * q_ch};
     for (int j{0}; j < param.num_control_points; ++j)
       expected_c(j * m + ch) = per_point(j);
   }
   EXPECT_TRUE(expectEigenNear((a.q - b.q).head(nc).eval(), expected_c, 1e-12));
+}
+
+// With x_{k+1} = u_k and no other cost, each step minimizes Q x^2 + q x (or
+// R u^2 + q u), so x = -q / (2 Q): the linear cost is weighted as documented,
+// one to one with the quadratic terms
+TEST(LinearCostTester, givenScalarCosts_OptimumIsDocumented)
+{
+  const int T{4};
+  const double q{0.6};
+  for (const ampc::Formulation formulation :
+       {ampc::Formulation::Condensed, ampc::Formulation::Sparse}) {
+    SCOPED_TRACE(formulation);
+    ampc::MPC states{1, 1, T, ampc::Options{.use_linear_cost = true},
+                     formulation};
+    ampc::MPC inputs{
+        1, 1, T,
+        ampc::Options{.state_output_cost = ampc::StateOutputCostMode::Off,
+                      .input_cost = ampc::InputCostMode::Trajectory,
+                      .use_linear_cost = true},
+        formulation};
+    for (ampc::MPC* mpc : {&states, &inputs}) {
+      mpc->setModelDiscrete(Eigen::Matrix<double, 1, 1>::Zero(),
+                            Eigen::Matrix<double, 1, 1>::Ones(),
+                            Eigen::Matrix<double, 1, 1>::Zero());
+      mpc->setInputLimits(Eigen::VectorXd::Constant(1, -10.0),
+                          Eigen::VectorXd::Constant(1, 10.0));
+    }
+    states.setStateWeights(Eigen::VectorXd::Constant(1, 2.0)); // Q = Q_f = 2
+    states.setLinearCostState(Eigen::VectorXd::Constant(1, q));
+    inputs.setInputWeights(Eigen::VectorXd::Constant(1, 3.0));
+    inputs.setLinearCostInput(Eigen::VectorXd::Constant(1, q));
+    for (ampc::MPC* mpc : {&states, &inputs}) {
+      ampc::OSQPSettings settings{ampc::OSQPSolver::getRecommendedSettings()};
+      settings.eps_abs = settings.eps_rel = 1e-9;
+      settings.polishing = true;
+      ASSERT_TRUE(mpc->initializeSolver(settings));
+      ASSERT_EQ(mpc->solve(Eigen::VectorXd::Zero(1)),
+                ampc::SolveStatus::Success);
+    }
+    VectorXd x{T}, u{T};
+    states.getPredictedStateTrajectory(x);
+    inputs.getInputTrajectory(u);
+    EXPECT_TRUE(expectEigenNear(x, VectorXd::Constant(T, -q / 4.0), 1e-7));
+    EXPECT_TRUE(expectEigenNear(u, VectorXd::Constant(T, -q / 6.0), 1e-7));
+  }
 }
 
 TEST(LinearCostTester, givenLinearCost_FormulationsAgree)
@@ -518,7 +563,8 @@ TEST(OutputCostTester, givenTerminalOutput_MatchesHandBuiltTerminalCost)
         outputs.setReferenceOutputTrajectory(y_ref);
         hand.setStateWeightsTerminal(Qf);
         VectorXd q_x{VectorXd::Zero(n * T)};
-        q_x.tail(n) = -C_T.transpose() * Wf.asDiagonal() * r_T;
+        // the cross term of |C_T x_T - r_T|^2_Wf
+        q_x.tail(n) = -2.0 * C_T.transpose() * Wf.asDiagonal() * r_T;
         hand.setLinearCostStateTrajectory(q_x);
         expectSameCost(outputs, hand, 1e-10);
       }

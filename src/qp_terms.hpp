@@ -180,7 +180,7 @@ private:
 class LinearCost final : public QPTerm
 {
 public:
-  explicit LinearCost(const VectorParameterization& input_param);
+  LinearCost(int state_dim, const VectorParameterization& input_param);
   bool isCost() const noexcept override { return true; }
   void declare(QPLayout&, FormulationImpl& f) override
   {
@@ -199,7 +199,9 @@ public:
 
 private:
   const VectorParameterization& input_param_;
-  Eigen::VectorXd q_c_; // the input part, on all coefficients
+  // halved like the rest of the cost (the QP minimizes J / 2)
+  Eigen::VectorXd half_q_x_; // the state part, q_x / 2
+  Eigen::VectorXd q_c_;      // the input part, on all coefficients
 };
 
 /// 1/2 sum_k (y_k - y_ref,k)^T diag(W_k) (y_k - y_ref,k) for the outputs
