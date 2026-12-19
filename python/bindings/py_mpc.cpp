@@ -1449,10 +1449,11 @@ Set the output state matrix C_k of horizon step k, with D_k = 0 with
 `use_output_feedthrough` (ModelVariation.TimeVarying). k = T sets the terminal
 output matrix C_T.
 
-As for the model, the tracked entries of C_k and D_k with
-ModelSparsity.InitialNonzeros are the union of every step's nonzero entries
-when initializeSolver() is called, and changing any step rebuilds the QP
-matrices in the next prepare() or solve().
+As for the model, with ModelSparsity.InitialNonzeros, set the same
+representative C and D at every step before initializeSolver(): the sparse
+formulation tracks the union of every step's nonzero entries at every step, but
+the condensed formulation only the products at initialization. Changing any step
+rebuilds the QP matrices in the next prepare() or solve().
 
 Args:
     k: Horizon step (0 <= k <= horizon_steps).

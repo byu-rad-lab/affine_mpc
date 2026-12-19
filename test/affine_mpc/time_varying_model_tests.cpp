@@ -1133,6 +1133,38 @@ TEST(TimeVaryingModelTester, givenVaryingStructure_TracksUnionAtEveryStep)
       expectEigenNear(controlPoints(tracked), controlPoints(full), 1e-6));
 }
 
+// The condensed pattern is the nonzeros of the products of A_k and B_k at
+// initialization, not of their union: a coupling that is nonzero at another
+// step later may be outside it (with no debug assertion), unless every step
+// had the same representative model at initialization
+TEST(TimeVaryingModelTester, givenCondensedVaryingStructure_NeedsUnionAtInit)
+{
+  const int n{4}, m{2}, T{10};
+  const auto param{ampc::Parameterization::bspline(T, 2, 5)};
+  const ampc::Options opts{.input_cost = ampc::InputCostMode::ControlPoints,
+                           .state_bounds = ampc::StateBoundMode::Hard,
+                           .model = ModelVariation::TimeVarying};
+  ModelTrajectory per_step{structuredModel(T)};
+  per_step.A(1, 3 * n + 3) = 0.02; // A_3(1, 3) only
+  ModelTrajectory union_model{structuredModel(T)};
+  for (int k{0}; k < T; ++k)
+    union_model.A(1, k * n + 3) = 0.02; // A_k(1, 3) at every step
+
+  ModelTrajectory later{structuredModel(T)};
+  later.A(1, 7 * n + 3) = -0.03; // A_7(1, 3)
+  const Vector4d x0{0.3, -0.1, 0.2, 0.05};
+  for (const bool same_at_every_step : {false, true}) {
+    SCOPED_TRACE(same_at_every_step ? "union at every step" : "per step");
+    ampc::MPC mpc{n, m, param, opts};
+    setTrajectory(mpc, same_at_every_step ? union_model : per_step);
+    configure(mpc);
+    ASSERT_TRUE(mpc.initializeSolver(tightSettings()));
+    setTrajectory(mpc, later);
+    ASSERT_NE(mpc.solve(x0), ampc::SolveStatus::NotInitialized);
+    EXPECT_EQ(mpc.isWithinSparsityPattern(), same_at_every_step);
+  }
+}
+
 // A later per-step model outside the tracked entries: debug builds assert in
 // the setters, and in Release isWithinSparsityPattern() reports it
 TEST(TimeVaryingModelDeathTester,

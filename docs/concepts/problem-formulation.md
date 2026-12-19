@@ -202,7 +202,7 @@ Update $C$ and $D$ with the model when the operating point changes, and initiali
 With a time-varying model (`ModelVariation::TimeVarying`), each step also has its own outputs, $\bm{y}_k = C_k \bm{x}_k + D_k \bm{u}_k$ and $\bm{y}_T = C_T \bm{x}_T$, e.g. the Jacobians of $h$ along the same predicted trajectory as $A_k$ and $B_k$.
 Set them with `setOutputMatrices(k, C)` ($k = 0, \dots, T$) or `setOutputMatricesTrajectory(C_traj)` ($C_0, \dots, C_T$), or with a feedthrough with `setOutputMatrices(k, C, D)` ($k < T$) or `setOutputMatricesTrajectory(C_traj, D_traj)`; the setters without `k` set the same matrices at every step.
 Each step's offset $\bm{w}_{y,k}$ goes into its reference, $\bm{y}_{\mathrm{ref},k} - \bm{w}_{y,k}$.
-As for the model, the tracked entries of $C_k$ and $D_k$ are the union over every step at initialization, applied to every step, and a change of any step rebuilds the cost matrix.
+As for the model, set the same representative $C$ and $D$ at every step before initialization (the sparse formulation tracks the union over every step at every step, the condensed formulation only the products at initialization; see [Model Entries](runtime-updates.md#model-entries-initial-nonzeros-or-full)), and a change of any step rebuilds the cost matrix.
 
 
 ### Input Trajectory Saturation Constraint

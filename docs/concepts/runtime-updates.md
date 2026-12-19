@@ -137,10 +137,10 @@ the discretization $e^{A_c \Delta t}$ fills in the pattern of $A_c$
 
 `ModelSparsity::Full` avoids the representative model at the cost of slower solves when the model has structural zeros.
 
-With a time-varying model (`ModelVariation::TimeVarying`), there is one set of tracked entries for each matrix, applied to every horizon step: with `InitialNonzeros`, the union of the nonzero entries of $A_k$ (and of $B_k$, and of the output cost's $C_k$ and $D_k$) over every step $k$ when `initializeSolver()` is called.
-An entry that is nonzero at any one step at initialization may later be nonzero at any step.
-Set a representative model trajectory before `initializeSolver()` (e.g. the same representative model at every step with `setModelDiscrete(Ad_union, Bd_union, wd)`), or use `Full` with the sparse formulation.
-`isWithinSparsityPattern()` and the debug assertions check every step.
+With a time-varying model (`ModelVariation::TimeVarying`), set the same representative model at every step before `initializeSolver()`, e.g. with `setModelDiscrete(Ad_union, Bd_union, wd)`, or use `Full` with the sparse formulation:
+
+- The sparse formulation has one set of tracked entries for each matrix, applied to every horizon step: with `InitialNonzeros`, the union of the nonzero entries of $A_k$ (and of $B_k$, and of the output cost's $C_k$ and $D_k$) over every step $k$ when `initializeSolver()` is called, so an entry that is nonzero at any one step at initialization may later be nonzero at any step. Its debug assertions check every step.
+- The condensed formulation's pattern comes from the products of the $A_k$ and $B_k$ at initialization, not from their union, so an entry that is nonzero only at some steps then may be dropped when it becomes nonzero at another step. It has no debug assertion for this; `isWithinSparsityPattern()` checks it in both formulations.
 
 The rest of the pattern does not depend on this choice.
 The sparse formulation tracks every weight position of $P$ (its diagonal, the banded blocks of the input rate and sampled-input costs, and the output cost's blocks for the tracked entries of $C$ and $D$)

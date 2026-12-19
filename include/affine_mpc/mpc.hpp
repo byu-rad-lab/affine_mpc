@@ -469,11 +469,16 @@ public:
    * Options::model (see ModelVariation). The setters above set the same model
    * at every step in every mode.
    *
-   * With ModelSparsity::InitialNonzeros, the tracked entries of A_k and B_k
-   * are the union of the nonzero entries over every step when
-   * initializeSolver() is called, and they apply to every step: set a
-   * representative model trajectory before it (or use ModelSparsity::Full
-   * with the sparse formulation). Changing a model rebuilds the QP matrices
+   * With ModelSparsity::InitialNonzeros, the sparse formulation tracks the
+   * union of the nonzero entries of A_k and B_k over every step when
+   * initializeSolver() is called, at every step. The condensed formulation's
+   * pattern comes from the products of the A_k and B_k at initialization, so
+   * an entry nonzero at only some steps then may be dropped at another step
+   * later: set the same representative model at every step before
+   * initializeSolver() (or use ModelSparsity::Full with the sparse
+   * formulation), and check with isWithinSparsityPattern(), since the
+   * condensed formulation has no debug assertion for it. Changing a model
+   * rebuilds the QP matrices
    * (and refactors) as for a time-invariant model, whichever steps changed;
    * offset changes only update QP vectors.
    */
@@ -904,11 +909,12 @@ public:
    * step in every mode.
    *
    * With ModelSparsity::InitialNonzeros, the tracked entries of C_k and D_k
-   * are the union of the nonzero entries over every step when
-   * initializeSolver() is called, and they apply to every step, as for the
-   * model. Changing any step rebuilds the QP matrices, as setOutputMatrices()
-   * does. An output offset w_y,k is tracked by subtracting it from the
-   * reference y_ref,k.
+   * follow the same rule as the model's: the union of the nonzero entries
+   * over every step at initializeSolver(), at every step, in the sparse
+   * formulation, and the same representative matrices at every step for the
+   * condensed one. Changing any step rebuilds the QP matrices, as
+   * setOutputMatrices() does. An output offset w_y,k is tracked by subtracting
+   * it from the reference y_ref,k.
    */
   /// @{
 
