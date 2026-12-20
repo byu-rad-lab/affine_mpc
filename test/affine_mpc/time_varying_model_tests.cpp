@@ -261,14 +261,23 @@ VectorXd controlPoints(const ampc::MPC& mpc)
   return c;
 }
 
+// A time-varying model runs other code than the time-invariant one (e.g. a
+// matrix-vector kernel instead of an inlined product), so the two agree to
+// round-off, with last bits that depend on the compiler and on whether it
+// contracts products into fused multiply-adds
+constexpr double round_off{1e-12};
+// The solutions of QPs that agree to round-off (solved to 1e-10)
+constexpr double solution_tol{1e-9};
+
 void expectSameQP(const ampc::QuadraticProgram& a,
-                  const ampc::QuadraticProgram& b)
+                  const ampc::QuadraticProgram& b,
+                  const double tol = 0.0)
 {
-  EXPECT_TRUE(expectEigenNear(MatrixXd{a.P}, MatrixXd{b.P}, 0.0)) << "P";
-  EXPECT_TRUE(expectEigenNear(MatrixXd{a.A}, MatrixXd{b.A}, 0.0)) << "A";
-  EXPECT_TRUE(expectEigenNear(a.q, b.q, 0.0)) << "q";
-  EXPECT_TRUE(expectEigenNear(a.l, b.l, 0.0)) << "l";
-  EXPECT_TRUE(expectEigenNear(a.u, b.u, 0.0)) << "u";
+  EXPECT_TRUE(expectEigenNear(MatrixXd{a.P}, MatrixXd{b.P}, tol)) << "P";
+  EXPECT_TRUE(expectEigenNear(MatrixXd{a.A}, MatrixXd{b.A}, tol)) << "A";
+  EXPECT_TRUE(expectEigenNear(a.q, b.q, tol)) << "q";
+  EXPECT_TRUE(expectEigenNear(a.l, b.l, tol)) << "l";
+  EXPECT_TRUE(expectEigenNear(a.u, b.u, tol)) << "u";
 }
 
 // Throws std::logic_error that is not a std::invalid_argument (a mode error,
@@ -639,10 +648,9 @@ TEST(TimeVaryingModelTester, givenInvalidStepOrShape_Throws)
 
 // ---- the QP ----------------------------------------------------------------
 
-// A time-varying model or offset with the same model at every step gives
-// exactly the QP and the solutions of the time-invariant model, however it is
-// set
-TEST(TimeVaryingModelTester, givenIdenticalSteps_MatchesTimeInvariantExactly)
+// A time-varying model or offset with the same model at every step gives the
+// QP and the solutions of the time-invariant model, however it is set
+TEST(TimeVaryingModelTester, givenIdenticalSteps_MatchesTimeInvariant)
 {
   const int n{3}, m{2}, T{12};
   const ModelTrajectory base{varyingModel(n, m, T)};
@@ -691,11 +699,11 @@ TEST(TimeVaryingModelTester, givenIdenticalSteps_MatchesTimeInvariantExactly)
             }
             ASSERT_EQ(ti.solve(x0), ampc::SolveStatus::Success);
             ASSERT_EQ(tv.solve(x0), ampc::SolveStatus::Success);
-            EXPECT_TRUE(
-                expectEigenNear(controlPoints(tv), controlPoints(ti), 0.0));
+            EXPECT_TRUE(expectEigenNear(controlPoints(tv), controlPoints(ti),
+                                        solution_tol));
             ti.assembleQP(x0, qp_ti);
             tv.assembleQP(x0, qp_tv);
-            expectSameQP(qp_tv, qp_ti);
+            expectSameQP(qp_tv, qp_ti, round_off);
           }
         }
 
@@ -721,8 +729,9 @@ TEST(TimeVaryingModelTester, givenIdenticalSteps_MatchesTimeInvariantExactly)
     ti.assembleQP(x0, qp_ti);
     for (ampc::MPC* mpc : {&shared, &traj}) {
       mpc->assembleQP(x0, qp);
-      expectSameQP(qp, qp_ti);
-      EXPECT_TRUE(expectEigenNear(controlPoints(*mpc), controlPoints(ti), 0.0));
+      expectSameQP(qp, qp_ti, round_off);
+      EXPECT_TRUE(expectEigenNear(controlPoints(*mpc), controlPoints(ti),
+                                  solution_tol));
     }
   }
 }
@@ -1344,8 +1353,8 @@ TEST(TimeVaryingModelTester, givenNextStateOutputsPerStep_MatchesStateCost)
 }
 
 // The shared setter sets C and D at every step, so a time-varying MPC with
-// one C and D builds the time-invariant QP exactly, before and after a change
-TEST(TimeVaryingModelTester, givenSharedOutputs_MatchesTimeInvariantExactly)
+// one C and D builds the time-invariant QP, before and after a change
+TEST(TimeVaryingModelTester, givenSharedOutputs_MatchesTimeInvariant)
 {
   const int n{3}, m{2}, T{12}, p{2};
   const ModelTrajectory base{varyingModel(n, m, T)};
@@ -1382,10 +1391,11 @@ TEST(TimeVaryingModelTester, givenSharedOutputs_MatchesTimeInvariantExactly)
             mpc->setOutputMatrices(s * C, s * D);
         ASSERT_EQ(ti.solve(x0), ampc::SolveStatus::Success);
         ASSERT_EQ(tv.solve(x0), ampc::SolveStatus::Success);
-        EXPECT_TRUE(expectEigenNear(controlPoints(tv), controlPoints(ti), 0.0));
+        EXPECT_TRUE(expectEigenNear(controlPoints(tv), controlPoints(ti),
+                                    solution_tol));
         ti.assembleQP(x0, qp_ti);
         tv.assembleQP(x0, qp_tv);
-        expectSameQP(qp_tv, qp_ti);
+        expectSameQP(qp_tv, qp_ti, round_off);
       }
     }
 }
