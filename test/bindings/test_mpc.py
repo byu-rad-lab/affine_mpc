@@ -896,9 +896,14 @@ def test_output_cost_with_identity_outputs_matches_state_cost(formulation):
     np.testing.assert_array_equal(outputs.getReferenceOutputTrajectory(), y_ref)
     x0 = np.array([0.3, -0.1])
     a, b = ampc.QuadraticProgram(), ampc.QuadraticProgram()
-    states.assembleQP(x0, a)
-    outputs.assembleQP(x0, b)
-    np.testing.assert_allclose(a.P.toarray(), b.P.toarray(), atol=1e-10)
+    for mpc, qp in ((states, a), (outputs, b)):
+        assert mpc.initializeSolver()
+        assert mpc.prepare() == ampc.SolveStatus.Success
+        mpc.assembleQP(x0, qp)
+    # getQPCostMatrix() is dense, so this runs without scipy (qp.P needs it)
+    np.testing.assert_allclose(
+        states.getQPCostMatrix(), outputs.getQPCostMatrix(), atol=1e-10
+    )
     np.testing.assert_allclose(a.q, b.q, atol=1e-10)
 
 

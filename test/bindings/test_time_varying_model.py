@@ -294,10 +294,13 @@ def test_varying_outputs_match_state_cost():
     outputs.setOutputWeightsTerminal(np.zeros(N))
     outputs.setReferenceOutputTrajectory(np.vstack([x_ref - W, np.zeros((1, N))]))
     qp_states, qp_outputs = ampc.QuadraticProgram(), ampc.QuadraticProgram()
-    states.assembleQP(X0, qp_states)
-    outputs.assembleQP(X0, qp_outputs)
+    for mpc, qp in ((states, qp_states), (outputs, qp_outputs)):
+        assert mpc.initializeSolver()
+        assert mpc.prepare() == ampc.SolveStatus.Success
+        mpc.assembleQP(X0, qp)
+    # getQPCostMatrix() is dense, so this runs without scipy (qp.P needs it)
     np.testing.assert_allclose(
-        qp_outputs.P.toarray(), qp_states.P.toarray(), atol=1e-12
+        outputs.getQPCostMatrix(), states.getQPCostMatrix(), atol=1e-12
     )
     np.testing.assert_allclose(qp_outputs.q, qp_states.q, atol=1e-12)
 
