@@ -133,10 +133,11 @@ A breve marks the matrices and bounds of the soft constraints ($\breve{H}_x$ is 
 ??? info "How to enable each labeled term in code"
 
     Unlabeled terms are always present; each labeled term is enabled at construction by a field of `Options` (values are enum members in both interfaces, e.g. `InputCostMode::Trajectory` in C++ and `InputCostMode.Trajectory` in Python).
+    The terminal cost is always present, but its weight $Q_{\mathrm{f}}$ defaults to $Q$ only when the states are tracked (zero with `Outputs` or `Off`); `setStateWeightsTerminal()` sets it in every mode.
 
     | `Options` field                 | Type                  | Choices                                                                                                                                                     |
     | ------------------------------- | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-    | `state_output_cost`             | `StateOutputCostMode` | `States` (default) → $\textcolor{red}{\text{state cost}}$<br>`Outputs` → $\textcolor{red}{\text{output cost}}$<br>`StatesAndOutputs` → both<br>`Off`        |
+    | `state_output_cost`             | `StateOutputCostMode` | `States` (default) → $\textcolor{red}{\text{state cost}}$<br>`Outputs` → $\textcolor{red}{\text{output cost}}$<br>`StatesAndOutputs` → both<br>`Off` → neither |
     | `num_outputs`                   | `int`                 | `0` (default), positive exactly when the outputs are tracked                                                                                                |
     | `use_output_feedthrough`        | `bool`                | `false` (default) → $D = 0$<br>`true` → $D$ in the $\textcolor{red}{\text{output cost}}$                                                                    |
     | `input_cost`                    | `InputCostMode`       | `Off` (default)<br>`ControlPoints` → $\textcolor{red}{\text{control point cost}}$<br>`Trajectory` → $\textcolor{red}{\text{input trajectory cost}}$         |
