@@ -52,7 +52,7 @@ It fixes one structural choice at initialization instead: rows of $A_\mathrm{qp}
 The QP matrices $P$ and $A_\mathrm{qp}$ are affected by:
 
 - model matrices: $A$, $B$
-- weights: $Q$, $Q_{\mathrm{f}}$, $R$, $R_\Delta$, $\bm{\rho}_2$
+- weights: $Q$, $Q_{\mathrm{f}}$, $R$, $R_\Delta$, $\bm{\rho}_{x,2}$, and the output cost's $C$, $D$, $W$
 - enabled options and constraint structure
 - parameterization structure through the chosen `Parameterization`
 
@@ -63,11 +63,11 @@ The model offset $\bm{w}$ only enters the QP vectors, so it never affects sparsi
 
 ### Model Entries: Initial Nonzeros or Full
 
-`initializeSolver()` takes a `ModelSparsity` that chooses which entries of $A$ and $B$ the solver tracks:
+`initializeSolver()` takes a `ModelSparsity` that chooses which entries of $A$ and $B$, and of the output cost's $C$ and $D$, the solver tracks:
 
 - `ModelSparsity::InitialNonzeros` (the default): the entries that are nonzero in the model set when `initializeSolver()` is called.
   An entry that may become nonzero later must already be nonzero then.
-- `ModelSparsity::Full`: every entry of $A$ and $B$, so any entry may change between zero and nonzero later.
+- `ModelSparsity::Full`: every entry of $A$, $B$, $C$, and $D$ ($D$ only with `use_output_feedthrough`), so any entry may change between zero and nonzero later.
   Supported by the sparse formulation only for now (the condensed formulation throws `std::invalid_argument`, `ValueError` in Python).
 
 === "Python"
@@ -137,10 +137,16 @@ the discretization $e^{A_c \Delta t}$ fills in the pattern of $A_c$
 
 `ModelSparsity::Full` avoids the representative model at the cost of slower solves when the model has structural zeros.
 
+With a time-varying model (`ModelVariation::TimeVarying`), set the same representative model at every step before `initializeSolver()`, e.g. with `setModelDiscrete(Ad_union, Bd_union, wd)`, or use `Full` with the sparse formulation:
+
+- The sparse formulation has one set of tracked entries for each matrix, applied to every horizon step: with `InitialNonzeros`, the union of the nonzero entries of $A_k$ (and of $B_k$, and of the output cost's $C_k$ and $D_k$) over every step $k$ when `initializeSolver()` is called, so an entry that is nonzero at any one step at initialization may later be nonzero at any step. Its debug assertions check every step.
+- The condensed formulation's pattern comes from the products of the $A_k$ and $B_k$ at initialization, not from their union, so an entry that is nonzero only at some steps then may be dropped when it becomes nonzero at another step. It has no debug assertion for this; `isWithinSparsityPattern()` checks it in both formulations.
+
 The rest of the pattern does not depend on this choice.
-The sparse formulation tracks every weight position of $P$ (its diagonal, and the banded blocks of the input rate and sampled-input costs)
+The sparse formulation tracks every weight position of $P$ (its diagonal, the banded blocks of the input rate and sampled-input costs, and the output cost's blocks for the tracked entries of $C$ and $D$)
 and every entry of $H_x$, $H_u$, and $H_{\mathrm{f}}$, whatever their values when `initializeSolver()` is called,
 so its weights and constraint matrices may change between zero and nonzero freely.
+The exception is the terminal state block above its diagonal: the sparse formulation tracks it only when it is nonzero at initialization (a dense $Q_{\mathrm{f}}$, or tracked outputs whose rows combine states), so set a representative dense $Q_{\mathrm{f}}$ before `initializeSolver()` if one will be set later.
 In the condensed formulation, the model and the weights enter $P$ and $A_\mathrm{qp}$ through matrix products,
 and its whole pattern comes from the values at initialization,
 so ensure that any model, weight, or constraint matrix updates you expect to make later will not introduce new nonzero entries into $P$ or $A_\mathrm{qp}$.
@@ -151,9 +157,9 @@ Values outside the initialized pattern are silently dropped,
 so the solver solves a different problem than the one you set.
 If you suspect this, call `isWithinSparsityPattern()` after `solve()` or `prepare()`;
 it returns `false` when the current QP matrices have nonzeros outside the initialized pattern,
-or, for the sparse formulation, when the model has a nonzero outside its tracked entries.
+or, for the sparse formulation, when the model ($A$, $B$, $C$, or $D$) has a nonzero outside its tracked entries.
 It scans the QP matrices, so use it for debugging rather than in a control loop.
-Debug builds of the library also assert in the sparse formulation's model setters that the model stays within its tracked entries.
+Debug builds of the library also assert in the sparse formulation's model and output setters that the model stays within its tracked entries.
 
 !!! note
 
@@ -175,19 +181,31 @@ Entries related to optional constraints assume the corresponding constraint fami
 | $\bm{x}_0$                                       | `solve()`                                                 |
 | $A$, $B$, $\bm{w}$                               | `setModelDiscrete()`, `setModelContinuous2Discrete()`     |
 | $\bm{w}$ only                                    | `setModelOffsetDiscrete()`, `setModelOffsetContinuous2Discrete()` |
-| $\bm{x}_{\mathrm{ref}}$                          | `setReferenceState()`, `setReferenceStateTrajectory()`    |
+| $A_k$, $B_k$, $\bm{w}_k$ per step (`ModelVariation::TimeVarying`) | `setModelDiscrete(k, ...)`, `setModelContinuous2Discrete(k, ...)`, `setModelTrajectoryDiscrete()`, `setModelTrajectoryContinuous2Discrete()` |
+| $\bm{w}_k$ only, per step (both varying modes)   | `setModelOffsetDiscrete(k, ...)`, `setModelOffsetTrajectoryDiscrete()`; with `TimeVaryingOffset` also `setModelOffsetContinuous2Discrete(k, ...)`, `setModelOffsetTrajectoryContinuous2Discrete()` |
+| $\bm{x}_{\mathrm{ref}}$                          | `setReferenceState()`, `setReferenceStateTrajectory()`, `setReferenceStateTerminal()` |
 | $\bm{c}_{\mathrm{ref}}$ or $\bm{u}_{\mathrm{ref}}$   | `setReferenceInput()`, `setReferenceInputControlPoints()`, `setReferenceInputTrajectory()` |
-| $Q$, $Q_{\mathrm{f}}$                                | `setWeights()`, `setStateWeights()`                       |
-| $R$                                                  | `setWeights()`, `setInputWeights()`                       |
+| $Q$, $Q_{\mathrm{f}}$                                | `setStateWeights()`, `setStateWeightsTerminal()` |
+| $R$                                                  | `setInputWeights()`                                       |
 | $R_\Delta$                                           | `setInputRateWeights()`                                   |
-| $\bm{\rho}_1$, $\bm{\rho}_2$          | `setStateBoundPenalties()`                                |
+| $\bm{q}_{x}$, $\bm{q}_{u}$                            | `setLinearCostState()`, `setLinearCostInput()`, and their `*Trajectory()` forms |
+| $C$, $D$, $W$, $W_{\mathrm{f}}$                      | `setOutputMatrices()`, `setOutputWeights()`, `setOutputWeightsTerminal()` |
+| $C_k$, $D_k$, $C_T$ per step (`ModelVariation::TimeVarying`) | `setOutputMatrices(k, ...)`, `setOutputMatricesTrajectory()` |
+| $\bm{y}_{\mathrm{ref}}$                              | `setReferenceOutput()`, `setReferenceOutputTrajectory()` |
+| $\bm{\rho}_{x,1}$, $\bm{\rho}_{x,2}$          | `setStateBoundPenalties()`                                |
+| $\bm{\rho}_{h,1}$, $\bm{\rho}_{h,2}$ | `setGeneralConstraintPenalties()`                         |
+| $\bm{\rho}_{\mathrm{f},1}$, $\bm{\rho}_{\mathrm{f},2}$ | `setTerminalConstraintPenalties()`  |
 | $\bm{x}_\mathrm{min}$, $\bm{x}_\mathrm{max}$ | `setStateLimits()`                                        |
 | $\bm{u}_\mathrm{min}$, $\bm{u}_\mathrm{max}$ | `setInputLimits()`                                        |
 | $\bm{u}_{0,\mathrm{slew}}$                       | `setSlewRateInitial()`                                    |
 | $\bm{u}_\mathrm{slew}$                           | `setSlewRate()`                                           |
-| $H_x$, $H_u$, $\bm{h}_\mathrm{min}$, $\bm{h}_\mathrm{max}$ | `setGeneralConstraints()`                       |
-| $H_\mathrm{f}$, $\bm{h}_{\mathrm{f},\mathrm{min}}$, $\bm{h}_{\mathrm{f},\mathrm{max}}$ | `setTerminalConstraints()`  |
+| $H_x$, $H_u$, $\bm{h}_\mathrm{min}$, $\bm{h}_\mathrm{max}$ | `setGeneralConstraintsHard()`, `setGeneralConstraintsSoft()` |
+| $H_\mathrm{f}$, $\bm{h}_{\mathrm{f},\mathrm{min}}$, $\bm{h}_{\mathrm{f},\mathrm{max}}$ | `setTerminalConstraintsHard()`, `setTerminalConstraintsSoft()` |
 | $\bm{u}_{-1}$                                     | `setPreviousInput()` (also set by each successful solve)  |
+
+With a time-varying model, a change of any step's $A_k$ or $B_k$ costs the same as a change of a time-invariant model: the QP matrices are rebuilt from every step (the condensed $S$ and $P$, or the sparse dynamics rows) and the solver refactors, whichever steps changed.
+Changes of only the offsets $\bm{w}_k$ update QP vectors only, as for a time-invariant offset.
+The time-invariant default (`ModelVariation::TimeInvariant`) stores one model and keeps the cost of every update unchanged.
 
 ## When Updates Reach the QP
 
@@ -201,11 +219,11 @@ The categories differ in cost:
 | --- | --- | --- | --- | --- |
 | Initial state $\bm{x}_0$ | `solve()` | $\bm{v}$, $q$, state-limit and constraint bounds | first dynamics-row bounds, general constraint bounds | No |
 | Model offset $\bm{w}$ | `setModelOffset*()` | $\bm{v}$, $q$, state-limit and constraint bounds | dynamics-row bounds | No |
-| Model $A$, $B$ | `setModelDiscrete()`, `setModelContinuous2Discrete()` | $S$, $P$, state-bound and constraint rows of $A_\mathrm{qp}$ | dynamics blocks of $A_\mathrm{qp}$ | Yes |
-| Weights | `setWeights()`, `setStateWeights()`, `setInputWeights()`, `setInputRateWeights()`, `setStateBoundPenalties()` | $P$, $q$ | weight blocks of $P$, $q$ | Yes |
-| References | `setReference*()` | $q$ | $q$ | No |
+| Model $A$, $B$ | `setModelDiscrete()`, `setModelContinuous2Discrete()`, `setModelTrajectoryDiscrete()`, `setModelTrajectoryContinuous2Discrete()` | $S$, $P$, state-bound and constraint rows of $A_\mathrm{qp}$ | dynamics blocks of $A_\mathrm{qp}$ | Yes |
+| Weights | `setStateWeights()`, `setStateWeightsTerminal()`, `setInputWeights()`, `setInputRateWeights()`, `setStateBoundPenalties()`, `setGeneralConstraintPenalties()`, `setTerminalConstraintPenalties()`, `setOutputMatrices()`, `setOutputMatricesTrajectory()`, `setOutputWeights()`, `setOutputWeightsTerminal()` | $P$, $q$ | weight blocks of $P$, $q$ | Yes |
+| References and linear costs | `setReference*()`, `setLinearCost*()` | $q$ | $q$ | No |
 | Limits and slew rates | `setInputLimits()`, `setStateLimits()`, `setSlewRate()`, `setSlewRateInitial()`, constraint bounds | $\bm{\ell}$, $\bm{\upsilon}$ | $\bm{\ell}$, $\bm{\upsilon}$ | No |
-| Constraint matrices $H_x$, $H_u$, $H_\mathrm{f}$ | `setGeneralConstraints()`, `setTerminalConstraints()` | constraint rows of $A_\mathrm{qp}$ (with $S$) and their bounds | constraint rows of $A_\mathrm{qp}$, general constraint bounds | Yes |
+| Constraint matrices $H_x$, $H_u$, $H_\mathrm{f}$ | `setGeneralConstraints*()`, `setTerminalConstraints*()` | constraint rows of $A_\mathrm{qp}$ (with $S$) and their bounds | constraint rows of $A_\mathrm{qp}$, general constraint bounds | Yes |
 | Previous input | `setPreviousInput()` | initial-slew bounds, $q$ (rate cost) | initial-slew bounds, $q$ (rate cost) | No |
 
 The model setters also set $\bm{w}$, so they mark both model categories.
@@ -251,7 +269,7 @@ so the matrix rebuild and refactorization no longer add to the delay between mea
 Calling `prepare()` is never required, since `solve()` applies anything still pending, and both orders give the same solution.
 It returns `UpdateFailed` like `solve()` if the solver rejects an update.
 The next `solve()` reports the total time of the `prepare()` calls since the previous solve as `SolveInfo.prepare_time`, so `mpc_solve_time` stays the latency after the measurement.
-For an LTI problem with fixed weights it has nothing to do.
+For a time-invariant model with fixed weights it has nothing to do.
 [Model Update Strategies](model-updates.md) applies this split to a nonlinear model and measures what it saves.
 
 ## MPC to QP Relationship
@@ -265,7 +283,7 @@ but the actual cost depends on the formulation and problem structure.
 
 | MPC Term              | $P$ | $A_\mathrm{qp}$ | $q$ | $\bm{\ell}$ | $\bm{\upsilon}$ |
 | --------------------- | --- | --------------- | --- | ------------------- | ----------------------- |
-| $\bm{x}_0$        |     |                 |     | ✓                   | ✓                       |
+| $\bm{x}_0$        |     |                 | output cost | ✓                   | ✓                       |
 | $A$                   |     | ✓               |     | ✓                   | ✓                       |
 | $B$                   |     | ✓               |     |                     |                         |
 | $\bm{w}$          |     |                 |     | ✓                   | ✓                       |
@@ -273,6 +291,9 @@ but the actual cost depends on the formulation and problem structure.
 | $R$                   | ✓   |                 | ✓   |                     |                         |
 | $H_x$                 |     | ✓               |     | ✓                   | ✓                       |
 | $H_{\mathrm{f}}$      |     | ✓               |     |                     |                         |
+| $\bm{q}_x$, $\bm{q}_u$   |     |                 | ✓   |                     |                         |
+| $C$, $D$, $W$         | ✓   |                 | ✓   |                     |                         |
+| $\bm{y}_{\mathrm{ref}}$ |     |                 | ✓   |                     |                         |
 
 **Condensed:**
 
@@ -284,7 +305,10 @@ but the actual cost depends on the formulation and problem structure.
 | $\bm{w}$          |     |                 | ✓   | xsat, gen, term     | xsat, gen, term         |
 | $Q$, $Q_{\mathrm{f}}$ | ✓   |                 | ✓   |                     |                         |
 | $R$                   | ✓   |                 | ✓   |                     |                         |
-| $H_x$, $H_{\mathrm{f}}$ |   | ✓               |     | ✓                   | ✓                       |
+| $H_x$, $H_{\mathrm{f}}$, $\breve{H}_x$, $\breve{H}_{\mathrm{f}}$ |   | ✓               |     | ✓                   | ✓                       |
+| $\bm{q}_x$, $\bm{q}_u$   |     |                 | ✓   |                     |                         |
+| $C$, $D$, $W$         | ✓   |                 | ✓   |                     |                         |
+| $\bm{y}_{\mathrm{ref}}$ |     |                 | ✓   |                     |                         |
 
 !!! note
 
@@ -302,17 +326,17 @@ but the actual cost depends on the formulation and problem structure.
 | $\bm{c}_{\mathrm{ref}}$    |     |                 | ✓   |                     |                         |
 | $\bm{u}_{\mathrm{ref}}$    |     |                 | ✓   |                     |                         |
 | $R_\Delta$                     | ✓   |                 | ✓   |                     |                         |
-| $\bm{\rho}_1$          |     |                 | ✓   |                     |                         |
-| $\bm{\rho}_2$          | ✓   |                 |     |                     |                         |
-| $H_u$                          |     | ✓               |     |                     |                         |
+| $\bm{\rho}_{x,1}$, $\bm{\rho}_{h,1}$, $\bm{\rho}_{\mathrm{f},1}$ |     |                 | ✓   |                     |                         |
+| $\bm{\rho}_{x,2}$, $\bm{\rho}_{h,2}$, $\bm{\rho}_{\mathrm{f},2}$ | ✓   |                 |     |                     |                         |
+| $H_u$, $\breve{H}_u$          |     | ✓               |     |                     |                         |
 | $\bm{x}_\mathrm{min}$      |     |                 |     | ✓                   | ✓                       |
 | $\bm{x}_\mathrm{max}$      |     |                 |     | ✓                   | ✓                       |
 | $\bm{u}_\mathrm{min}$      |     |                 |     | ✓                   | ✓                       |
 | $\bm{u}_\mathrm{max}$      |     |                 |     | ✓                   | ✓                       |
 | $\bm{u}_{0,\mathrm{slew}}$ |     |                 |     | ✓                   | ✓                       |
 | $\bm{u}_\mathrm{slew}$     |     |                 |     | ✓                   | ✓                       |
-| $\bm{h}_\mathrm{min}$, $\bm{h}_\mathrm{max}$ | | |     | ✓                   | ✓                       |
-| $\bm{h}_{\mathrm{f},\mathrm{min}}$, $\bm{h}_{\mathrm{f},\mathrm{max}}$ | | | | ✓          | ✓                       |
+| $\bm{h}_\mathrm{min}$, $\bm{h}_\mathrm{max}$, $\breve{\bm{h}}_\mathrm{min}$, $\breve{\bm{h}}_\mathrm{max}$ | | |     | ✓                   | ✓                       |
+| $\bm{h}_{\mathrm{f},\mathrm{min}}$, $\bm{h}_{\mathrm{f},\mathrm{max}}$, $\breve{\bm{h}}_{\mathrm{f},\mathrm{min}}$, $\breve{\bm{h}}_{\mathrm{f},\mathrm{max}}$ | | | | ✓          | ✓                       |
 | $\bm{u}_{-1}$              |     |                 | ✓   | ✓                   | ✓                       |
 
 ## Related Topics

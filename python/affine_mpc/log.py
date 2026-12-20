@@ -4,8 +4,9 @@ Load logs written by MPCLogger.
 
 from __future__ import annotations
 
+import enum
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
@@ -14,22 +15,20 @@ from numpy.typing import NDArray
 
 from ._bindings import (
     Formulation,
-    InputBoundMode,
     InputCostMode,
     MPCLogger,
     Options,
     Parameterization,
-    SlewBoundMode,
-    StateBoundMode,
 )
 
 __all__ = ["MPCLog", "load_log"]
 
+# every payload has 8-byte little-endian elements, float64 or int64
 _ROW_BYTES = np.dtype("<f8").itemsize
+_DTYPES = {"float64": np.dtype("<f8"), "int64": np.dtype("<i8")}
+_STREAM_PREFIX = "stream_"
 # the log_format_version this reader understands
-_FORMAT_VERSION = 1
-
-ArrayF = NDArray[np.float64]
+_FORMAT_VERSION = 2
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -37,35 +36,48 @@ class MPCLog:
     """One log written by MPCLogger.
 
     The per-step arrays are stored as MPCLogger writes them, with `N` logged
-    steps, `K` logged prediction samples, `n` states, `m` inputs, and `nc`
-    control points; the properties give the same data in fixed shapes. Every
-    value the logger records about itself and the MPC is an attribute, and
-    `meta` holds only the metadata added with `MPCLogger.addMetadata()`.
-    Attributes for values that depend on an option are None when the option
-    leaves them out.
+    steps, `K` logged prediction samples, `n` states, `m` inputs, `p` outputs,
+    and `nc` control points; the properties give the same data in fixed shapes.
+    Every value the logger records about itself and the MPC is an attribute,
+    and `meta` holds only the metadata added with `MPCLogger.addMetadata()`
+    (such as weights, which the logger does not record). Attributes for values
+    that depend on an option are None when the option leaves them out.
     """
 
     # per-step data
-    time: ArrayF
+    time: NDArray[np.float64]
     """(N,) time of each logged solve"""
-    loop_time: ArrayF
+    loop_time: NDArray[np.float64]
     """(N,) user-measured time passed to logStep(), -1 where not provided"""
-    mpc_solve_time: ArrayF
+    mpc_solve_time: NDArray[np.float64]
     """(N,) duration of each solve() call"""
-    qp_solve_time: ArrayF
+    qp_solve_time: NDArray[np.float64]
     """(N,) time the QP solver spent solving"""
-    prepare_time: ArrayF
+    prepare_time: NDArray[np.float64]
     """(N,) time of the prepare() calls before each solve"""
-    states: ArrayF
+    status: NDArray[np.int64]
+    """(N,) SolveStatus of each solve, as its value (compare with
+    SolveStatus.Success.value)"""
+    iterations: NDArray[np.int64]
+    """(N,) solver iterations of each solve"""
+    states: NDArray[np.float64]
     """(N, K, n), or (N, n) with prediction_stride 0; starts at x0"""
-    ref_states: ArrayF
+    ref_states: NDArray[np.float64]
     """same shape as states"""
-    inputs: ArrayF
+    inputs: NDArray[np.float64]
     """(N, nc, m) with log_control_points, else (N, K, m) or (N, m); u_pred
     gives the sampled inputs in either case"""
-    ref_inputs: ArrayF | None = None
+    ref_inputs: NDArray[np.float64] | None = None
     """logged with an input cost (see the logging docs for its shape); u_ref_pred
     gives the sampled reference in every case"""
+    outputs: NDArray[np.float64] | None = None
+    """(N, K, p) or (N, p) predicted outputs C_k x_k + D_k u_k (C_T x_T at the
+    terminal step), with tracked outputs (options.num_outputs > 0)"""
+    ref_outputs: NDArray[np.float64] | None = None
+    """same shape as outputs"""
+    streams: dict[str, NDArray[Any]] = field(default_factory=dict)
+    """(N, size) custom streams added with MPCLogger.addStream(), by name,
+    float64 or int64"""
 
     # logger settings
     ts: float
@@ -85,41 +97,21 @@ class MPCLog:
     parameterization_type: Parameterization.Type
     spline_degree: int | None = None
     """B-spline parameterizations only"""
-    knots: ArrayF | None = None
+    knots: NDArray[np.float64] | None = None
     """B-spline parameterizations only"""
-    basis: ArrayF
+    basis: NDArray[np.float64]
     """(horizon_steps, num_control_points) sampled basis: the input at step k is
     basis[k] @ control_points"""
-    u_min: ArrayF
-    u_max: ArrayF
-    Q_diag: ArrayF
-    Qf_diag: ArrayF
-    R_diag: ArrayF | None = None
-    """with an input cost"""
-    R_rate_diag: ArrayF | None = None
-    """with options.use_input_rate_cost"""
-    u0_slew: ArrayF | None = None
+    u_min: NDArray[np.float64]
+    u_max: NDArray[np.float64]
+    u0_slew: NDArray[np.float64] | None = None
     """with options.slew_initial_input"""
-    slew_rate: ArrayF | None = None
+    slew_rate: NDArray[np.float64] | None = None
     """per sample step, with options.slew_bounds other than Off"""
-    x_min: ArrayF | None = None
+    x_min: NDArray[np.float64] | None = None
     """with state bounds, one entry per state in options.bounded_states"""
-    x_max: ArrayF | None = None
+    x_max: NDArray[np.float64] | None = None
     """with state bounds, one entry per state in options.bounded_states"""
-    x_soft_l1: ArrayF | None = None
-    """with soft state bounds"""
-    x_soft_l2: ArrayF | None = None
-    """with soft state bounds"""
-    Hx: ArrayF | None = None
-    """(num_general_constraints, n), with general constraints"""
-    Hu: ArrayF | None = None
-    """(num_general_constraints, m), with general constraints"""
-    h_min: ArrayF | None = None
-    h_max: ArrayF | None = None
-    Hf: ArrayF | None = None
-    """(num_terminal_constraints, n), with terminal constraints"""
-    hf_min: ArrayF | None = None
-    hf_max: ArrayF | None = None
 
     # user metadata and source
     meta: dict[str, Any]
@@ -149,43 +141,45 @@ class MPCLog:
         return steps
 
     @property
-    def t_pred(self) -> ArrayF:
-        """(N, K) time of each logged prediction sample, aligned with x_pred and u_pred."""
+    def t_pred(self) -> NDArray[np.float64]:
+        """(N, K) time of each logged prediction sample, aligned with x_pred and
+        u_pred."""
         return self.time[:, None] + self._pred_steps() * self.ts
 
     @property
-    def x(self) -> ArrayF:
+    def x(self) -> NDArray[np.float64]:
         """(N, n) state passed to logStep() at each step (a view of states)."""
         return self.x_pred[:, 0]
 
     @property
-    def x_ref(self) -> ArrayF:
+    def x_ref(self) -> NDArray[np.float64]:
         """(N, n) reference state at each step (a view of ref_states)."""
         return self.x_ref_pred[:, 0]
 
     @property
-    def x_pred(self) -> ArrayF:
+    def x_pred(self) -> NDArray[np.float64]:
         """(N, K, n) logged states, starting at x0 (a view of states)."""
         return _with_k_axis(self.states)
 
     @property
-    def x_ref_pred(self) -> ArrayF:
-        """(N, K, n) reference states at the logged prediction steps (a view of ref_states)."""
+    def x_ref_pred(self) -> NDArray[np.float64]:
+        """(N, K, n) reference states at the logged prediction steps (a view of
+        ref_states)."""
         return _with_k_axis(self.ref_states)
 
     @property
-    def u(self) -> ArrayF:
+    def u(self) -> NDArray[np.float64]:
         """(N, m) input applied at each step: the first sample of u_pred."""
         return self.u_pred[:, 0]
 
     @property
-    def u_ref(self) -> ArrayF | None:
+    def u_ref(self) -> NDArray[np.float64] | None:
         """(N, m) reference input at each step, or None without an input cost."""
         u_ref_pred = self.u_ref_pred
         return None if u_ref_pred is None else u_ref_pred[:, 0]
 
     @property
-    def u_pred(self) -> ArrayF:
+    def u_pred(self) -> NDArray[np.float64]:
         """(N, K, m) sampled inputs at the logged prediction steps, evaluated from
         the control points with log_control_points (the terminal step repeats the
         last input, since the horizon has one input fewer than states)."""
@@ -194,7 +188,7 @@ class MPCLog:
         return _with_k_axis(self.inputs)
 
     @property
-    def u_ref_pred(self) -> ArrayF | None:
+    def u_ref_pred(self) -> NDArray[np.float64] | None:
         """(N, K, m) reference inputs at the logged prediction steps, or None
         without an input cost."""
         if self.ref_inputs is None:
@@ -206,12 +200,38 @@ class MPCLog:
             return self._evaluate(self.ref_inputs)
         return _with_k_axis(self.ref_inputs)
 
-    def _evaluate(self, control_points: ArrayF) -> ArrayF:
+    @property
+    def y(self) -> NDArray[np.float64] | None:
+        """(N, p) output at each step, from the state passed to logStep(), or
+        None without tracked outputs."""
+        y_pred = self.y_pred
+        return None if y_pred is None else y_pred[:, 0]
+
+    @property
+    def y_ref(self) -> NDArray[np.float64] | None:
+        """(N, p) reference output at each step, or None without tracked
+        outputs."""
+        y_ref_pred = self.y_ref_pred
+        return None if y_ref_pred is None else y_ref_pred[:, 0]
+
+    @property
+    def y_pred(self) -> NDArray[np.float64] | None:
+        """(N, K, p) predicted outputs at the logged prediction steps, starting at
+        y_0, or None without tracked outputs (a view of outputs)."""
+        return None if self.outputs is None else _with_k_axis(self.outputs)
+
+    @property
+    def y_ref_pred(self) -> NDArray[np.float64] | None:
+        """(N, K, p) reference outputs at the logged prediction steps, or None
+        without tracked outputs (a view of ref_outputs)."""
+        return None if self.ref_outputs is None else _with_k_axis(self.ref_outputs)
+
+    def _evaluate(self, control_points: NDArray[np.float64]) -> NDArray[np.float64]:
         rows = self.basis[np.minimum(self._pred_steps(), self.horizon_steps - 1)]
         return np.einsum("kc,ncm->nkm", rows, control_points)
 
 
-def _with_k_axis(values: ArrayF) -> ArrayF:
+def _with_k_axis(values: NDArray[np.float64]) -> NDArray[np.float64]:
     return values if values.ndim == 3 else values[:, None]
 
 
@@ -249,7 +269,8 @@ def load_log(
         if len(found) > 1:
             listed = ", ".join(p.name for p in found)
             raise ValueError(
-                f"Found several logs named '{name}' in {path} ({listed}); pass one of them as path"
+                f"Found several logs named '{name}' in {path} ({listed}); "
+                "pass one of them as path"
             )
         path = found[0]
 
@@ -275,6 +296,8 @@ _DATA_FIELDS = (
     "mpc_solve_time",
     "qp_solve_time",
     "prepare_time",
+    "status",
+    "iterations",
     "states",
     "ref_states",
     "inputs",
@@ -285,12 +308,14 @@ def _pascal(name: str) -> str:
     return "".join(word.capitalize() for word in name.split("_"))
 
 
-def _vector(value: np.ndarray) -> ArrayF:
+def _vector(value: np.ndarray) -> NDArray[np.float64]:
     return np.asarray(value, dtype=np.float64)
 
 
+# per-step arrays logged only with some options
+_OPTIONAL_FIELDS = ("ref_inputs", "outputs", "ref_outputs")
 # converters for the built-in metadata that becomes an attribute of the same
-# name; the opt_* keys and bounded_states become MPCLog.options, and the
+# name; the opt_<field> keys and bounded_states become MPCLog.options, and the
 # _UNUSED keys are for readers without this module
 _BUILTIN: dict[str, Callable[[np.ndarray], Any]] = {
     "log_format_version": int,
@@ -312,55 +337,33 @@ _BUILTIN: dict[str, Callable[[np.ndarray], Any]] = {
     "basis": _vector,
     **{
         key: _vector
-        for key in (
-            "u_min",
-            "u_max",
-            "Q_diag",
-            "Qf_diag",
-            "R_diag",
-            "R_rate_diag",
-            "u0_slew",
-            "slew_rate",
-            "x_min",
-            "x_max",
-            "x_soft_l1",
-            "x_soft_l2",
-            "Hx",
-            "Hu",
-            "h_min",
-            "h_max",
-            "Hf",
-            "hf_min",
-            "hf_max",
-        )
+        for key in ("u_min", "u_max", "u0_slew", "slew_rate", "x_min", "x_max")
     },
 }
-_OPTIONS: dict[str, tuple[str, Callable[[np.ndarray], Any]]] = {
-    "opt_input_cost": (
-        "input_cost",
-        lambda v: InputCostMode.__members__[_pascal(str(v))],
-    ),
-    "opt_use_input_rate_cost": ("use_input_rate_cost", bool),
-    "opt_input_bounds": (
-        "input_bounds",
-        lambda v: InputBoundMode.__members__[_pascal(str(v))],
-    ),
-    "opt_refined_bound_interval": ("refined_bound_interval", int),
-    "opt_slew_initial_input": ("slew_initial_input", bool),
-    "opt_slew_bounds": (
-        "slew_bounds",
-        lambda v: SlewBoundMode.__members__[_pascal(str(v))],
-    ),
-    "opt_state_bounds": (
-        "state_bounds",
-        lambda v: StateBoundMode.__members__[_pascal(str(v))],
-    ),
-    "bounded_states": ("bounded_states", lambda v: [int(i) for i in v]),
-    "opt_num_general_constraints": ("num_general_constraints", int),
-    "opt_num_terminal_constraints": ("num_terminal_constraints", int),
+_OPTION_PREFIX = "opt_"
+# the Options fields logged as opt_<field>, from the field types (enums by
+# member name, bools as 0 or 1), so a new field needs no change here
+_OPTION_TYPES: dict[str, type] = {
+    name: type(getattr(Options(), name))
+    for name in dir(Options())
+    if not name.startswith("_") and name != "bounded_states"
 }
+
+
+def _option(name: str, value: np.ndarray) -> Any:
+    kind = _OPTION_TYPES[name]
+    if issubclass(kind, enum.Enum):
+        return kind.__members__[str(value)]
+    return kind(value.item())
+
+
 _UNUSED = frozenset({"t_pred_offsets"})
-BUILTIN_KEYS = frozenset(_BUILTIN) | frozenset(_OPTIONS) | _UNUSED
+BUILTIN_KEYS = (
+    frozenset(_BUILTIN)
+    | frozenset(_OPTION_PREFIX + name for name in _OPTION_TYPES)
+    | {"bounded_states"}
+    | _UNUSED
+)
 """Metadata keys MPCLogger writes itself (addMetadata() rejects them)."""
 
 
@@ -387,25 +390,29 @@ def _make_log(
         )
 
     fields: dict[str, Any] = {f: arrays[f] for f in _DATA_FIELDS}
-    fields["ref_inputs"] = arrays.get("ref_inputs")
+    for f in _OPTIONAL_FIELDS:
+        fields[f] = arrays.get(f)
+    fields["streams"] = {
+        key[len(_STREAM_PREFIX) :]: value
+        for key, value in arrays.items()
+        if key.startswith(_STREAM_PREFIX)
+    }
     options: dict[str, Any] = {}
     meta: dict[str, Any] = {}
     for key, value in raw_meta.items():
+        option = key[len(_OPTION_PREFIX) :]
         if key in _BUILTIN:
             fields[key] = _BUILTIN[key](value)
-        elif key in _OPTIONS:
-            option, convert = _OPTIONS[key]
-            options[option] = convert(value)
+        elif key.startswith(_OPTION_PREFIX) and option in _OPTION_TYPES:
+            options[option] = _option(option, value)
+        elif key == "bounded_states":
+            options[key] = [int(i) for i in value]
         elif key in _UNUSED:
             pass
         else:
             meta[key] = value.item() if value.ndim == 0 else value
 
-    # matrices are logged row by row
-    n, m = fields["state_dim"], fields["input_dim"]
-    for key, cols in (("Hx", n), ("Hu", m), ("Hf", n)):
-        if key in fields:
-            fields[key] = fields[key].reshape(-1, cols)
+    # the basis is logged row by row
     fields["basis"] = fields["basis"].reshape(-1, fields["num_control_points"])
 
     return MPCLog(
@@ -444,7 +451,7 @@ def _read_raw(raw_dir: Path, mmap: bool) -> tuple[dict[str, np.ndarray], bool]:
     those of a logger that was never finalized have their row shapes in
     staging_info.yaml, and the step count follows from the file sizes."""
     finalized = (raw_dir / "data_info.yaml").exists()
-    shapes = {}
+    shapes, dtypes = {}, {}
     if finalized:
         for header in raw_dir.glob("*.npyh"):
             with open(header, "rb") as f:
@@ -453,18 +460,21 @@ def _read_raw(raw_dir: Path, mmap: bool) -> tuple[dict[str, np.ndarray], bool]:
                     shape, fortran_order, dtype = np.lib.format.read_array_header_1_0(f)
                 else:
                     shape, fortran_order, dtype = np.lib.format.read_array_header_2_0(f)
-            if fortran_order or dtype != np.dtype("<f8"):
+            if fortran_order or dtype not in _DTYPES.values():
                 raise ValueError(
-                    f"{header} must describe little-endian float64 in C order"
+                    f"{header} must describe little-endian float64 or int64 in "
+                    "C order"
                 )
             shapes[header.stem] = tuple(shape)
+            dtypes[header.stem] = dtype
     else:
         staging_info = raw_dir / "staging_info.yaml"
         if not staging_info.exists():
             raise ValueError(
                 f"{raw_dir} has neither data_info.yaml nor staging_info.yaml"
             )
-        rows = _read_row_shapes(staging_info)
+        rows, row_dtypes = _read_staging_info(staging_info)
+        dtypes = {key: _DTYPES[row_dtypes.get(key, "float64")] for key in rows}
         sizes = {key: (raw_dir / f"{key}.bin").stat().st_size for key in rows}
         num_steps = min(
             sizes[key] // (_ROW_BYTES * int(np.prod(row))) for key, row in rows.items()
@@ -477,23 +487,35 @@ def _read_raw(raw_dir: Path, mmap: bool) -> tuple[dict[str, np.ndarray], bool]:
         count = int(np.prod(shape))
         if data_file.stat().st_size < count * _ROW_BYTES:
             raise ValueError(f"{data_file} is shorter than its shape {shape}")
+        dtype = dtypes[key]
         if mmap and count > 0:
-            arrays[key] = np.memmap(data_file, dtype="<f8", mode="r", shape=shape)
+            arrays[key] = np.memmap(data_file, dtype=dtype, mode="r", shape=shape)
         else:
-            arrays[key] = np.fromfile(data_file, dtype="<f8", count=count).reshape(
+            arrays[key] = np.fromfile(data_file, dtype=dtype, count=count).reshape(
                 shape
             )
     return arrays, finalized
 
 
-def _read_row_shapes(path: Path) -> dict[str, tuple[int, ...]]:
-    rows, in_rows = {}, False
+def _read_staging_info(
+    path: Path,
+) -> tuple[dict[str, tuple[int, ...]], dict[str, str]]:
+    """The row shape of every payload, and the dtype of those that are not
+    float64."""
+    rows: dict[str, tuple[int, ...]] = {}
+    dtypes: dict[str, str] = {}
+    section = None
     for line in path.read_text().splitlines():
-        if line.startswith("row_shapes:"):
-            in_rows = True
-        elif in_rows and line.startswith("  "):
+        if line.startswith(("row_shapes:", "dtypes:")):
+            section = line[:-1]
+        elif section is not None and line.startswith("  "):
             key, value = line.strip().split(": ", 1)
-            rows[key] = tuple(int(v) for v in value.strip("[]").split(",") if v.strip())
+            if section == "row_shapes":
+                rows[key] = tuple(
+                    int(v) for v in value.strip("[]").split(",") if v.strip()
+                )
+            else:
+                dtypes[key] = value
         else:
-            in_rows = False
-    return rows
+            section = None
+    return rows, dtypes

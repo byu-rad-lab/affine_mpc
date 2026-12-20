@@ -47,14 +47,18 @@ public:
   /// entries of a constraint matrix) if every category that refreshes that
   /// state is also in vectorDependsOn().
   virtual DataChangeSet vectorDependsOn(const FormulationImpl& f) const = 0;
+  /// Cache what the term derives from the weights alone. Called for the cost
+  /// terms on every change of the weights, before any matrix or vector part,
+  /// so both parts may read the cache.
+  virtual void cacheWeights(const MPCData& /*d*/) {}
   virtual void updateMatrix(const MPCData& d, FormulationImpl& f, QP& qp) = 0;
   virtual void updateVector(const MPCData& d, FormulationImpl& f, QP& qp) = 0;
 
-  /// The rows declared by declare() (empty for costs).
-  const RowBlock& rows() const noexcept { return rows_; }
+  /// The constraints declared by declare() (empty for costs).
+  const ConstraintBlock& constraints() const noexcept { return constraints_; }
 
 protected:
-  RowBlock rows_{};
+  ConstraintBlock constraints_{};
 };
 
 /// Entries with values fixed at construction (constant rows of A).
@@ -75,10 +79,53 @@ struct ConstantEntries
   }
 };
 
-/// 1/2 sum_k (x_k - x_ref,k)^T Q_k (x_k - x_ref,k), with Q_{T-1} = Q_f.
-class StateCost final : public QPTerm
+/**
+ * The slacks that soften a block of constraints lo_j <= g_r <= hi_j: one slack
+ * s_j >= 0 per constrained quantity j, shared over the horizon, widens both
+ * sides, lo_j - s_j <= g_r <= hi_j + s_j. One constraint can not hold a slack
+ * on both sides, so each side is its own one-sided constraint: the upper block
+ * (g_r - s_j <= hi_j), the lower block (g_r + s_j >= lo_j), then s >= 0. The
+ * term writes g and the bounds of both blocks; constraint r of each block uses
+ * slack j = r % (number of slacks), so the constraints are grouped by step.
+ * SlackPenalty prices the slacks.
+ */
+class SoftConstraints
 {
 public:
+  /// Declare the slacks and the soft block, `per_side` constraints in each of
+  /// the upper and lower blocks (a multiple of `num_slacks`).
+  void declare(QPLayout& layout, int num_slacks, int per_side);
+  /// Write the slack columns (constant).
+  void writeMatrix() { slack_A_.write(); }
+  /// Write the bounds of s >= 0.
+  void writeSlackBounds(QP& qp) const;
+
+  /// The whole block: the upper, the lower, then the s >= 0 constraints.
+  ConstraintBlock constraints() const noexcept
+  {
+    return {upper_.offset, upper_.size + lower_.size + nonneg_.size};
+  }
+  const ConstraintBlock& upper() const noexcept { return upper_; }
+  const ConstraintBlock& lower() const noexcept { return lower_; }
+  const VarBlock& slack() const noexcept { return slack_; }
+  /// The open sides of the upper and lower constraints, one per slack.
+  const Eigen::VectorXd& minusInf() const noexcept { return minus_inf_; }
+  const Eigen::VectorXd& plusInf() const noexcept { return plus_inf_; }
+
+private:
+  VarBlock slack_;
+  ConstraintBlock upper_, lower_, nonneg_;
+  ConstantEntries slack_A_; // the slack columns
+  Eigen::VectorXd minus_inf_, plus_inf_;
+};
+
+/// 1/2 sum_k (x_k - x_ref,k)^T Q_k (x_k - x_ref,k), with Q_{T-1} = Q_f (Q_k
+/// diagonal for k < T - 1; Q_f diagonal or dense). Without tracked states
+/// (StateOutputCostMode Outputs or Off), only the terminal cost on x_T.
+class StateTrackingCost final : public QPTerm
+{
+public:
+  StateTrackingCost(int state_dim, int horizon_steps, bool stage_cost);
   bool isCost() const noexcept override { return true; }
   DataChangeSet matrixDependsOn(const FormulationImpl& f) const override
   {
@@ -89,15 +136,27 @@ public:
     return DataChange::Weights | DataChange::References
            | f.stateMatrixDependsOn() | f.stateOffsetDependsOn();
   }
+  void cacheWeights(const MPCData& d) override;
   void updateMatrix(const MPCData& d, FormulationImpl& f, QP& qp) override;
   void updateVector(const MPCData& d, FormulationImpl& f, QP& qp) override;
+
+private:
+  // From cacheWeights(): the diagonal weights stacked over the horizon (zero
+  // before x_T without the stage cost), the last block Q_f's diagonal, and
+  // Q_f's off-diagonal part, added when it is nonzero
+  const bool stage_cost_;
+  const Eigen::Index first_; // the first nonzero entry of Q_bar_
+  Eigen::VectorXd Q_bar_;
+  Eigen::MatrixXd Qf_offdiag_;
+  bool Qf_dense_{false};
 };
 
 /// 1/2 sum_i (c_i - c_ref,i)^T R (c_i - c_ref,i) on the control points
 /// (InputCostMode::ControlPoints).
-class InputCost final : public QPTerm
+class ControlPointTrackingCost final : public QPTerm
 {
 public:
+  explicit ControlPointTrackingCost(const VectorParameterization& input_param);
   bool isCost() const noexcept override { return true; }
   DataChangeSet matrixDependsOn(const FormulationImpl&) const override
   {
@@ -107,8 +166,81 @@ public:
   {
     return DataChange::Weights | DataChange::References;
   }
+  void cacheWeights(const MPCData& d) override;
   void updateMatrix(const MPCData& d, FormulationImpl& f, QP& qp) override;
   void updateVector(const MPCData& d, FormulationImpl& f, QP& qp) override;
+
+private:
+  Eigen::VectorXd R_bar_; // R repeated for every control point
+};
+
+/// q_x,k^T x_k + q_u,k^T u_k on the predicted states x_1, ..., x_T and the
+/// sampled inputs u_0, ..., u_{T-1} (`use_linear_cost`). Only the cost vector:
+/// per input channel, the input part is Phi^T q_u on the control points.
+class LinearCost final : public QPTerm
+{
+public:
+  LinearCost(int state_dim, const VectorParameterization& input_param);
+  bool isCost() const noexcept override { return true; }
+  void declare(QPLayout&, FormulationImpl& f) override
+  {
+    f.declareStateLinear();
+  }
+  DataChangeSet matrixDependsOn(const FormulationImpl&) const override
+  {
+    return {};
+  }
+  DataChangeSet vectorDependsOn(const FormulationImpl& f) const override
+  {
+    return DataChangeSet{DataChange::References} | f.stateMatrixDependsOn();
+  }
+  void updateMatrix(const MPCData&, FormulationImpl&, QP&) override {}
+  void updateVector(const MPCData& d, FormulationImpl& f, QP& qp) override;
+
+private:
+  const VectorParameterization& input_param_;
+  // halved like the rest of the cost (the QP minimizes J / 2)
+  Eigen::VectorXd half_q_x_; // the state part, q_x / 2
+  Eigen::VectorXd q_c_;      // the input part, on all coefficients
+};
+
+/// 1/2 sum_k (y_k - y_ref,k)^T diag(W_k) (y_k - y_ref,k) for the outputs
+/// y_k = C_k x_k + D_k u_k, k = 0, ..., T-1, and y_T = C_T x_T, with W_k = W
+/// for k < T and W_T = W_f (tracked outputs, `state_output_cost`), written by
+/// the formulation. x_0 is the measured state, so the k = 0 term only acts
+/// through D u_0.
+class OutputCost final : public QPTerm
+{
+public:
+  OutputCost(int num_outputs, bool with_inputs) :
+      num_outputs_{num_outputs}, with_inputs_{with_inputs}
+  {}
+  bool isCost() const noexcept override { return true; }
+  void declare(QPLayout& layout, FormulationImpl& f) override
+  {
+    f.declareOutputCost(layout, num_outputs_, with_inputs_);
+  }
+  DataChangeSet matrixDependsOn(const FormulationImpl& f) const override
+  {
+    return DataChangeSet{DataChange::Weights} | f.stateMatrixDependsOn();
+  }
+  DataChangeSet vectorDependsOn(const FormulationImpl& f) const override
+  {
+    return DataChange::Weights | DataChange::References | DataChange::X0
+           | f.stateMatrixDependsOn() | f.stateOffsetDependsOn();
+  }
+  void updateMatrix(const MPCData& d, FormulationImpl& f, QP&) override
+  {
+    f.addOutputCostMatrix(d);
+  }
+  void updateVector(const MPCData& d, FormulationImpl& f, QP&) override
+  {
+    f.addOutputCostVector(d);
+  }
+
+private:
+  const int num_outputs_;
+  const bool with_inputs_;
 };
 
 /// A symmetric matrix G on one input channel's control points, added on every
@@ -142,11 +274,6 @@ private:
   Eigen::VectorXd P_c_values_;
 };
 
-/// The basis sampled densely: Phi(k, i) is the weight of control point i in
-/// the input at step k (horizon_steps x num_control_points). For construction
-/// only.
-Eigen::MatrixXd sampledBasis(const Parameterization& param);
-
 /// 1/2 sum_k (u_k - u_ref,k)^T R (u_k - u_ref,k) over the sampled inputs
 /// k = 0, ..., T-1 (InputCostMode::Trajectory).
 ///
@@ -154,10 +281,11 @@ Eigen::MatrixXd sampledBasis(const Parameterization& param);
 /// G = Phi^T Phi times the channel's weight (banded, bandwidth 2 degree + 1
 /// for B-splines; dense for custom bases), and the linear part is
 /// -Phi^T R u_ref, accumulated from the basis band of each sample.
-class InputTrajectoryCost final : public QPTerm
+class InputTrajectoryTrackingCost final : public QPTerm
 {
 public:
-  explicit InputTrajectoryCost(const VectorParameterization& input_param);
+  explicit InputTrajectoryTrackingCost(
+      const VectorParameterization& input_param);
   bool isCost() const noexcept override { return true; }
   DataChangeSet matrixDependsOn(const FormulationImpl&) const override
   {
@@ -177,19 +305,25 @@ private:
   Eigen::VectorXd q_c_; // the linear part, on all coefficients
 };
 
-/// 1/2 sum_k (u_k - u_{k-1})^T R_rate (u_k - u_{k-1}) over the sampled inputs,
-/// with u_{-1} = u_prev (`use_input_rate_cost`).
+/// 1/2 sum_k (u_k - u_{k-1})^T R_rate (u_k - u_{k-1}) over the sampled inputs
+/// (InputRateCostMode::Trajectory), or its control point form
+/// 1/2 sum_i w_i (c_i - c_{i-1})^T R_rate (c_i - c_{i-1}) with
+/// w_i = p / (t_{i+p} - t_i) (InputRateCostMode::ControlPoints), both with the
+/// first change u_0 - u_prev.
 ///
 /// Per input channel, the differences are D Phi c - e_0 u_prev, where Phi maps
 /// the channel's control points to its samples and D takes differences (its
 /// first row is e_0^T). So the matrix part is G = (D Phi)^T (D Phi) times the
 /// channel's weight, and the linear part is -Phi_0^T R_rate u_prev (Phi_0 is
-/// the first row of Phi, the basis weights of u_0). G is banded and depends
-/// only on the basis, so it is computed once.
+/// the first row of Phi, the basis weights of u_0). With ControlPoints, G is
+/// instead e_0 e_0^T + sum_i w_i (e_i - e_{i-1}) (e_i - e_{i-1})^T
+/// (tridiagonal), since u_0 = c_0 for a clamped B-spline. G is banded and
+/// depends only on the basis, so it is computed once.
 class InputRateCost final : public QPTerm
 {
 public:
-  explicit InputRateCost(const VectorParameterization& input_param);
+  InputRateCost(const VectorParameterization& input_param,
+                InputRateCostMode mode);
   bool isCost() const noexcept override { return true; }
   DataChangeSet matrixDependsOn(const FormulationImpl&) const override
   {
@@ -211,6 +345,7 @@ private:
   };
 
   InputRateCost(const VectorParameterization& input_param,
+                InputRateCostMode mode,
                 const Eigen::MatrixXd& Phi);
 
   const VectorParameterization& input_param_;
@@ -231,7 +366,7 @@ class InputBounds final : public QPTerm
 public:
   InputBounds(const VectorParameterization& input_param,
               InputBoundMode mode,
-              int refined_bound_interval);
+              int min_refined_intervals);
   void declare(QPLayout& layout, FormulationImpl& f) override;
   DataChangeSet matrixDependsOn(const FormulationImpl&) const override
   {
@@ -258,7 +393,7 @@ private:
   };
   static BoundRows boundRows(const VectorParameterization& input_param,
                              InputBoundMode mode,
-                             int refined_bound_interval);
+                             int min_refined_intervals);
 
   const VectorParameterization& input_param_;
   const BoundRows M_;
@@ -336,10 +471,7 @@ private:
 ///
 /// Soft (StateBoundMode::Soft): one slack s_j >= 0 per bounded state, shared
 /// over the horizon, widens both of its limits,
-/// x_min,j - s_j <= x_{k,i_j} <= x_max,j + s_j. One row can not hold a slack
-/// on both sides, so each limit is its own one-sided row (2 T rows per
-/// bounded state), plus one row per bounded state for s >= 0.
-/// SoftStatePenalty prices the slacks.
+/// x_min,j - s_j <= x_{k,i_j} <= x_max,j + s_j (see SoftConstraints).
 class StateBounds final : public QPTerm
 {
 public:
@@ -360,32 +492,37 @@ public:
   void updateVector(const MPCData& d, FormulationImpl& f, QP& qp) override;
 
   /// The slack variables (empty unless soft).
-  const VarBlock& slack() const noexcept { return slack_; }
+  const VarBlock& slack() const noexcept { return soft_.slack(); }
 
 private:
   const StateRowMap states_; // the bounded states (rows of the identity)
   const int T_;
-  const bool soft_;
-  RowBlock upper_, lower_, nonneg_; // soft only: x - s <= max, x + s >= min
-  StateRows hard_rows_, upper_rows_, lower_rows_; // the formulation's rows
-  VarBlock slack_;
-  ConstantEntries slack_A_;              // soft only: the slack columns
-  Eigen::VectorXd minus_inf_, plus_inf_; // the open sides of the soft rows
+  const bool is_soft_;
+  SoftConstraints soft_; // soft only
+  // the formulation's rows
+  StateConstraints hard_constraints_, upper_constraints_, lower_constraints_;
 };
 
 /// h_min <= Hx x_k + Hu u_k <= h_max at every step k = 0, ..., T-1, p rows per
-/// step (`num_general_constraints`).
+/// step.
 ///
 /// The QP's predicted states are x_1, ..., x_T, and x_0 is the measured state:
 /// the k = 0 rows are Hu u_0 with Hx x_0 moved into the bounds (so the bounds
 /// depend on X0 in every formulation), and the rows for k >= 1 are the
-/// formulation's state rows Hx x_k plus Hu u_k on the control points.
+/// formulation's state rows Hx x_k plus Hu u_k on the control points. A k = 0
+/// row without an input part is left unbounded.
+///
+/// The term holds the hard or the soft constraints (`data`), where for the soft
+/// ones a slack s_i >= 0 per constraint, shared over the horizon, widens both
+/// of its bounds (see SoftConstraints).
 class GeneralConstraints final : public QPTerm
 {
 public:
   GeneralConstraints(const VectorParameterization& input_param,
+                     GeneralConstraintData MPCData::* data,
                      int num_constraints,
-                     int state_dim);
+                     int state_dim,
+                     bool soft);
   void declare(QPLayout& layout, FormulationImpl& f) override;
   DataChangeSet matrixDependsOn(const FormulationImpl& f) const override
   {
@@ -400,29 +537,46 @@ public:
   void updateMatrix(const MPCData& d, FormulationImpl& f, QP& qp) override;
   void updateVector(const MPCData& d, FormulationImpl& f, QP& qp) override;
 
+  /// The slack variables (empty unless soft).
+  const VarBlock& slack() const noexcept { return soft_.slack(); }
+
 private:
+  // Declare Hu u_k on the control points for the block from QP row `qp_row`
+  void declareInputPart(int qp_row);
+  // Bounds of the k = 0 rows from QP row `qp_row` (Hx x_0 moved into them)
+  void setInitialBounds(
+      const MPCData& d, QP& qp, int qp_row, bool lower, bool upper) const;
+
   const VectorParameterization& input_param_;
+  GeneralConstraintData MPCData::* const data_;
   const int p_, T_;
+  const bool is_soft_;
   StateRowMap Hx_; // the nonzero entries of Hx (refreshed with the matrix)
-  StateRows state_rows_; // the formulation's rows Hx x_k for k >= 1
+  SoftConstraints soft_; // soft only
+  // the formulation's rows Hx x_k for k >= 1 (soft: of the upper and the
+  // lower block)
+  StateConstraints state_constraints_, lower_state_constraints_;
   // Hu times the basis weights of u_k, a p x m block per step k and band
-  // entry, on the control points
+  // entry, on the control points (soft: for the upper, then the lower block)
   QPEntries Hu_;
-  Eigen::VectorXd Hx0_; // Hx x_0
+  Eigen::VectorXd Hx0_;     // Hx x_0
+  const bool u0_has_basis_; // whether u_0 depends on the control points
 };
 
-/// hf_min <= Hf x_T <= hf_max (`num_terminal_constraints` rows).
+/// hf_min <= Hf x_T <= hf_max.
+///
+/// The term holds the hard or the soft constraints (`data`), where for the soft
+/// ones a slack s_i >= 0 per constraint widens both of its bounds (see
+/// SoftConstraints).
 class TerminalConstraints final : public QPTerm
 {
 public:
-  TerminalConstraints(int num_constraints, int state_dim, int horizon_steps) :
-      T_{horizon_steps}, Hf_{StateRowMap::general(num_constraints, state_dim)}
-  {}
-  void declare(QPLayout& layout, FormulationImpl& f) override
-  {
-    rows_ = layout.addRows(Hf_.rows());
-    state_rows_ = f.declareStateRows(layout, rows_, Hf_, T_, 1);
-  }
+  TerminalConstraints(TerminalConstraintData MPCData::* data,
+                      int num_constraints,
+                      int state_dim,
+                      int horizon_steps,
+                      bool soft);
+  void declare(QPLayout& layout, FormulationImpl& f) override;
   DataChangeSet matrixDependsOn(const FormulationImpl& f) const override
   {
     return DataChangeSet{DataChange::ConstraintMatrices}
@@ -436,19 +590,28 @@ public:
   void updateMatrix(const MPCData& d, FormulationImpl& f, QP& qp) override;
   void updateVector(const MPCData& d, FormulationImpl& f, QP& qp) override;
 
+  /// The slack variables (empty unless soft).
+  const VarBlock& slack() const noexcept { return soft_.slack(); }
+
 private:
+  TerminalConstraintData MPCData::* const data_;
   const int T_;
+  const bool is_soft_;
   StateRowMap Hf_; // the nonzero entries of Hf (refreshed with the matrix)
-  StateRows state_rows_;
+  SoftConstraints soft_; // soft only
+  // the formulation's rows Hf x_T (soft: of the upper and the lower block)
+  StateConstraints state_constraints_, lower_state_constraints_;
 };
 
-/// l1^T s + s^T diag(l2) s on the state bound slacks s (StateBoundMode::Soft),
-/// in the units of the rest of the cost (so 1/2 of it enters the QP).
-class SoftStatePenalty final : public QPTerm
+/// l1^T s + s^T diag(l2) s on the slacks s of a SoftConstraints block, in the
+/// units of the rest of the cost (so 1/2 of it enters the QP). The penalties
+/// are the MPCData members `l1` and `l2`.
+class SlackPenalty final : public QPTerm
 {
 public:
-  explicit SoftStatePenalty(const VarBlock& slack) :
-      slack_{slack}, half_l1_{slack.size}
+  using Penalty = Eigen::VectorXd MPCData::*;
+  SlackPenalty(const VarBlock& slack, Penalty l1, Penalty l2) :
+      slack_{slack}, l1_{l1}, l2_{l2}, half_l1_{slack.size}
   {}
   bool isCost() const noexcept override { return true; }
   DataChangeSet matrixDependsOn(const FormulationImpl&) const override
@@ -464,6 +627,7 @@ public:
 
 private:
   const VarBlock slack_;
+  const Penalty l1_, l2_;
   Eigen::VectorXd half_l1_; // the linear part, l1 / 2
 };
 

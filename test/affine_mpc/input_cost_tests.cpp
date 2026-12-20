@@ -145,7 +145,8 @@ double directObjective(const ampc::MPC& mpc,
 {
   const int n{2}, m{2}, T{mpc.getHorizonSteps()};
   const VectorXd& x_ref{mpc.getReferenceStateTrajectory()};
-  const VectorXd Q{mpc.getStateWeights()}, Qf{mpc.getTerminalStateWeights()};
+  const VectorXd Q{mpc.getStateWeights()},
+      Qf{mpc.getStateWeightsTerminal().diagonal()};
   x_traj.resize(n * T);
   VectorXd x{x0}, x_next{n};
   double cost{0.0};
@@ -315,7 +316,8 @@ TEST(InputCostTester, givenTrajectory_CondensedAndSparseAgree)
     SCOPED_TRACE(name(param));
     const int T{param.horizon_steps};
     const ampc::Options opts{.input_cost = Trajectory,
-                             .use_input_rate_cost = true};
+                             .input_rate_cost =
+                                 ampc::InputRateCostMode::Trajectory};
     ampc::MPC condensed{2, 2, param, opts};
     ampc::MPC sparse{2, 2, param, opts, ampc::Formulation::Sparse};
     for (ampc::MPC* mpc : {&condensed, &sparse}) {
@@ -390,9 +392,6 @@ TEST(InputCostTester, givenOff_InputCostSettersThrow)
   expectLogicErrorWithMessage([&]() { mpc.setInputWeights(Vector2d::Ones()); },
                               "Input cost is not enabled");
   expectLogicErrorWithMessage(
-      [&]() { mpc.setWeights(Vector2d::Ones(), Vector2d::Ones()); },
-      "Input cost is not enabled");
-  expectLogicErrorWithMessage(
       [&]() { mpc.setReferenceInput(Vector2d::Ones()); },
       "[MPC::setReferenceInput] Input cost is not enabled");
   expectLogicErrorWithMessage(
@@ -410,7 +409,7 @@ TEST(InputCostTester, givenTrajectory_StreamsMode)
   const ampc::Options opts{.input_cost = Trajectory};
   std::ostringstream ss;
   ss << opts;
-  EXPECT_EQ(ss.str().rfind("Options(input_cost=Trajectory, ", 0), 0u)
+  EXPECT_NE(ss.str().find(", input_cost=Trajectory, "), std::string::npos)
       << ss.str();
   std::ostringstream modes;
   modes << ampc::InputCostMode::Off << ' ' << ControlPoints << ' '

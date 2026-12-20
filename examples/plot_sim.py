@@ -1,5 +1,4 @@
 import numpy as np
-from numpy.typing import NDArray
 from pathlib import Path
 import tempfile
 
@@ -19,8 +18,6 @@ except ImportError:
     )
     exit(1)
 
-ArrayF = NDArray[np.float64]
-
 
 def main():
     save_dir = Path(tempfile.gettempdir()) / "ampc_example"
@@ -31,16 +28,16 @@ def main():
         print(f"Error: no log found in {save_dir}. Run 'example_sim' first.")
         return
 
-    time: ArrayF = log.time
-    t_pred: ArrayF = log.t_pred  # (N, K)
-    states: ArrayF = log.x_pred  # (N, K, n)
+    time = log.time
+    t_pred = log.t_pred  # (N, K)
+    states = log.x_pred  # (N, K, n)
     # (N, K, m), evaluated from the control points with log_control_points
-    inputs: ArrayF = log.u_pred
+    inputs = log.u_pred
     # (N,) each, converted to ms
-    loop_time: ArrayF = log.loop_time * 1000.0
-    mpc_solve_time: ArrayF = log.mpc_solve_time * 1000.0
-    qp_solve_time: ArrayF = log.qp_solve_time * 1000.0
-    prepare_time: ArrayF = log.prepare_time * 1000.0
+    loop_time = log.loop_time * 1000.0
+    mpc_solve_time = log.mpc_solve_time * 1000.0
+    qp_solve_time = log.qp_solve_time * 1000.0
+    prepare_time = log.prepare_time * 1000.0
 
     u_min = log.u_min
     u_max = log.u_max

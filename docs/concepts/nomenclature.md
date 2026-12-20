@@ -22,20 +22,32 @@
     | $\bm{c}_{\mathrm{ref},i} \in \R^m$ | reference control point at index $i$ |
     | $\bm{u}_{\mathrm{ref},k} \in \R^m$ | reference input at horizon step $k$ (`InputCostMode::Trajectory`) |
     | $Q \in \R^{n \times n} \succeq 0$ | diagonal state weights |
-    | $Q_{\mathrm{f}} \in \R^{n \times n} \succeq 0$ | diagonal terminal state weights |
+    | $Q_{\mathrm{f}} \in \R^{n \times n} \succeq 0$ | terminal state weights, diagonal or dense ([Terminal Cost](problem-formulation.md#terminal-cost)) |
     | $R \in \R^{m \times m} \succeq 0$ | diagonal input weights, on the control points or the sampled inputs (`input_cost`) |
     | $R_\Delta \in \R^{m \times m} \succeq 0$ | diagonal input rate weights |
     | $\bm{u}_{\min}, \bm{u}_{\max} \in \R^m$ | input limits |
     | $\bm{x}_{\min}, \bm{x}_{\max} \in \R^{n_b}$ | state limits of the bounded states |
     | $\bm{u}_{0,\mathrm{slew}} \in \R^m$ | slew rate limit of the initial input |
     | $\bm{u}_{\mathrm{slew}} \in \R^m$ | slew rate limit per sample step, on $\bm{u}_k - \bm{u}_{k-1}$ for $k \geq 1$ |
-    | $\bm{s} \in \R^{n_b}$ | slack of the soft state bounds, one per bounded state |
-    | $\bm{\rho}_1, \bm{\rho}_2 \in \R^{n_b}$ | L1 and L2 penalties of the slack |
-    | $n_h$, $n_{h,\mathrm{f}}$ | number of general and terminal constraints |
-    | $H_x \in \R^{n_h \times n}$, $H_u \in \R^{n_h \times m}$ | state and input matrices of the general constraints |
-    | $\bm{h}_{\min}, \bm{h}_{\max} \in \R^{n_h}$ | bounds of the general constraints |
-    | $H_{\mathrm{f}} \in \R^{n_{h,\mathrm{f}} \times n}$ | state matrix of the terminal constraints |
-    | $\bm{h}_{\mathrm{f},\min}, \bm{h}_{\mathrm{f},\max} \in \R^{n_{h,\mathrm{f}}}$ | bounds of the terminal constraints |
+    | $\bm{q}_{x,k} \in \R^n$, $\bm{q}_{u,k} \in \R^m$ | linear cost on the state and the input at step $k$ |
+    | $n_y$ | number of outputs of the output cost |
+    | $C \in \R^{n_y \times n}$, $D \in \R^{n_y \times m}$ | output matrices, $\bm{y}_k = C \bm{x}_k + D \bm{u}_k$ ($\bm{y}_T = C \bm{x}_T$) |
+    | $W \in \R^{n_y \times n_y}$ | diagonal output weight |
+    | $W_{\mathrm{f}} \in \R^{n_y \times n_y}$ | diagonal terminal output weight, on $\bm{y}_T$ |
+    | $\bm{y}_{\mathrm{ref},k} \in \R^{n_y}$ | reference output at step $k$ |
+    | $\bm{w}_y \in \R^{n_y}$ | offset of an affine output approximation, subtracted from the references ([Outputs of a Nonlinear Model](problem-formulation.md#output-cost)) |
+    | $\bm{s}_x \in \R^{n_b}$ | slack of the soft state bounds, one per bounded state |
+    | $\bm{\rho}_{x,1}, \bm{\rho}_{x,2} \in \R^{n_b}$ | L1 and L2 penalties of the slack |
+    | $n_h$, $n_{h,\mathrm{f}}$ | number of hard general and terminal constraints |
+    | $H_x \in \R^{n_h \times n}$, $H_u \in \R^{n_h \times m}$ | state and input matrices of the hard general constraints |
+    | $\bm{h}_{\min}, \bm{h}_{\max} \in \R^{n_h}$ | bounds of the hard general constraints |
+    | $H_{\mathrm{f}} \in \R^{n_{h,\mathrm{f}} \times n}$ | state matrix of the hard terminal constraints |
+    | $\bm{h}_{\mathrm{f},\min}, \bm{h}_{\mathrm{f},\max} \in \R^{n_{h,\mathrm{f}}}$ | bounds of the hard terminal constraints |
+    | $\breve{n}_h$, $\breve{n}_{h,\mathrm{f}}$ | number of soft general and terminal constraints (a breve marks the soft constraints' symbols) |
+    | $\breve{H}_x$, $\breve{H}_u$, $\breve{\bm{h}}_{\min}$, $\breve{\bm{h}}_{\max}$ | the same for the soft general constraints ($\breve{n}_h$ rows) |
+    | $\breve{H}_{\mathrm{f}}$, $\breve{\bm{h}}_{\mathrm{f},\min}$, $\breve{\bm{h}}_{\mathrm{f},\max}$ | the same for the soft terminal constraints ($\breve{n}_{h,\mathrm{f}}$ rows) |
+    | $\bm{s}_h \in \R^{\breve{n}_h}$, $\bm{s}_{\mathrm{f}} \in \R^{\breve{n}_{h,\mathrm{f}}}$ | slacks of the soft general and terminal constraints, one per soft constraint |
+    | $\bm{\rho}_{h,1}, \bm{\rho}_{h,2}$, $\bm{\rho}_{\mathrm{f},1}, \bm{\rho}_{\mathrm{f},2}$ | L1 and L2 penalties of those slacks |
 
 <!-- --8<-- [end:mpc-terms] -->
 

@@ -460,7 +460,7 @@ TEST(SlewBoundsTester, givenCustomBasis_TrajectoryMatchesAugmentedState)
                       m,
                       param,
                       {.input_cost = ampc::InputCostMode::Trajectory,
-                       .num_general_constraints = m}};
+                       .num_general_constraints_hard = m}};
   ampc::MPC plain{n, m, param}; // only for the discrete model
   plain.setModelContinuous2Discrete(msd_Ac, msd_Bc, Vector2d::Zero(), 0.1);
   const DiscreteModel model{readModel(plain)};
@@ -476,7 +476,8 @@ TEST(SlewBoundsTester, givenCustomBasis_TrajectoryMatchesAugmentedState)
   augmented.setReferenceInput(VectorXd::Constant(m, 3.0));
   MatrixXd Hx{MatrixXd::Zero(m, n + m)};
   Hx.rightCols(m) = -MatrixXd::Identity(m, m);
-  augmented.setGeneralConstraints(Hx, MatrixXd::Identity(m, m), -slew, slew);
+  augmented.setGeneralConstraintsHard(Hx, MatrixXd::Identity(m, m), -slew,
+                                      slew);
   ASSERT_TRUE(augmented.initializeSolver(tightSettings()));
   ASSERT_EQ(augmented.solve(Vector3d{x0(0), x0(1), u_prev(0)}),
             ampc::SolveStatus::Success);

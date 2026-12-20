@@ -116,7 +116,8 @@ TEST(CondensedMPCProtectedTester, givenModel_FormsPandQcorrectly)
   Eigen::Matrix<double, n * T, 1> x_goal;
   x_goal.setOnes();
 
-  msd_mpc.setWeights(Q, R);
+  msd_mpc.setStateWeights(Q);
+  msd_mpc.setInputWeights(R);
   msd_mpc.setReferenceStateTrajectory(x_goal);
   msd_mpc.setReferenceInput(u_goal);
   msd_mpc.findPAndQ(x0);
@@ -167,7 +168,8 @@ TEST(CondensedMPCProtectedTester, initializedAndAskedToSolve_SolvesCorrecly)
 
   Eigen::Matrix<double, n, 1> Q{1, 0.11};
   Eigen::Matrix<double, m, 1> R{.0001};
-  msd_mpc.setWeights(Q, R);
+  msd_mpc.setStateWeights(Q);
+  msd_mpc.setInputWeights(R);
   Eigen::Vector2d x0{1, 1}, x_goal{1, 0};
   msd_mpc.setReferenceState(x_goal);
   Eigen::Matrix<double, m, 1> u_goal{0}, u_min{0}, u_max{3}, slew{1};
@@ -216,7 +218,8 @@ TEST(CondensedMPCProtectedTester,
                     .state_bounds = ampc::StateBoundMode::Hard}};
   msd_mpc.setModel();
 
-  msd_mpc.setWeights(Vector2d{1.0, 0.1}, VectorXd::Constant(m, 1e-4));
+  msd_mpc.setStateWeights(Vector2d{1.0, 0.1});
+  msd_mpc.setInputWeights(VectorXd::Constant(m, 1e-4));
   msd_mpc.setReferenceState(Vector2d{1.0, 0.0});
   msd_mpc.setInputLimits(VectorXd::Constant(m, -3.0),
                          VectorXd::Constant(m, 3.0));
@@ -254,7 +257,8 @@ TEST(CondensedMPCProtectedTester,
       ampc::Options{.input_cost = ampc::InputCostMode::ControlPoints}};
   msd_mpc.setModel();
 
-  msd_mpc.setWeights(Vector2d{1.0, 0.1}, VectorXd::Constant(m, 1e-4));
+  msd_mpc.setStateWeights(Vector2d{1.0, 0.1});
+  msd_mpc.setInputWeights(VectorXd::Constant(m, 1e-4));
   msd_mpc.setReferenceState(Vector2d{1.0, 0.0});
   msd_mpc.setInputLimits(VectorXd::Constant(m, 0.0),
                          VectorXd::Constant(m, 3.0));
@@ -269,7 +273,8 @@ TEST(CondensedMPCProtectedTester,
   msd_mpc.getNextInput(u_first);
 
   // Heavy input penalty: solution should move away from saturation
-  msd_mpc.setWeights(Vector2d{1.0, 0.1}, VectorXd::Constant(m, 1.0));
+  msd_mpc.setStateWeights(Vector2d{1.0, 0.1});
+  msd_mpc.setInputWeights(VectorXd::Constant(m, 1.0));
   ASSERT_EQ(msd_mpc.solve(x0), ampc::SolveStatus::Success);
   Eigen::Matrix<double, m, 1> u_second;
   msd_mpc.getNextInput(u_second);
@@ -287,7 +292,8 @@ TEST(CondensedMPCProtectedTester,
       ampc::Options{.input_cost = ampc::InputCostMode::ControlPoints}};
   msd_mpc.setModel();
 
-  msd_mpc.setWeights(Vector2d{1.0, 0.1}, VectorXd::Constant(m, 1e-4));
+  msd_mpc.setStateWeights(Vector2d{1.0, 0.1});
+  msd_mpc.setInputWeights(VectorXd::Constant(m, 1e-4));
   msd_mpc.setReferenceState(Vector2d{1.0, 0.0});
   msd_mpc.setInputLimits(VectorXd::Constant(m, -3.0),
                          VectorXd::Constant(m, 3.0));
@@ -323,7 +329,8 @@ TEST(CondensedMPCProtectedTester,
       ampc::Options{.input_cost = ampc::InputCostMode::ControlPoints}};
   mpc.setModel();
 
-  mpc.setWeights(Vector2d{1.0, 0.1}, VectorXd::Constant(m, 1e-4));
+  mpc.setStateWeights(Vector2d{1.0, 0.1});
+  mpc.setInputWeights(VectorXd::Constant(m, 1e-4));
   mpc.setInputLimits(VectorXd::Constant(m, -3.0), VectorXd::Constant(m, 3.0));
   mpc.setReferenceInput(VectorXd::Zero(m));
 
@@ -344,7 +351,8 @@ TEST(CondensedMPCProtectedTester,
       n, m, ampc::Parameterization::linearInterp(T, nc),
       ampc::Options{.input_cost = ampc::InputCostMode::ControlPoints}};
   mpc2.setModel();
-  mpc2.setWeights(Vector2d{1.0, 0.1}, VectorXd::Constant(m, 1e-4));
+  mpc2.setStateWeights(Vector2d{1.0, 0.1});
+  mpc2.setInputWeights(VectorXd::Constant(m, 1e-4));
   mpc2.setInputLimits(VectorXd::Constant(m, -3.0), VectorXd::Constant(m, 3.0));
   mpc2.setReferenceInput(VectorXd::Zero(m));
   mpc2.setReferenceState(Vector2d{1.0, 0.0}); // uniform at final value
@@ -464,10 +472,10 @@ TEST(CondensedMPCProtectedTester, givenBandedBasis_StateCostMatchesPlainProduct)
           mpc.setStateWeights(Q, Qf);
           mpc.findPAndQ(VectorXd::Zero(s.n));
 
-          VectorXd Q_big{s.n * s.T};
-          Q_big << Q.replicate(s.T - 1, 1), Qf;
+          VectorXd Q_bar{s.n * s.T};
+          Q_bar << Q.replicate(s.T - 1, 1), Qf;
           const MatrixXd S{mpc.getS()};
-          const MatrixXd P_plain{S.transpose() * Q_big.asDiagonal() * S};
+          const MatrixXd P_plain{S.transpose() * Q_bar.asDiagonal() * S};
           const MatrixXd P{mpc.getP()};
           const double rel{(P - P_plain).cwiseAbs().maxCoeff()
                            / P_plain.cwiseAbs().maxCoeff()};

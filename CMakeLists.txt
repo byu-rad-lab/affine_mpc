@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.18)
 project(affine_mpc
   LANGUAGES CXX C
-  VERSION 0.6.1
+  VERSION 0.7.0
 )
 
 # Default to an optimized build. Single-config generators (Makefiles, Ninja)
@@ -60,6 +60,7 @@ add_library(${PROJECT_NAME}
   src/osqp_solver.cpp
   src/vector_parameterization.cpp
   src/discretizer.cpp
+  src/riccati.cpp
   src/mpc.cpp
   src/formulation.cpp
   src/qp_terms.cpp
@@ -94,9 +95,11 @@ set_target_properties(${PROJECT_NAME} PROPERTIES
   POSITION_INDEPENDENT_CODE ON
 )
 if(NOT AFFINE_MPC_BUILD_BINDINGS)
+  # Minor releases may change the ABI (public types such as MPC and Options
+  # hold their data by value), so the soname names the major and minor version
   set_target_properties(${PROJECT_NAME} PROPERTIES
     VERSION ${PROJECT_VERSION}
-    SOVERSION ${PROJECT_VERSION_MAJOR}
+    SOVERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}
   )
 endif()
 
@@ -174,6 +177,8 @@ if(AFFINE_MPC_BUILD_TESTS)
     test/affine_mpc/qp_solver_tests.cpp
     test/affine_mpc/parameterization_tests.cpp
     test/affine_mpc/discretizer_tests.cpp
+    test/affine_mpc/riccati_tests.cpp
+    test/affine_mpc/terminal_weight_tests.cpp
     test/affine_mpc/mpc_tests.cpp
     test/affine_mpc/condensed_mpc_tests.cpp
     test/affine_mpc/sparse_mpc_tests.cpp
@@ -185,11 +190,13 @@ if(AFFINE_MPC_BUILD_TESTS)
     test/affine_mpc/input_bounds_tests.cpp
     test/affine_mpc/input_cost_tests.cpp
     test/affine_mpc/input_rate_cost_tests.cpp
+    test/affine_mpc/cost_terms_tests.cpp
     test/affine_mpc/slew_bounds_tests.cpp
     test/affine_mpc/state_bounds_tests.cpp
     test/affine_mpc/general_constraints_tests.cpp
     test/affine_mpc/qp_pattern_tests.cpp
     test/affine_mpc/model_sparsity_tests.cpp
+    test/affine_mpc/time_varying_model_tests.cpp
     test/affine_mpc/utils_tests.cpp
     test/affine_mpc/public_headers_tests.cpp
   )
@@ -259,7 +266,7 @@ if(AFFINE_MPC_BUILD_TESTS)
       ${PROJECT_NAME}::${PROJECT_NAME}
     )
     # tests of internal headers (src/)
-    if(TEST_NAME MATCHES "^(npz_writer|mpc|condensed_mpc|general_constraints|qp_pattern|model_sparsity|osqp_solver)_tests$")
+    if(TEST_NAME MATCHES "^(npz_writer|mpc|condensed_mpc|general_constraints|qp_pattern|model_sparsity|osqp_solver|time_varying_model)_tests$")
       target_include_directories(${TEST_NAME}
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
       )
@@ -333,10 +340,16 @@ install(EXPORT ${PROJECT_NAME}Targets
   COMPONENT core
 )
 
+# minor releases may break the API before 1.0
+if(PROJECT_VERSION_MAJOR EQUAL 0)
+  set(affine_mpc_version_compatibility SameMinorVersion)
+else()
+  set(affine_mpc_version_compatibility SameMajorVersion)
+endif()
 write_basic_package_version_file(
   "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}ConfigVersion.cmake"
   VERSION ${PROJECT_VERSION}
-  COMPATIBILITY SameMajorVersion
+  COMPATIBILITY ${affine_mpc_version_compatibility}
 )
 
 if(TARGET ZLIB::ZLIB AND affine_mpc_library_type STREQUAL "STATIC_LIBRARY")

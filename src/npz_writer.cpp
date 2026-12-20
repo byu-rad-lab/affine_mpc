@@ -434,12 +434,14 @@ streamCompressedFilePayload(const std::vector<std::uint8_t>& header,
 }
 #endif
 
-FilePayloadInfo analyzeDoubleFilePayload(const std::filesystem::path& raw_path,
-                                         const std::vector<size_t>& shape,
-                                         [[maybe_unused]] // only used with zlib
-                                         NpzWriter::CompressionMode mode)
+// a raw file of 8-byte elements (float64 or int64, with the same sizes)
+FilePayloadInfo analyzeFilePayload(const std::filesystem::path& raw_path,
+                                   const std::vector<size_t>& shape,
+                                   const std::string& descr,
+                                   [[maybe_unused]] // only used with zlib
+                                   NpzWriter::CompressionMode mode)
 {
-  const std::vector<std::uint8_t> header = makeNpyHeader<double>(shape);
+  const std::vector<std::uint8_t> header = makeNpyHeader(descr, shape);
   const std::uint32_t body_size = computePayloadSize<double>(shape);
   const std::uint64_t expected_size = body_size;
   const std::uintmax_t raw_size = getRawFileSize(raw_path);
@@ -665,15 +667,16 @@ void NpzWriter::addNpyBytes(const std::string& name,
   impl_->entries.push_back(std::move(entry));
 }
 
-void NpzWriter::addDoubleArrayFromFile(const std::string& name,
-                                       const std::filesystem::path& raw_path,
-                                       const std::vector<size_t>& shape)
+void NpzWriter::addArrayFromFile(const std::string& name,
+                                 const std::filesystem::path& raw_path,
+                                 const std::vector<size_t>& shape,
+                                 const std::string& descr)
 {
   ensureNotFinalized();
 
-  const std::vector<std::uint8_t> header = makeNpyHeader<double>(shape);
+  const std::vector<std::uint8_t> header = makeNpyHeader(descr, shape);
   const FilePayloadInfo info =
-      analyzeDoubleFilePayload(raw_path, shape, impl_->compression_mode);
+      analyzeFilePayload(raw_path, shape, descr, impl_->compression_mode);
 
   Impl::Entry entry{};
   entry.filename = name + ".npy";

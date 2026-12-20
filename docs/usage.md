@@ -96,9 +96,9 @@ See [Input Parameterization](concepts/input-parameterization.md#provided-factory
     opts.state_bounds = affine_mpc::StateBoundMode::Off;
     ```
 
-The options are grouped into costs (`input_cost`, `use_input_rate_cost`), input constraints (`input_bounds`, `refined_bound_interval`, `slew_initial_input`, `slew_bounds`), state constraints (`state_bounds`, `bounded_states`), and general constraints (`num_general_constraints`, `num_terminal_constraints`), in this order.
+The options are grouped into costs (`state_output_cost`, `num_outputs`, `use_output_feedthrough`, `input_cost`, `input_rate_cost`, `use_linear_cost`), input constraints (`input_bounds`, `min_refined_intervals`, `slew_initial_input`, `slew_bounds`), state constraints (`state_bounds`, `bounded_states`), and general constraints (`num_general_constraints_hard`, `num_general_constraints_soft`, `num_terminal_constraints_hard`, `num_terminal_constraints_soft`), and the model (`model`), in this order.
 In Python they are keyword arguments; in C++20, designated initializers must follow this order.
-`input_bounds` chooses how the input limits are enforced: on the control points (`ControlPoints`, the default), on the sampled inputs (`Trajectory`), or on the control points after knot insertion (`Refined`, whose longest knot interval in samples is `refined_bound_interval`); see [Input Bounds](concepts/input-parameterization.md#input-bounds).
+`input_bounds` chooses how the input limits are enforced: on the control points (`ControlPoints`, the default), on the sampled inputs (`Trajectory`), or on the control points after knot insertion (`Refined`, with at least `min_refined_intervals` refined knot intervals across the horizon); see [Input Bounds](concepts/input-parameterization.md#input-bounds).
 See [Concepts](concepts/index.md) for more details on options.
 
 ### 3. Construct the MPC object
@@ -184,7 +184,64 @@ An optional fifth argument, `tol` (default `1e-10`), sets the truncation toleran
 The default gives results close to machine precision.
 If you update the affine approximation and rediscretize the model every time step, a looser value such as `1e-6` saves a few matrix products while keeping errors far below typical model error.
 If only the model offset changes between solves (with $A$ and $B$ fixed), set it with `setModelOffsetDiscrete(wd)` or `setModelOffsetContinuous2Discrete(wc)` instead, which avoids rebuilding and refactoring the QP (see [Runtime Updates](concepts/runtime-updates.md#what-can-change-between-solves)).
-In Python, model matrices written in place into Fortran-order arrays avoid a copy on every call (see [Interface Notes](#interface-notes)).
+In Python, model arrays from `mpc.emptyModel()`, written in place, avoid a copy on every call (see [Interface Notes](#interface-notes)).
+
+**Time-varying models:**
+
+By default the model is time-invariant: the same $A$, $B$, $\bm{w}$ at every horizon step.
+To give each step $k = 0, \dots, T-1$ its own model, $\bm{x}_{k+1} = A_k \bm{x}_k + B_k \bm{u}_k + \bm{w}_k$, choose `Options.model` at construction:
+
+- `ModelVariation.TimeInvariant` (the default): one model, as above.
+- `ModelVariation.TimeVaryingOffset`: fixed $A$ and $B$, one offset $\bm{w}_k$ per step; offset changes stay vector-only updates.
+- `ModelVariation.TimeVarying`: one model $A_k$, $B_k$, $\bm{w}_k$ per step.
+
+The varying modes allocate the per-step storage at construction; the time-invariant default keeps a single model.
+The setters without a step index set the same model at every step in every mode.
+The per-step setters take a step index `k`, and the whole-trajectory setters take every step at once.
+In Python, the trajectories are arrays with step $k$ at index `k`: `A_traj[k]` is $A_k$, so they have shapes `(T, n, n)`, `(T, n, m)`, and `(T, n)` (the offsets may also be flat, as in C++).
+Allocate them once with `mpc.emptyModel()`, which returns zero-filled arrays (unlike `numpy.empty`) shaped for `Options.model` in the layout the setters use without a copy, and copy each step's model into them at each update (`A_traj[k] = A_k`; `A_traj = ...` would replace the array), which replaces the copy of the whole trajectory the setter would otherwise make.
+Any other array or a list of arrays also works, but is copied (or converted) on every call.
+In C++, they are matrices with the steps side by side: $A_0, \dots, A_{T-1}$ (`n x nT`), $B_0, \dots, B_{T-1}$ (`n x mT`), and $\bm{w}_0, \dots, \bm{w}_{T-1}$ as columns (`n x T`) or stacked (`nT`).
+
+=== "Python"
+
+    ```python
+    opts = affine_mpc.Options(model=affine_mpc.ModelVariation.TimeVarying)
+    mpc = affine_mpc.MPC(state_dim, input_dim, param, opts)
+    A_traj, B_traj, w_traj = mpc.emptyModel()  # allocate once: (T, n, n), (T, n, m), (T, n)
+    # each update: fill A_traj[k], B_traj[k], w_traj[k] for k in range(T), then
+    mpc.setModelTrajectoryDiscrete(A_traj, B_traj, w_traj)
+    mpc.setModelDiscrete(k, Ad_k, Bd_k, wd_k)  # one step
+    mpc.setModelTrajectoryContinuous2Discrete(Ac_traj, Bc_traj, wc_traj, dt)
+    Ad_k, Bd_k, wd_k = mpc.getModelDiscrete(k)
+    ```
+
+=== "C++"
+
+    ```cpp
+    affine_mpc::Options opts;
+    opts.model = affine_mpc::ModelVariation::TimeVarying;
+    affine_mpc::MPC mpc{state_dim, input_dim, param, opts};
+    mpc.setModelTrajectoryDiscrete(Ad_traj, Bd_traj, wd_traj); // n x nT, n x mT, n x T
+    mpc.setModelDiscrete(k, Ad_k, Bd_k, wd_k); // one step
+    mpc.setModelTrajectoryContinuous2Discrete(Ac_traj, Bc_traj, wc_traj, dt);
+    mpc.getModelDiscrete(k, Ad_k, Bd_k, wd_k); // writes into the arguments
+    ```
+
+| Setter | `TimeInvariant` | `TimeVaryingOffset` | `TimeVarying` |
+| --- | --- | --- | --- |
+| `setModelDiscrete(Ad, Bd, wd)`, `setModelContinuous2Discrete(Ac, Bc, wc, dt)`, `setModelOffsetDiscrete(wd)` | yes | yes (every step) | yes (every step) |
+| `setModelOffsetContinuous2Discrete(wc)` | yes | yes (every step) | no |
+| `setModelDiscrete(k, ...)`, `setModelContinuous2Discrete(k, ...)`, `setModelTrajectoryDiscrete(...)`, `setModelTrajectoryContinuous2Discrete(...)` | no | no | yes |
+| `setModelOffsetDiscrete(k, wd)`, `setModelOffsetTrajectoryDiscrete(wd_traj)` | no | yes | yes |
+| `setModelOffsetContinuous2Discrete(k, wc)`, `setModelOffsetTrajectoryContinuous2Discrete(wc_traj)` | no | yes | no |
+
+A setter used in a mode that does not allow it raises `std::logic_error` (`RuntimeError` in Python).
+The continuous offset setters reuse the discretization of the last `setModelContinuous2Discrete()` call, which only exists once when every step shares $A$ and $B$.
+`setModelTrajectoryContinuous2Discrete()` computes one matrix exponential per step with a shared `dt`.
+As with a time-invariant model, entries of $A_k$ and $B_k$ that may become nonzero later must be nonzero when `initializeSolver()` is called, so set the same representative model at every step before initializing (or use `ModelSparsity::Full` with the sparse formulation); the sparse formulation also accepts a representative model trajectory, since it tracks the union of the nonzeros over every step at every step, but the condensed formulation does not (see [Model Entries](concepts/runtime-updates.md#model-entries-initial-nonzeros-or-full)).
+With tracked outputs, `TimeVarying` also gives each step its own output matrices $C_k$, $D_k$ and the terminal output its own $C_T$, set with `setOutputMatrices(k, C[, D])` or `setOutputMatricesTrajectory(C_traj[, D_traj])` (`(T + 1, n_y, n)` and `(T, n_y, m)` arrays in Python, side by side in C++; $D_k$ with `use_output_feedthrough`), and they follow the same rule (see [Output Cost](concepts/problem-formulation.md#output-cost)).
+[Model Update Strategies](concepts/model-updates.md#time-varying-models) shows where a time-varying model fits in the control loop.
 
 The same discretization is available on its own as `Discretizer`, e.g. to simulate the plant or to discretize a model before passing it to several MPC objects:
 
@@ -223,7 +280,7 @@ The same discretization is available on its own as `Discretizer`, e.g. to simula
     ```python
     if opts.slew_initial_input:
         mpc.setSlewRateInitial(u0_slew)
-    if opts.slew_initial_input or opts.use_input_rate_cost:
+    if opts.slew_initial_input or opts.input_rate_cost != affine_mpc.InputRateCostMode.Off:
         mpc.setPreviousInput(u_prev)  # defaults to zeros
     if opts.slew_bounds != affine_mpc.SlewBoundMode.Off:
         mpc.setSlewRate(u_slew)  # largest change per sample step
@@ -231,10 +288,27 @@ The same discretization is available on its own as `Discretizer`, e.g. to simula
         mpc.setStateLimits(x_min, x_max)  # one entry per bounded state
     if opts.state_bounds == affine_mpc.StateBoundMode.Soft:
         mpc.setStateBoundPenalties(l1, l2)  # one entry per bounded state
-    if opts.num_general_constraints > 0:
-        mpc.setGeneralConstraints(Hx, Hu, h_min, h_max)  # h_min <= Hx x_k + Hu u_k <= h_max
-    if opts.num_terminal_constraints > 0:
-        mpc.setTerminalConstraints(Hf, hf_min, hf_max)  # hf_min <= Hf x_T <= hf_max
+    if opts.num_general_constraints_hard > 0:
+        # h_min <= Hx x_k + Hu u_k <= h_max
+        mpc.setGeneralConstraintsHard(Hx, Hu, h_min, h_max)
+    if opts.num_general_constraints_soft > 0:
+        mpc.setGeneralConstraintsSoft(Hx_s, Hu_s, h_min_s, h_max_s)
+        mpc.setGeneralConstraintPenalties(l1_h, l2_h)  # one entry per soft constraint
+    if opts.num_terminal_constraints_hard > 0:
+        # hf_min <= Hf x_T <= hf_max
+        mpc.setTerminalConstraintsHard(Hf, hf_min, hf_max)
+    if opts.num_terminal_constraints_soft > 0:
+        mpc.setTerminalConstraintsSoft(Hf_s, hf_min_s, hf_max_s)
+        mpc.setTerminalConstraintPenalties(l1_hf, l2_hf)  # one entry per soft constraint
+    if opts.use_linear_cost:
+        mpc.setLinearCostInput(q_u)  # defaults to zero; also setLinearCostState()
+    if opts.num_outputs > 0:  # tracked outputs
+        if opts.use_output_feedthrough:
+            mpc.setOutputMatrices(C, D)  # y_k = C x_k + D u_k
+        else:
+            mpc.setOutputMatrices(C)  # y_k = C x_k
+        mpc.setOutputWeights(W_diag)  # defaults to ones; also sets W_f
+        mpc.setReferenceOutput(y_ref)  # defaults to zeros
     ```
 
 === "C++"
@@ -243,7 +317,8 @@ The same discretization is available on its own as `Discretizer`, e.g. to simula
     if (opts.slew_initial_input) {
       mpc.setSlewRateInitial(u0_slew);
     }
-    if (opts.slew_initial_input || opts.use_input_rate_cost) {
+    if (opts.slew_initial_input
+        || opts.input_rate_cost != affine_mpc::InputRateCostMode::Off) {
       mpc.setPreviousInput(u_prev); // defaults to zeros
     }
     if (opts.slew_bounds != affine_mpc::SlewBoundMode::Off) {
@@ -255,18 +330,44 @@ The same discretization is available on its own as `Discretizer`, e.g. to simula
     if (opts.state_bounds == affine_mpc::StateBoundMode::Soft) {
       mpc.setStateBoundPenalties(l1, l2); // one entry per bounded state
     }
-    if (opts.num_general_constraints > 0) {
+    if (opts.num_general_constraints_hard > 0) {
       // h_min <= Hx x_k + Hu u_k <= h_max
-      mpc.setGeneralConstraints(Hx, Hu, h_min, h_max);
+      mpc.setGeneralConstraintsHard(Hx, Hu, h_min, h_max);
     }
-    if (opts.num_terminal_constraints > 0) {
-      mpc.setTerminalConstraints(Hf, hf_min, hf_max); // hf_min <= Hf x_T <= hf_max
+    if (opts.num_general_constraints_soft > 0) {
+      mpc.setGeneralConstraintsSoft(Hx_s, Hu_s, h_min_s, h_max_s);
+      mpc.setGeneralConstraintPenalties(l1_h, l2_h); // one entry per soft constraint
+    }
+    if (opts.num_terminal_constraints_hard > 0) {
+      // hf_min <= Hf x_T <= hf_max
+      mpc.setTerminalConstraintsHard(Hf, hf_min, hf_max);
+    }
+    if (opts.num_terminal_constraints_soft > 0) {
+      mpc.setTerminalConstraintsSoft(Hf_s, hf_min_s, hf_max_s);
+      mpc.setTerminalConstraintPenalties(l1_hf, l2_hf); // one entry per soft constraint
+    }
+    if (opts.use_linear_cost) {
+      mpc.setLinearCostInput(q_u); // defaults to zero; also setLinearCostState()
+    }
+    if (opts.num_outputs > 0) { // tracked outputs
+      if (opts.use_output_feedthrough)
+        mpc.setOutputMatrices(C, D); // y_k = C x_k + D u_k
+      else
+        mpc.setOutputMatrices(C); // y_k = C x_k
+      mpc.setOutputWeights(W_diag); // defaults to ones; also sets W_f
+      mpc.setReferenceOutput(y_ref); // defaults to zeros
     }
     ```
 
 To limit only some states, list them in the options, e.g. `bounded_states=[3, 4]` in Python or `opts.bounded_states = {3, 4};` in C++ (see [State Saturation](concepts/problem-formulation.md#state-saturation-constraint)).
 
-For linear constraints on combinations of states and inputs, set the number of rows in the options, e.g. `num_general_constraints=2` in Python or `opts.num_general_constraints = 2;` in C++, and pass $H_x$ ($2 \times n$) and $H_u$ ($2 \times m$) to `setGeneralConstraints()` (see [General Linear Constraints](concepts/problem-formulation.md#general-linear-constraints)).
+For linear constraints on combinations of states and inputs, set the numbers of hard and soft constraints in the options, e.g. `num_general_constraints_hard=2` in Python or `opts.num_general_constraints_hard = 2;` in C++, and pass $H_x$ ($2 \times n$) and $H_u$ ($2 \times m$) to `setGeneralConstraintsHard()` (see [General Linear Constraints](concepts/problem-formulation.md#general-linear-constraints)).
+Soft constraints, e.g. `num_general_constraints_soft=1`, have their own matrices and bounds ($1 \times n$ and $1 \times m$ here), set with `setGeneralConstraintsSoft()`, and each one gets a slack priced by `setGeneralConstraintPenalties()`; the terminal constraints work the same way with `setTerminalConstraintsHard()`, `setTerminalConstraintsSoft()`, and `setTerminalConstraintPenalties()`.
+
+`state_output_cost` chooses what is tracked (see [State and Output Tracking](concepts/problem-formulation.md#state-and-output-tracking)): the states (`StateOutputCostMode.States`, the default; `StateOutputCostMode::States` in C++), the outputs (`Outputs`), both (`StatesAndOutputs`), or neither (`Off`, keeping only a terminal state cost, zero unless set).
+To track outputs $\bm{y}_k = C \bm{x}_k$, choose `Outputs` or `StatesAndOutputs`, set `num_outputs` and the output matrices, and add `use_output_feedthrough` for $\bm{y}_k = C \bm{x}_k + D \bm{u}_k$ (see [Output Cost](concepts/problem-formulation.md#output-cost)).
+Each tracked kind has a terminal cost at $\bm{x}_T$ whose weight defaults to its stage weight; with a terminal state weight from `solveDARE()`, set the terminal output weight to zero with `setOutputWeightsTerminal()`.
+A [linear cost](concepts/problem-formulation.md#linear-cost) (`use_linear_cost`) adds $\bm{q}_{x,k}^\T \bm{x}_k + \bm{q}_{u,k}^\T \bm{u}_k$, e.g. to minimize fuel or energy.
 
 #### Set weights
 
@@ -275,14 +376,14 @@ Without input cost:
 === "Python"
 
     ```python
-    mpc.setStateWeights(Q_diag, Qf_diag)
+    mpc.setStateWeights(Q_diag, Qf)
     mpc.setStateWeights(Q_diag)  # Qf = Q
     ```
 
 === "C++"
 
     ```cpp
-    mpc.setStateWeights(Q_diag, Qf_diag);
+    mpc.setStateWeights(Q_diag, Qf);
     mpc.setStateWeights(Q_diag); // Qf = Q
     ```
 
@@ -291,32 +392,42 @@ With input cost:
 === "Python"
 
     ```python
-    # set together
-    mpc.setWeights(Q_diag, Qf_diag, R_diag)
-    mpc.setWeights(Q_diag, R_diag)  # Qf = Q
-
-    # OR set individually
-    mpc.setStateWeights(Q_diag, Qf_diag)
+    mpc.setStateWeights(Q_diag, Qf)  # or setStateWeights(Q_diag): Qf = Q
     mpc.setInputWeights(R_diag)
     ```
 
 === "C++"
 
     ```cpp
-    // set together
-    mpc.setWeights(Q_diag, Qf_diag, R_diag);
-    mpc.setWeights(Q_diag, R_diag); // Qf = Q
-
-    // OR set individually
-    mpc.setStateWeights(Q_diag, Qf_diag);
+    mpc.setStateWeights(Q_diag, Qf); // or setStateWeights(Q_diag): Qf = Q
     mpc.setInputWeights(R_diag);
+    ```
+
+The terminal weight `Qf` is either its diagonal (a vector of size $n$) or the full $n \times n$ matrix, which may be dense, such as the solution of the discrete algebraic Riccati equation (see [Terminal Cost](concepts/problem-formulation.md#terminal-cost)).
+`setStateWeightsTerminal()` sets it alone, keeping $Q$.
+`setStateWeights(Q_diag)` resets it to $Q$, so call `setStateWeightsTerminal()` after it:
+
+=== "Python"
+
+    ```python
+    Qf = ampc.solveDARE(Ad, Bd, np.diag(Q_diag), np.diag(R_diag))
+    mpc.setStateWeightsTerminal(Qf)
+    ```
+
+=== "C++"
+
+    ```cpp
+    const Eigen::MatrixXd Qf{affine_mpc::solveDARE(
+        Ad, Bd, Q_diag.asDiagonal().toDenseMatrix(),
+        R_diag.asDiagonal().toDenseMatrix())};
+    mpc.setStateWeightsTerminal(Qf);
     ```
 
 With `InputCostMode::ControlPoints`, the input weight `R` weights the control points, not the sampled inputs (`InputCostMode::Trajectory` weights the sampled inputs).
 With non-uniform knots, a control point on a short early interval is weighted the same as one on a long late interval, even though it affects fewer samples.
 Keep this in mind when comparing input penalties across parameterizations.
 
-With input rate cost (`use_input_rate_cost`), which penalizes changes of the sampled inputs instead:
+With an input rate cost (`input_rate_cost`), which penalizes changes of the sampled inputs (`Trajectory`) or the knot-scaled control point differences (`ControlPoints`) instead:
 
 === "Python"
 
@@ -467,7 +578,7 @@ In our measurements on this library's mass-spring-damper example (`examples/sim.
 DAQP's work grows with the cube of the number of QP variables (control points and slacks) and with the number of active constraints, so OSQP, or the sparse formulation, remains the choice for long horizons with many control points.
 
 DAQP needs a positive definite cost matrix `P` for its standard iterations.
-When `P` is only positive semidefinite (for example with `InputCostMode::Off` and some states unweighted, or soft state bounds with only an L1 penalty), DAQP detects this while factorizing `P` and switches to proximal-point iterations, which still find a minimizer.
+When `P` is only positive semidefinite (for example with `InputCostMode::Off` and some states unweighted, or soft state bounds or constraints with only an L1 penalty), DAQP detects this while factorizing `P` and switches to proximal-point iterations, which still find a minimizer.
 `DAQPSettings::eps_prox` controls this: negative (the default) uses them only when needed, positive always, and zero never, in which case a singular `P` makes `initializeSolver()` return false (or `solve()` return `UpdateFailed` after a weight or model change).
 
 `resetWarmStart()` empties DAQP's working set (the constraints it starts from), and `SolveInfo::qp_solve_time` is DAQP's own solve time, which excludes factorizing `P` after a weight or model change.
@@ -484,10 +595,12 @@ is in the main runtime loop. Common cases include:
 
 How to respond to a failed solve depends on the application.
 For example, you could reuse the previously applied input or have a fallback control law like LQR.
-After a failed solve (any status other than `Success` or `SolvedInaccurate`), the result getters such as `getNextInput()` return the solver's last iterate, which is not a solution and may violate the constraints (after `UpdateFailed` they still return the previous solution).
-The previous input used by `slew_initial_input` and `use_input_rate_cost` is only updated after `Success` or `SolvedInaccurate`, so after a failure call `setPreviousInput()` with the input you actually applied.
-The failed solve's iterates may also have diverged, which would slow down the next solve since the solver warm starts from them,
-so call `resetWarmStart()` to start the next solve from zero.
+Check the returned status: after `PrimalInfeasible`, `DualInfeasible`, or `OtherFailure` the solver has no solution, and the result getters such as `getNextInput()` return NaN.
+After `MaxIterReached` or `TimeLimitReached` they return the solver's last iterate, which is not a solution and may violate the constraints, and after `UpdateFailed` they still return the previous solution.
+To fall back on the previous plan instead, copy the results you need after each successful solve.
+The previous input used by `slew_initial_input` and the input rate cost is only updated after `Success` or `SolvedInaccurate`, so after a failure call `setPreviousInput()` with the input you actually applied.
+An iterate that stopped early may also be far from the solution, which would slow down the next solve since the solver warm starts from it,
+so call `resetWarmStart()` to start the next solve from zero (after a solve without a solution, OSQP already does).
 
 `MaxIterReached` is a partial exception.
 With B-spline parameterizations its iterate is often close to the solution, but it is not guaranteed to satisfy the constraints.
@@ -512,7 +625,7 @@ For real-time use, bound the worst case with `max_iter` or `time_limit` (in seco
         uk = mpc.getNextInput()
     else:
         uk = u_fallback
-        mpc.setPreviousInput(uk)  # if slew_initial_input or use_input_rate_cost is enabled
+        mpc.setPreviousInput(uk)  # with slew_initial_input or an input rate cost
         mpc.resetWarmStart()
     ```
 
@@ -524,7 +637,7 @@ For real-time use, bound the worst case with `max_iter` or `time_limit` (in seco
       mpc.getNextInput(uk);
     } else {
       uk = u_fallback;
-      mpc.setPreviousInput(uk); // if slew_initial_input or use_input_rate_cost is enabled
+      mpc.setPreviousInput(uk); // with slew_initial_input or an input rate cost
       mpc.resetWarmStart();
     }
     ```
@@ -639,9 +752,9 @@ See [Logging](logging.md) for output format and workflow details.
 ### 9. (Optional) Inspect the QP
 
 `getQP()` returns the QP the last solve used, and `assembleQP(x0, qp)` assembles it for a given initial state without solving, for analysis or for handing to another solver.
-`getQPVariableBlocks()` and `getQPConstraintBlocks()` say which variables and rows are which.
+`getQPVariableBlocks()` and `getQPConstraintBlocks()` say which variables and constraint rows are which.
 These are analysis and debugging tools: they copy or allocate, so keep them out of the control loop.
-`getDualSolution()` gives the multipliers of the rows from the last solve; it only fills the vector you pass in C++.
+`getDualSolution()` gives the multipliers of the constraint rows from the last solve; it only fills the vector you pass in C++.
 See [Accessing the QP](concepts/qp-formulation.md#accessing-the-qp).
 
 ## Interface Notes
@@ -674,18 +787,18 @@ See [Accessing the QP](concepts/qp-formulation.md#accessing-the-qp).
 
     Vectors and per-step trajectories of vectors (e.g. `x_traj` of shape `(T, n)`) in NumPy's default C order are passed without a copy.
     Matrix arguments are different: Eigen stores matrices column-major, and NumPy arrays are row-major (C order) by default, so a matrix such as `Ad`, `Bd`, `Ac`, `Bc`, `Hx`, `Hu`, `Hf`, or a basis is copied into a temporary on each call.
-    If your code writes a model into existing arrays at every control update, allocate them once in Fortran order, so they are used without that copy:
+    If your code writes a model into existing arrays at every control update, allocate them once with `mpc.emptyModel()` (zero-filled, shaped for `Options.model`, in the layout the MPC stores), so they are used without that copy:
 
     ```python
-    Ad = np.zeros((n, n), order="F")  # allocate once, outside the loop
-    Bd = np.zeros((n, m), order="F")
-    wd = np.zeros(n)
+    Ad, Bd, wd = mpc.emptyModel()  # allocate once, outside the loop
     while running:
         affine_model(x, u, Ad, Bd, wd)  # your code writes the entries in place, e.g. Ad[1, 0] = -k / mass
         mpc.setModelDiscrete(Ad, Bd, wd)
     ```
 
-    If your code returns new arrays (e.g. from JAX or CasADi), pass them to the setter directly: copying them into Fortran-order arrays costs about as much as the copy it avoids.
+    If your code returns a new single model (e.g. from JAX or CasADi), pass it to the setter directly: copying it into these arrays costs about as much as the copy it avoids.
+    A time-varying model is different: its `(T, n, n)` arrays keep each step contiguous and column-major, which a Fortran-order array does not, so filling their steps (`A_traj[k] = A_k`) replaces the copy of the whole trajectory the setter would otherwise make.
+    For any other matrix, such as one passed to `Discretizer.discretize()`, allocating it once with `np.zeros((n, n), order="F")` and writing into it has the same effect.
     The copy is small next to a solve (about a microsecond for a 12-state model), so this only matters when you time a Python loop.
 
 === "C++"
@@ -707,13 +820,17 @@ You can propagate the internal model one step with:
 
     ```python
     x_next = mpc.propagateModel(xk, uk, x_next)
+    x_next = mpc.propagateModel(k, xk, uk)  # the model of horizon step k
     ```
 
 === "C++"
 
     ```cpp
     mpc.propagateModel(xk, uk, x_next);
+    mpc.propagateModel(k, xk, uk, x_next); // the model of horizon step k
     ```
+
+Without a step index it uses the model of step 0.
 
 ## Practical Guidance
 
@@ -725,4 +842,4 @@ You can propagate the internal model one step with:
 - If a model coefficient may become nonzero later, initialize with that structure already present, e.g. with a representative model set before `initializeSolver()`; with the sparse formulation you can instead pass `ModelSparsity::Full` (see [Model Entries](concepts/runtime-updates.md#model-entries-initial-nonzeros-or-full)).
 - With the condensed formulation, the same holds for cost weights and constraint matrix entries (the sparse formulation tracks every one of them).
 - To debug a suspected sparsity problem, call `isWithinSparsityPattern()` after `solve()` or `prepare()`.
-- If you enable `slew_initial_input` or `use_input_rate_cost`, provide the previous input before solving; after each successful solve, it is automatically set to the next input.
+- If you enable `slew_initial_input` or an input rate cost (`input_rate_cost`), provide the previous input before solving; after each successful solve, it is automatically set to the next input.

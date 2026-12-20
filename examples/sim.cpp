@@ -33,7 +33,8 @@ int main()
 
   Eigen::Vector<double, n> Q_diag{1, 0.1};
   Eigen::Vector<double, m> R_diag{1e-5};
-  msd_mpc.setWeights(Q_diag, R_diag);
+  msd_mpc.setStateWeights(Q_diag);
+  msd_mpc.setInputWeights(R_diag);
 
   Eigen::Vector2d x_ref{1, 0};
   Eigen::Vector<double, m> u_ref{3.0}; // 3N force holds mass at 1m

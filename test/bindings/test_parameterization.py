@@ -88,6 +88,21 @@ def test_parameterization_band_reproduces_evaluate():
         np.testing.assert_allclose(u_traj[k], uk, rtol=0, atol=1e-15)
 
 
+def test_parameterization_basis_matrix():
+    for param in (
+        ampc.Parameterization.moveBlocking(horizon_steps=10, num_control_points=4),
+        ampc.Parameterization.bspline(horizon_steps=10, degree=2, num_control_points=5),
+    ):
+        basis = param.getBasisMatrix()
+        assert basis.shape == (param.horizon_steps, param.num_control_points)
+        ctrls = np.linspace(-1.0, 2.0, param.num_control_points)
+        np.testing.assert_allclose(
+            basis @ ctrls, param.evaluate(1, ctrls), rtol=0, atol=1e-15
+        )
+        custom = ampc.Parameterization.fromBasis(param.horizon_steps, basis)
+        np.testing.assert_array_equal(custom.getBasisMatrix(), basis)
+
+
 def test_parameterization_knot_ratio():
     import pytest
 
@@ -153,10 +168,7 @@ def test_from_basis_interface():
         horizon_steps=10, degree=2, num_control_points=5
     )
     assert bspline.type == ampc.Parameterization.Type.BSpline
-    basis = np.zeros((10, 5))
-    for k in range(10):
-        start = bspline.band_start[k]
-        basis[k, start : start + bspline.band_width] = bspline.band_weights[:, k]
+    basis = bspline.getBasisMatrix()
 
     param = ampc.Parameterization.fromBasis(horizon_steps=10, basis=basis)
     assert param.type == ampc.Parameterization.Type.Custom
@@ -189,7 +201,8 @@ def _custom_basis_mpc(formulation, param, opts):
     A = np.array([[0.0, 1.0], [-0.6, -0.1]])
     mpc.setModelContinuous2Discrete(A, np.array([0.0, 0.2]), np.zeros(2), 0.1)
     mpc.setInputLimits(np.array([0.0]), np.array([3.0]))
-    mpc.setWeights(np.array([1.0, 0.1]), np.array([1e-3]))
+    mpc.setStateWeights(np.array([1.0, 0.1]))
+    mpc.setInputWeights(np.array([1e-3]))
     mpc.setReferenceState(np.array([1.0, 0.0]))
     settings = ampc.OSQPSettings()
     settings.polishing = True

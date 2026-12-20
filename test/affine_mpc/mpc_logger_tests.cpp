@@ -36,7 +36,8 @@ protected:
     mpc_->setModelContinuous2Discrete(A, B, w, 0.1);
     mpc_->setInputLimits(Eigen::VectorXd::Constant(m, -1),
                          Eigen::VectorXd::Constant(m, 1));
-    mpc_->setWeights(Eigen::VectorXd::Ones(n), Eigen::VectorXd::Ones(m));
+    mpc_->setStateWeights(Eigen::VectorXd::Ones(n));
+    mpc_->setInputWeights(Eigen::VectorXd::Ones(m));
     mpc_->setReferenceState(Eigen::VectorXd::Zero(n));
 
     ASSERT_TRUE(mpc_->initializeSolver());
@@ -113,6 +114,41 @@ TEST_F(MPCLoggerTest, RawRecoverableModeWritesRecoverableOutputs)
   EXPECT_FALSE(fs::exists(test_dir_ / "raw_log.npz"));
 }
 
+// Custom streams are written with each step, with their element types in the
+// raw headers' descriptions (the values are checked with load_log() in Python)
+TEST_F(MPCLoggerTest, StreamsAreWrittenWithTheirTypes)
+{
+  {
+    ampc::MPCLogger logger(mpc_.get(), test_dir_, 0.1, 1, false, "log",
+                           ampc::MPCLogger::Mode::RawRecoverable);
+    const int plant{logger.addStream("plant", 2)};
+    const int count{
+        logger.addStream("count", 1, ampc::MPCLogger::StreamType::Int64)};
+    EXPECT_THROW(logger.addStream("plant", 1), std::invalid_argument);
+    EXPECT_THROW(logger.addStream("bad name", 1), std::invalid_argument);
+    EXPECT_THROW(logger.setStream(plant, 1.0), std::invalid_argument);
+
+    const Eigen::Vector2d x0{1.0, 0.5};
+    ASSERT_EQ(mpc_->solve(x0), ampc::SolveStatus::Success);
+    logger.setStream(plant, x0);
+    EXPECT_THROW(logger.logStep(0.0, x0), std::logic_error); // count not set
+    logger.setStream(count, 2.0);
+    logger.logStep(0.0, x0);
+    EXPECT_THROW(logger.addStream("late", 1), std::logic_error);
+    logger.finalize();
+  }
+  const fs::path raw_dir{test_dir_ / "log_raw"};
+  auto header = [&](const std::string& name) {
+    std::ifstream fin{raw_dir / (name + ".npyh"), std::ios::binary};
+    return std::string{std::istreambuf_iterator<char>{fin}, {}};
+  };
+  EXPECT_NE(header("stream_plant").find("'<f8'"), std::string::npos);
+  EXPECT_NE(header("stream_plant").find("(1, 2)"), std::string::npos);
+  EXPECT_NE(header("stream_count").find("'<i8'"), std::string::npos);
+  EXPECT_NE(header("status").find("'<i8'"), std::string::npos);
+  EXPECT_EQ(fs::file_size(raw_dir / "stream_count.bin"), 8u);
+}
+
 TEST_F(MPCLoggerTest, ParamFileQuotesAmbiguousStrings)
 {
   ampc::MPCLogger logger(mpc_.get(), test_dir_, 0.1, 1, false, "log",
@@ -161,11 +197,14 @@ TEST_F(MPCLoggerTest, AddMetadataRejectsBuiltinKeys)
 {
   ampc::MPCLogger logger(mpc_.get(), test_dir_, 0.1);
   // reserved whether or not the options log them
-  for (const char* key : {"ts", "u_max", "opt_input_cost", "x_min", "Hf"}) {
+  for (const char* key :
+       {"ts", "u_max", "opt_input_cost", "x_min", "slew_rate"}) {
     SCOPED_TRACE(key);
     EXPECT_THROW(logger.addMetadata(key, 1.0), std::invalid_argument);
   }
   EXPECT_NO_THROW(logger.addMetadata("my_ts", 1.0));
+  // the logger does not record weights, so they are free for the user
+  EXPECT_NO_THROW(logger.addMetadata("R_diag", Eigen::VectorXd::Ones(1)));
   logger.finalize();
 }
 
@@ -303,9 +342,9 @@ TEST(MPCLoggerOptionsTest, givenStateBoundMode_RecordsMode)
   const fs::path test_dir{uniqueTempDir("mpc_logger_state_bounds")};
   const auto param{ampc::Parameterization::linearInterp(5, 2)};
   for (const auto& [mode, name] :
-       {std::pair{ampc::StateBoundMode::Off, "off"},
-        std::pair{ampc::StateBoundMode::Hard, "hard"},
-        std::pair{ampc::StateBoundMode::Soft, "soft"}}) {
+       {std::pair{ampc::StateBoundMode::Off, "Off"},
+        std::pair{ampc::StateBoundMode::Hard, "Hard"},
+        std::pair{ampc::StateBoundMode::Soft, "Soft"}}) {
     SCOPED_TRACE(name);
     fs::remove_all(test_dir);
     ampc::MPC mpc{2, 1, param, ampc::Options{.state_bounds = mode}};
@@ -328,14 +367,14 @@ TEST(MPCLoggerOptionsTest, givenInputBoundMode_RecordsMode)
   const fs::path test_dir{uniqueTempDir("mpc_logger_input_bounds")};
   const auto param{ampc::Parameterization::bspline(5, 2, 3)};
   for (const auto& [mode, name] :
-       {std::pair{ampc::InputBoundMode::ControlPoints, "control_points"},
-        std::pair{ampc::InputBoundMode::Trajectory, "trajectory"},
-        std::pair{ampc::InputBoundMode::Refined, "refined"}}) {
+       {std::pair{ampc::InputBoundMode::ControlPoints, "ControlPoints"},
+        std::pair{ampc::InputBoundMode::Trajectory, "Trajectory"},
+        std::pair{ampc::InputBoundMode::Refined, "Refined"}}) {
     SCOPED_TRACE(name);
     fs::remove_all(test_dir);
     ampc::MPC mpc{
         2, 1, param,
-        ampc::Options{.input_bounds = mode, .refined_bound_interval = 3}};
+        ampc::Options{.input_bounds = mode, .min_refined_intervals = 3}};
     {
       ampc::MPCLogger logger{&mpc, test_dir, 0.1};
       logger.finalize();
@@ -346,7 +385,31 @@ TEST(MPCLoggerOptionsTest, givenInputBoundMode_RecordsMode)
               std::string::npos)
         << params;
     EXPECT_EQ(params.find("opt_saturate_input_trajectory"), std::string::npos);
-    EXPECT_NE(params.find("opt_refined_bound_interval: 3\n"), std::string::npos)
+    EXPECT_NE(params.find("opt_min_refined_intervals: 3\n"), std::string::npos)
+        << params;
+  }
+  fs::remove_all(test_dir);
+}
+
+TEST(MPCLoggerOptionsTest, givenModelVariation_RecordsIt)
+{
+  const fs::path test_dir{uniqueTempDir("mpc_logger_model")};
+  const auto param{ampc::Parameterization::linearInterp(5, 2)};
+  for (const auto& [model, name] :
+       {std::pair{ampc::ModelVariation::TimeInvariant, "TimeInvariant"},
+        std::pair{ampc::ModelVariation::TimeVaryingOffset, "TimeVaryingOffset"},
+        std::pair{ampc::ModelVariation::TimeVarying, "TimeVarying"}}) {
+    SCOPED_TRACE(name);
+    fs::remove_all(test_dir);
+    ampc::MPC mpc{2, 1, param, ampc::Options{.model = model}};
+    {
+      ampc::MPCLogger logger{&mpc, test_dir, 0.1};
+      logger.finalize();
+    }
+    std::ifstream file{test_dir / "log_params.yaml"};
+    const std::string params{std::istreambuf_iterator<char>{file}, {}};
+    EXPECT_NE(params.find(std::string{"opt_model: "} + name + "\n"),
+              std::string::npos)
         << params;
   }
   fs::remove_all(test_dir);
@@ -356,10 +419,10 @@ TEST(MPCLoggerOptionsTest, givenInputCostMode_RecordsMode)
 {
   const fs::path test_dir{uniqueTempDir("mpc_logger_input_cost")};
   const auto param{ampc::Parameterization::bspline(5, 2, 3)};
-  for (const auto& [mode, name, use_input_cost] :
-       {std::tuple{ampc::InputCostMode::Off, "off", 0},
-        std::tuple{ampc::InputCostMode::ControlPoints, "control_points", 1},
-        std::tuple{ampc::InputCostMode::Trajectory, "trajectory", 1}}) {
+  for (const auto& [mode, name] :
+       {std::pair{ampc::InputCostMode::Off, "Off"},
+        std::pair{ampc::InputCostMode::ControlPoints, "ControlPoints"},
+        std::pair{ampc::InputCostMode::Trajectory, "Trajectory"}}) {
     SCOPED_TRACE(name);
     fs::remove_all(test_dir);
     ampc::MPC mpc{2, 1, param, ampc::Options{.input_cost = mode}};
@@ -373,8 +436,8 @@ TEST(MPCLoggerOptionsTest, givenInputCostMode_RecordsMode)
               std::string::npos)
         << params;
     EXPECT_EQ(params.find("opt_use_input_cost"), std::string::npos);
-    EXPECT_EQ(params.find("R_diag") != std::string::npos, use_input_cost == 1)
-        << params;
+    // weights are not logged
+    EXPECT_EQ(params.find("R_diag"), std::string::npos) << params;
   }
   fs::remove_all(test_dir);
 }
@@ -384,9 +447,9 @@ TEST(MPCLoggerOptionsTest, givenSlewOptions_RecordsModeAndSlewRates)
   const fs::path test_dir{uniqueTempDir("mpc_logger_slew")};
   const auto param{ampc::Parameterization::linearInterp(5, 3)};
   for (const auto& [mode, name] :
-       {std::pair{ampc::SlewBoundMode::Off, "off"},
-        std::pair{ampc::SlewBoundMode::ControlPoints, "control_points"},
-        std::pair{ampc::SlewBoundMode::Trajectory, "trajectory"}}) {
+       {std::pair{ampc::SlewBoundMode::Off, "Off"},
+        std::pair{ampc::SlewBoundMode::ControlPoints, "ControlPoints"},
+        std::pair{ampc::SlewBoundMode::Trajectory, "Trajectory"}}) {
     SCOPED_TRACE(name);
     const bool enabled{mode != ampc::SlewBoundMode::Off};
     fs::remove_all(test_dir);
@@ -452,6 +515,49 @@ TEST(MPCLoggerOptionsTest, givenTrajectoryInputCost_LogsSampledReferenceOnly)
     // the sampled reference is logged at the strided steps, like ref_states,
     // also with log_control_points
     EXPECT_TRUE(fs::exists(test_dir / "log_npy" / "ref_inputs.npy"));
+  }
+  fs::remove_all(test_dir);
+}
+
+TEST(MPCLoggerOptionsTest, givenTrackedOutputs_LogsOutputsAndReferences)
+{
+  // the values are checked against load_log() in the Python tests
+  const fs::path test_dir{uniqueTempDir("mpc_logger_outputs")};
+  const int n{2}, m{1}, T{5};
+  const auto param{ampc::Parameterization::linearInterp(T, 3)};
+  for (const int num_outputs : {0, 1}) {
+    SCOPED_TRACE(num_outputs);
+    fs::remove_all(test_dir);
+    const ampc::Options opts{
+        .state_output_cost = num_outputs > 0
+                                 ? ampc::StateOutputCostMode::StatesAndOutputs
+                                 : ampc::StateOutputCostMode::States,
+        .num_outputs = num_outputs,
+        .use_output_feedthrough = num_outputs > 0};
+    ampc::MPC mpc{n, m, param, opts};
+    Eigen::Matrix2d A;
+    A << 1, 0.1, 0, 1;
+    mpc.setModelContinuous2Discrete(A, Eigen::Vector2d{0, 0.1},
+                                    Eigen::Vector2d::Zero(), 0.1);
+    mpc.setInputLimits(Eigen::VectorXd::Constant(m, -1),
+                       Eigen::VectorXd::Constant(m, 1));
+    if (num_outputs > 0) {
+      mpc.setOutputMatrices(Eigen::RowVector2d{1.0, -1.0},
+                            Eigen::VectorXd::Ones(1));
+      mpc.setReferenceOutput(Eigen::VectorXd::Constant(1, 0.5));
+    }
+    ASSERT_TRUE(mpc.initializeSolver());
+    {
+      ampc::MPCLogger logger{
+          &mpc, test_dir, 0.1, 2, false, "log", ampc::MPCLogger::Mode::Npy};
+      const Eigen::Vector2d x0{1.0, 0.5};
+      ASSERT_EQ(mpc.solve(x0), ampc::SolveStatus::Success);
+      logger.logStep(0.0, x0, 0.001);
+      logger.finalize();
+    }
+    for (const char* name : {"outputs.npy", "ref_outputs.npy"})
+      EXPECT_EQ(fs::exists(test_dir / "log_npy" / name), num_outputs > 0)
+          << name;
   }
   fs::remove_all(test_dir);
 }

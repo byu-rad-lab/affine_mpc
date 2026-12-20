@@ -29,10 +29,15 @@ DATA_FIELDS = (
     "mpc_solve_time",
     "qp_solve_time",
     "prepare_time",
+    "status",
+    "iterations",
     "states",
     "ref_states",
     "inputs",
     "ref_inputs",
+    "outputs",
+    "ref_outputs",
+    "streams",
 )
 # custom metadata, including values a text format would round (0.1 + 0.2),
 # turn into ints (2.0), or read as numbers or vectors (the strings)
@@ -62,7 +67,8 @@ def _make_mpc(input_cost=ampc.InputCostMode.ControlPoints):
     )
     mpc.setInputLimits(np.array([-1.0]), np.array([1.0]))
     if input_cost != ampc.InputCostMode.Off:
-        mpc.setWeights(np.array([1.0, 0.1]), np.array([1e-3]))
+        mpc.setStateWeights(np.array([1.0, 0.1]))
+        mpc.setInputWeights(np.array([1e-3]))
     else:
         mpc.setStateWeights(np.array([1.0, 0.1]))
     mpc.setReferenceState(np.array([0.5, 0.0]))
@@ -124,6 +130,8 @@ def test_load_log_matches_npz_in_every_mode(tmp_path, mode):
         "mpc_solve_time",
         "qp_solve_time",
         "prepare_time",
+        "status",
+        "iterations",
         "states",
         "ref_states",
         "inputs",
@@ -131,6 +139,10 @@ def test_load_log_matches_npz_in_every_mode(tmp_path, mode):
     }
     for key in ("time", "loop_time", "states", "ref_states", "inputs", "ref_inputs"):
         np.testing.assert_array_equal(getattr(log, key), expected[key], err_msg=key)
+    # every solve succeeded, after some iterations
+    np.testing.assert_array_equal(log.status, ampc.SolveStatus.Success.value)
+    assert log.status.dtype == np.int64 and log.iterations.dtype == np.int64
+    assert (log.iterations > 0).all()
     for key in ("mpc_solve_time", "qp_solve_time", "prepare_time"):
         assert getattr(log, key).shape == expected[key].shape
 
@@ -143,10 +155,12 @@ def test_load_log_matches_npz_in_every_mode(tmp_path, mode):
     assert log.state_dim == 2 and type(log.state_dim) is int
     assert log.ts == 0.1 and type(log.ts) is float
     assert log.logging_mode == mode
-    assert log.log_format_version == 1
+    assert log.log_format_version == 2
     np.testing.assert_array_equal(log.u_max, [1.0])
-    np.testing.assert_array_equal(log.R_diag, [1e-3])
-    assert log.x_min is None and log.Hx is None
+    assert log.x_min is None
+    # no tracked outputs
+    assert log.outputs is None and log.ref_outputs is None
+    assert log.y is None and log.y_ref_pred is None
 
 
 @pytest.mark.parametrize("mode", MODES[1:])
@@ -175,16 +189,23 @@ def test_load_log_attributes_are_the_same_in_every_mode(tmp_path, mode):
 
 def test_load_log_with_every_option(tmp_path):
     options = ampc.Options(
+        state_output_cost=ampc.StateOutputCostMode.StatesAndOutputs,
+        num_outputs=2,
+        use_output_feedthrough=True,
         input_cost=ampc.InputCostMode.Trajectory,
-        use_input_rate_cost=True,
+        input_rate_cost=ampc.InputRateCostMode.ControlPoints,
+        use_linear_cost=True,
         input_bounds=ampc.InputBoundMode.Refined,
-        refined_bound_interval=3,
+        min_refined_intervals=3,
         slew_initial_input=True,
         slew_bounds=ampc.SlewBoundMode.ControlPoints,
         state_bounds=ampc.StateBoundMode.Soft,
         bounded_states=[1],
-        num_general_constraints=2,
-        num_terminal_constraints=1,
+        num_general_constraints_hard=1,
+        num_general_constraints_soft=2,
+        num_terminal_constraints_hard=1,
+        num_terminal_constraints_soft=1,
+        model=ampc.ModelVariation.TimeVarying,
     )
     mpc = ampc.MPC(
         2,
@@ -202,11 +223,8 @@ def test_load_log_with_every_option(tmp_path):
     assert log.formulation == ampc.Formulation.Sparse
     assert log.spline_degree == 2
     np.testing.assert_array_equal(log.knots, [0.0, 0.0, 0.0, 4.5, 9.0, 9.0, 9.0])
-    assert log.Hx.shape == (2, 2) and log.Hu.shape == (2, 1)
-    assert log.Hf.shape == (1, 2)
-    assert log.h_min.shape == (2,) and log.hf_max.shape == (1,)
-    assert log.x_min.shape == (1,) and log.x_soft_l2.shape == (1,)
-    for name in ("R_diag", "R_rate_diag", "u0_slew", "slew_rate"):
+    assert log.x_min.shape == (1,) and log.x_max.shape == (1,)
+    for name in ("u0_slew", "slew_rate"):
         assert getattr(log, name).shape == (1,), name
     assert log.num_steps == 0
 
@@ -224,6 +242,105 @@ def test_load_log_with_a_custom_basis(tmp_path):
     np.testing.assert_array_equal(log.basis, basis)
 
 
+def test_load_log_with_an_output_cost(tmp_path):
+    # the output matrices and weights are not logged, only the options
+    options = ampc.Options(
+        state_output_cost=ampc.StateOutputCostMode.Outputs, num_outputs=1
+    )
+    mpc = ampc.MPC(2, 1, ampc.Parameterization.bspline(10, 2, 4), options)
+    mpc.setOutputMatrices(np.array([[1.0, -1.0]]))
+    ampc.MPCLogger(mpc, tmp_path, 0.1).finalize()
+
+    log = ampc.load_log(tmp_path)
+    assert log.meta == {}
+    assert log.options.state_output_cost == ampc.StateOutputCostMode.Outputs
+    assert log.options.num_outputs == 1
+    assert not log.options.use_output_feedthrough
+
+
+def _write_output_log(save_dir, mode, prediction_stride, log_control_points):
+    # time-varying C_k and D_k, so a wrong step index shows in the outputs
+    T, p = 10, 2
+    options = ampc.Options(
+        state_output_cost=ampc.StateOutputCostMode.Outputs,
+        num_outputs=p,
+        use_output_feedthrough=True,
+        model=ampc.ModelVariation.TimeVarying,
+    )
+    mpc = ampc.MPC(2, 1, ampc.Parameterization.bspline(T, 2, 4), options)
+    mpc.setModelDiscrete(
+        np.array([[1.0, 0.1], [-0.1, 0.99]]), np.array([[0.0], [0.1]]), np.zeros(2)
+    )
+    mpc.setInputLimits(np.array([-1.0]), np.array([1.0]))
+    rng = np.random.default_rng(1)
+    C_traj = rng.standard_normal((T + 1, p, 2))
+    D_traj = rng.standard_normal((T, p, 1))
+    y_ref = rng.standard_normal((T + 1, p))
+    mpc.setOutputMatricesTrajectory(C_traj, D_traj)
+    mpc.setReferenceOutputTrajectory(y_ref)
+    assert mpc.initializeSolver()
+    logger = ampc.MPCLogger(
+        mpc,
+        save_dir,
+        0.1,
+        prediction_stride=prediction_stride,
+        log_control_points=log_control_points,
+        mode=mode,
+    )
+    x = np.array([1.0, 0.0])
+    for k in range(3):
+        assert mpc.solve(x) == ampc.SolveStatus.Success
+        logger.logStep(0.1 * k, x)
+        x = x + 0.1 * np.array([x[1], -x[0]])
+    logger.finalize()
+    return C_traj, D_traj, y_ref
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("log_control_points", [False, True])
+def test_load_log_with_outputs(tmp_path, mode, log_control_points):
+    C_traj, D_traj, y_ref = _write_output_log(tmp_path, mode, 3, log_control_points)
+    log = ampc.load_log(tmp_path)
+
+    steps = [0, 3, 6, 9, 10]
+    assert log.outputs.shape == (3, len(steps), 2)
+    assert log.ref_outputs.shape == log.outputs.shape
+    for i, k in enumerate(steps):
+        # y_k = C_k x_k + D_k u_k, and y_T = C_T x_T without an input
+        expected = log.x_pred[:, i] @ C_traj[k].T
+        if k < log.horizon_steps:
+            expected += log.u_pred[:, i] @ D_traj[k].T
+        np.testing.assert_allclose(log.y_pred[:, i], expected, rtol=1e-12, atol=1e-12)
+        np.testing.assert_array_equal(log.y_ref_pred[:, i], np.tile(y_ref[k], (3, 1)))
+    np.testing.assert_array_equal(log.y, log.outputs[:, 0])
+    np.testing.assert_array_equal(log.y_ref, log.ref_outputs[:, 0])
+
+
+def test_load_log_with_outputs_at_the_current_step_only(tmp_path):
+    C_traj, D_traj, y_ref = _write_output_log(
+        tmp_path, ampc.MPCLogger.Mode.NpzCompressed, 0, False
+    )
+    log = ampc.load_log(tmp_path)
+
+    assert log.outputs.shape == (3, 2) and log.ref_outputs.shape == (3, 2)
+    np.testing.assert_allclose(
+        log.y, log.x @ C_traj[0].T + log.u @ D_traj[0].T, rtol=1e-12, atol=1e-12
+    )
+    np.testing.assert_array_equal(log.y_ref, np.tile(y_ref[0], (3, 1)))
+    assert log.y_pred.shape == (3, 1, 2)
+
+
+@pytest.mark.parametrize("model", list(ampc.ModelVariation))
+def test_load_log_with_each_model_variation(tmp_path, model):
+    options = ampc.Options(model=model)
+    mpc = ampc.MPC(2, 1, ampc.Parameterization.bspline(10, 2, 4), options)
+    ampc.MPCLogger(mpc, tmp_path, 0.1).finalize()
+
+    log = ampc.load_log(tmp_path)
+    assert log.meta == {}
+    assert log.options.model == model
+
+
 @pytest.mark.parametrize("mode", list(ampc.SlewBoundMode))
 def test_load_log_with_each_slew_bound_mode(tmp_path, mode):
     options = ampc.Options(slew_bounds=mode)
@@ -239,6 +356,22 @@ def test_load_log_with_each_slew_bound_mode(tmp_path, mode):
         assert log.slew_rate is None
     else:
         np.testing.assert_array_equal(log.slew_rate, [0.25])
+
+
+def test_options_are_logged_by_member_name(tmp_path):
+    options = ampc.Options(
+        input_cost=ampc.InputCostMode.Trajectory,
+        slew_bounds=ampc.SlewBoundMode.ControlPoints,
+    )
+    mpc = ampc.MPC(2, 1, ampc.Parameterization.bspline(10, 2, 4), options)
+    mpc.setSlewRate(slew_rate=np.array([0.25]))
+    ampc.MPCLogger(mpc, tmp_path, 0.1).finalize()
+    with np.load(tmp_path / "log.npz", allow_pickle=False) as data:
+        assert data["meta_opt_input_cost"].item() == "Trajectory"
+        assert data["meta_opt_slew_bounds"].item() == "ControlPoints"
+        assert data["meta_opt_input_rate_cost"].item() == "Off"
+        # weights and constraint matrices are left to addMetadata()
+        assert not any("diag" in key for key in data.files)
 
 
 def test_builtin_keys_are_reserved(tmp_path):
@@ -267,9 +400,9 @@ def test_load_log_rejects_other_format_versions(tmp_path):
     _write_log(tmp_path / "log")
     with np.load(tmp_path / "log" / "log.npz", allow_pickle=False) as data:
         arrays = {key: data[key] for key in data.files}
-    arrays["meta_log_format_version"] = np.array(2, dtype=np.int32)
+    arrays["meta_log_format_version"] = np.array(3, dtype=np.int32)
     np.savez(tmp_path / "newer.npz", **arrays)
-    with pytest.raises(ValueError, match="log_format_version 2"):
+    with pytest.raises(ValueError, match="log_format_version 3"):
         ampc.load_log(tmp_path / "newer.npz")
     del arrays["meta_log_format_version"]
     np.savez(tmp_path / "unversioned.npz", **arrays)
@@ -437,9 +570,13 @@ def test_load_log_recovers_a_log_that_was_never_finalized(tmp_path):
 
         mpc = _make_mpc()
         logger = ampc.MPCLogger(mpc, {str(tmp_path)!r}, 0.1, prediction_stride=5)
+        plant = logger.addStream("plant", 2)
+        count = logger.addStream("count", 1, ampc.MPCLogger.StreamType.Int64)
         x = np.array([1.0, 0.0])
         assert mpc.solve(x) == ampc.SolveStatus.Success
         for k in range({steps}):
+            logger.setStream(plant, np.array([k, -k], dtype=float))
+            logger.setStream(count, k)
             logger.logStep(0.1 * k, x)
         os._exit(0)
         """)
@@ -459,6 +596,13 @@ def test_load_log_recovers_a_log_that_was_never_finalized(tmp_path):
     assert log.states.shape == (N, 3, 2)
     assert log.options.input_cost == ampc.InputCostMode.ControlPoints
     assert log.meta == {}
+    assert log.status.dtype == np.int64
+    # the streams, whose types are in staging_info.yaml (the shortest file
+    # sets N, so the streams have at least N rows written)
+    assert log.streams["plant"].dtype == np.float64
+    np.testing.assert_array_equal(log.streams["plant"][:, 0], np.arange(N))
+    np.testing.assert_array_equal(log.streams["count"][:, 0], np.arange(N))
+    assert log.streams["count"].dtype == np.int64
 
     # a partly written last step is dropped
     states_bin = raw_dir / "states.bin"
@@ -468,8 +612,95 @@ def test_load_log_recovers_a_log_that_was_never_finalized(tmp_path):
     assert ampc.load_log(tmp_path).num_steps == N - 1
 
 
+def _write_stream_log(save_dir, mode):
+    mpc = _make_mpc()
+    logger = ampc.MPCLogger(mpc, save_dir, 0.1, mode=mode)
+    plant = logger.addStream("plant_state", 2)
+    flag = logger.addStream("flag", 1, ampc.MPCLogger.StreamType.Int64)
+    idx = logger.addStream("indices", 3, type=ampc.MPCLogger.StreamType.Int64)
+    x = np.array([1.0, 0.0])
+    for k in range(4):
+        assert mpc.solve(x) == ampc.SolveStatus.Success
+        logger.setStream(plant, x + 0.5)
+        logger.setStream(flag, float(k % 2))
+        logger.setStream(idx, np.array([k, 2.4 * k, -2.6]))
+        logger.logStep(0.1 * k, x)
+        x = x + 0.1 * np.array([x[1], -x[0]])
+    logger.finalize()
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_load_log_with_streams(tmp_path, mode):
+    _write_stream_log(tmp_path, mode)
+    log = ampc.load_log(tmp_path)
+
+    assert set(log.streams) == {"plant_state", "flag", "indices"}
+    # aligned with the steps
+    np.testing.assert_array_equal(log.streams["plant_state"], log.x + 0.5)
+    np.testing.assert_array_equal(log.streams["flag"], [[0], [1], [0], [1]])
+    # Int64 values are rounded to the nearest integer
+    np.testing.assert_array_equal(
+        log.streams["indices"], [[k, round(2.4 * k), -3] for k in range(4)]
+    )
+    assert log.streams["plant_state"].dtype == np.float64
+    assert log.streams["flag"].dtype == np.int64
+    assert log.streams["indices"].dtype == np.int64
+    assert log.status.dtype == np.int64 and log.iterations.dtype == np.int64
+    # streams are not metadata
+    assert log.meta == {}
+
+
+def test_streams_are_checked(tmp_path):
+    mpc = _make_mpc()
+    logger = ampc.MPCLogger(mpc, tmp_path, 0.1)
+    for name in ("", "has space", "dash-name", "dot.name"):
+        with pytest.raises(ValueError, match="letters, digits, and underscores"):
+            logger.addStream(name, 1)
+    with pytest.raises(ValueError, match="must be positive"):
+        logger.addStream("a", 0)
+    a = logger.addStream("a", 2)
+    with pytest.raises(ValueError, match="already added"):
+        logger.addStream("a", 1)
+    b = logger.addStream("b", 1, ampc.MPCLogger.StreamType.Int64)
+    with pytest.raises(ValueError, match="has size 2, got 3"):
+        logger.setStream(a, np.ones(3))
+    with pytest.raises(ValueError, match="Unknown stream handle"):
+        logger.setStream(7, 1.0)
+    for bad in (np.nan, np.inf, 1e19):
+        with pytest.raises(ValueError, match="finite and within the int64 range"):
+            logger.setStream(b, bad)
+
+    # every stream must be set before each step, and nothing is written then
+    x = np.array([1.0, 0.0])
+    assert mpc.solve(x) == ampc.SolveStatus.Success
+    logger.setStream(a, np.ones(2))
+    with pytest.raises(RuntimeError, match="Stream 'b' was not set"):
+        logger.logStep(0.0, x)
+    logger.setStream(b, 3)
+    logger.logStep(0.0, x)
+    with pytest.raises(RuntimeError, match="Stream 'a' was not set"):
+        logger.logStep(0.1, x)
+    with pytest.raises(RuntimeError, match="before the first logStep"):
+        logger.addStream("late", 1)
+    logger.finalize()
+
+    log = ampc.load_log(tmp_path)
+    assert log.num_steps == 1
+    np.testing.assert_array_equal(log.streams["a"], [[1.0, 1.0]])
+    np.testing.assert_array_equal(log.streams["b"], [[3]])
+
+
 def test_raw_recoverable_finalize_replaces_staging_info(tmp_path):
     _write_log(tmp_path, ampc.MPCLogger.Mode.RawRecoverable)
     raw_dir = tmp_path / "log_raw"
     assert (raw_dir / "data_info.yaml").exists()
     assert not (raw_dir / "staging_info.yaml").exists()
+
+
+def test_load_log_without_tracking(tmp_path):
+    options = ampc.Options(state_output_cost=ampc.StateOutputCostMode.Off)
+    mpc = ampc.MPC(2, 1, ampc.Parameterization.bspline(10, 2, 4), options)
+    ampc.MPCLogger(mpc, tmp_path, 0.1).finalize()
+    log = ampc.load_log(tmp_path)
+    assert log.meta == {}
+    assert log.options.state_output_cost == ampc.StateOutputCostMode.Off

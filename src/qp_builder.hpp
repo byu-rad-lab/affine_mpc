@@ -18,15 +18,29 @@
 namespace affine_mpc::detail {
 
 /// The constraint row blocks, in their order in A (empty when not enabled).
-struct QPRows
+struct ConstraintBlocks
 {
-  RowBlock dynamics; ///< the formulation's own rows (sparse model)
-  RowBlock input_bounds;
-  RowBlock initial_slew;
-  RowBlock slew_bounds;  ///< control point or sampled-input differences
-  RowBlock state_bounds; ///< soft: the upper rows, lower rows, then s >= 0
-  RowBlock general_constraints;  ///< p rows per step, steps in order
-  RowBlock terminal_constraints; ///< the rows on x_T
+  ConstraintBlock dynamics; ///< the formulation's own rows (sparse model)
+  ConstraintBlock input_bounds;
+  ConstraintBlock initial_slew;
+  ConstraintBlock slew_bounds;  ///< control point or sampled-input differences
+  ConstraintBlock state_bounds; ///< soft: upper, lower, then s >= 0
+  /// the hard general constraints, rows per step, steps in order
+  ConstraintBlock general_constraints;
+  /// the soft general constraints: upper, lower, then s >= 0
+  ConstraintBlock soft_general_constraints;
+  ConstraintBlock terminal_constraints; ///< the hard rows on x_T
+  /// the soft terminal constraints: upper, lower, then s >= 0
+  ConstraintBlock soft_terminal_constraints;
+};
+
+/// The slack variables of the soft constraint terms (empty when hard or off),
+/// in variable order.
+struct SlackBlocks
+{
+  VarBlock state_bounds;
+  VarBlock general_constraints;
+  VarBlock terminal_constraints;
 };
 
 /**
@@ -44,7 +58,7 @@ public:
             int state_dim,
             const VectorParameterization& input_param,
             const Options& opts,
-            const ModelEntries& model_entries = ModelEntries::all());
+            const TrackedEntries& tracked_entries = TrackedEntries::all());
   // the formulation keeps a reference to qp_
   QPBuilder(const QPBuilder&) = delete;
   QPBuilder& operator=(const QPBuilder&) = delete;
@@ -58,7 +72,11 @@ public:
 
   int numVariables() const noexcept { return num_variables_; }
   int numConstraints() const noexcept { return num_constraints_; }
-  const QPRows& rows() const noexcept { return rows_; }
+  const ConstraintBlocks& constraintBlocks() const noexcept
+  {
+    return constraint_blocks_;
+  }
+  const SlackBlocks& slackBlocks() const noexcept { return slack_blocks_; }
   const FormulationImpl& formulation() const noexcept { return *formulation_; }
 
   /// Every entry set of P (A) declared at construction, in declaration
@@ -109,7 +127,8 @@ private:
   mutable Eigen::MatrixXd dense_P_; // denseCostMatrix() for sparse storage
   std::unique_ptr<FormulationImpl> formulation_;
   std::vector<std::unique_ptr<QPTerm>> terms_;
-  QPRows rows_;
+  ConstraintBlocks constraint_blocks_;
+  SlackBlocks slack_blocks_;
   int num_variables_, num_constraints_;
   // the entry sets of P and A (owned by the formulation and the terms)
   std::vector<QPEntries*> declared_P_, declared_A_;
@@ -118,10 +137,10 @@ private:
   std::vector<QPTerm*> cost_terms_;
   DataChangeSet cost_matrix_deps_, cost_vector_deps_;
   bool cost_vector_x0_{false};
-  // Row terms: matrix parts with dependencies (the others are constant), and
-  // vector parts split by whether they depend on x0 (then updated every solve)
-  std::vector<Entry> row_matrices_, row_vectors_;
-  std::vector<QPTerm*> constant_row_matrices_, row_vectors_x0_;
+  // Constraint terms: matrices with dependencies (the others are constant),
+  // and bounds split by whether they depend on x0 (then updated every solve)
+  std::vector<Entry> constraint_matrices_, constraint_bounds_;
+  std::vector<QPTerm*> constant_constraint_matrices_, constraint_bounds_x0_;
   bool bounds_x0_{false};
 };
 

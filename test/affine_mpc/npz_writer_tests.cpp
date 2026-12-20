@@ -43,7 +43,7 @@ TEST(NpzWriterTest, WritesFileBackedArchiveWithoutThrowing)
 
   EXPECT_NO_THROW(([&npz_path, &raw_path]() {
     ampc::NpzWriter writer(npz_path);
-    writer.addDoubleArrayFromFile("double_data", raw_path, {2, 2});
+    writer.addArrayFromFile("double_data", raw_path, {2, 2}, "<f8");
     writer.finalize();
   })());
 

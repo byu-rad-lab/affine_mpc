@@ -162,5 +162,17 @@ Which timings to read:
 
 ## Time-Varying Models
 
-Computing a model about each step of a predicted trajectory gives a time-varying model $(A_k, B_k, \bm{w}_k)$.
-The library supports only time-invariant models for now.
+The strategies above use one model for the whole horizon.
+When the plant moves far from the current state within a horizon, e.g. during an aggressive maneuver, you can instead compute a model about each step of a predicted trajectory, which gives a time-varying model $(A_k, B_k, \bm{w}_k)$, $k = 0, \dots, T-1$.
+A natural trajectory is the last solution shifted by one step: its predicted states $\hat{\bm{x}}_k$ and inputs $\hat{\bm{u}}_k$.
+
+Construct the MPC with `Options.model = ModelVariation.TimeVarying` and set the models with `setModelTrajectoryContinuous2Discrete()` (or `setModelTrajectoryDiscrete()` if you discretize them yourself), stacked as described in [Usage](../usage.md#set-the-model):
+
+1. after applying $\bm{u}_k$, take the predicted states and inputs of the last solution (`getPredictedStateTrajectory()` and `getInputTrajectory()`, before `prepare()`), shifted by one step
+1. compute the model at each of them and call `setModelTrajectoryContinuous2Discrete(Ac_traj, Bc_traj, wc_traj, dt)`, then `prepare()`
+1. measure $\bm{x}_{k+1}$, `solve(x_{k+1})`, and apply the input
+
+This is the same preparation and feedback split as the predicted update, with $T$ affine approximations and matrix exponentials instead of one, all before the measurement.
+A change of any step's model rebuilds the QP and refactors like a time-invariant model change, so the cost after `prepare()` is the same.
+
+When only the offsets vary along the horizon (e.g. a known disturbance or exogenous input over the horizon), use `ModelVariation.TimeVaryingOffset` with `setModelOffsetTrajectoryDiscrete()`: those updates stay vector-only.

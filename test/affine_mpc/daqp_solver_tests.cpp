@@ -46,14 +46,28 @@ void configure(ampc::MPC& mpc, const ampc::Options& opts)
   if (opts.state_bounds == ampc::StateBoundMode::Soft)
     mpc.setStateBoundPenalties(VectorXd::Constant(1, 10.0),
                                VectorXd::Constant(1, 100.0));
-  if (opts.num_general_constraints > 0)
-    mpc.setGeneralConstraints(RowVector2d{1.0, 0.5}, MatrixXd::Zero(1, 1),
-                              VectorXd::Constant(1, -10.0),
-                              VectorXd::Constant(1, 0.9));
-  if (opts.num_terminal_constraints > 0)
-    mpc.setTerminalConstraints(RowVector2d{1.0, 1.0},
-                               VectorXd::Constant(1, -10.0),
-                               VectorXd::Constant(1, 0.95));
+  const auto setGeneral{[&](auto set) {
+    (mpc.*set)(RowVector2d{1.0, 0.5}, MatrixXd::Zero(1, 1),
+               VectorXd::Constant(1, -10.0), VectorXd::Constant(1, 0.9));
+  }};
+  const auto setTerminal{[&](auto set) {
+    (mpc.*set)(RowVector2d{1.0, 1.0}, VectorXd::Constant(1, -10.0),
+               VectorXd::Constant(1, 0.95));
+  }};
+  if (opts.num_general_constraints_hard > 0)
+    setGeneral(&ampc::MPC::setGeneralConstraintsHard);
+  if (opts.num_general_constraints_soft > 0)
+    setGeneral(&ampc::MPC::setGeneralConstraintsSoft);
+  if (opts.num_terminal_constraints_hard > 0)
+    setTerminal(&ampc::MPC::setTerminalConstraintsHard);
+  if (opts.num_terminal_constraints_soft > 0)
+    setTerminal(&ampc::MPC::setTerminalConstraintsSoft);
+  if (opts.num_general_constraints_soft > 0)
+    mpc.setGeneralConstraintPenalties(VectorXd::Constant(1, 10.0),
+                                      VectorXd::Constant(1, 100.0));
+  if (opts.num_terminal_constraints_soft > 0)
+    mpc.setTerminalConstraintPenalties(VectorXd::Constant(1, 10.0),
+                                       VectorXd::Constant(1, 100.0));
 }
 
 ampc::OSQPSettings referenceSettings()
@@ -99,13 +113,14 @@ std::vector<DAQPCase> daqpCases()
        {.input_bounds = IB::ControlPoints}},
       {"inputBoundsRefined",
        bspline,
-       {.input_bounds = IB::Refined, .refined_bound_interval = 4}},
+       {.input_bounds = IB::Refined, .min_refined_intervals = 8}},
       {"inputBoundsTrajectory", bspline, {.input_bounds = IB::Trajectory}},
       {"inputCostControlPoints", bspline, {.input_cost = IC::ControlPoints}},
       {"inputCostTrajectory", bspline, {.input_cost = IC::Trajectory}},
       {"inputRateCost",
        bspline,
-       {.input_cost = IC::ControlPoints, .use_input_rate_cost = true}},
+       {.input_cost = IC::ControlPoints,
+        .input_rate_cost = ampc::InputRateCostMode::Trajectory}},
       {"slew",
        linear,
        {.input_cost = IC::ControlPoints,
@@ -124,7 +139,10 @@ std::vector<DAQPCase> daqpCases()
        {.state_bounds = SB::Soft, .bounded_states = {1}}},
       {"generalAndTerminalConstraints",
        bspline,
-       {.num_general_constraints = 1, .num_terminal_constraints = 1}},
+       {.num_general_constraints_hard = 1, .num_terminal_constraints_hard = 1}},
+      {"softGeneralAndTerminalConstraints",
+       bspline,
+       {.num_general_constraints_soft = 1, .num_terminal_constraints_soft = 1}},
       {"moveBlocking",
        ampc::Parameterization::moveBlocking(10, 10),
        {.input_cost = IC::ControlPoints, .slew_initial_input = true}},
@@ -225,7 +243,8 @@ TEST_P(DAQPConsistencyTester, givenCondensedMPC_DAQPMatchesReference)
     }
 
     daqp.getNextInput(u);
-    if (c.opts.slew_initial_input || c.opts.use_input_rate_cost) {
+    if (c.opts.slew_initial_input
+        || c.opts.input_rate_cost != ampc::InputRateCostMode::Off) {
       osqp.setPreviousInput(u);
       ref.setPreviousInput(u);
     }
@@ -334,7 +353,18 @@ TEST(DAQPSolverTester,
   ASSERT_TRUE(mpc.initializeSolver(std::make_unique<ampc::DAQPSolver>()));
   EXPECT_EQ(mpc.solve(Vector2d{0.0, 2.0}), ampc::SolveStatus::PrimalInfeasible);
   EXPECT_EQ(mpc.getSolveInfo().status, ampc::SolveStatus::PrimalInfeasible);
+  EXPECT_TRUE(std::isnan(mpc.getSolveInfo().objective));
+  VectorXd u_traj(10), y(mpc.getNumQPConstraints());
+  mpc.getInputTrajectory(u_traj);
+  ASSERT_TRUE(mpc.getDualSolution(y));
+  EXPECT_TRUE(u_traj.array().isNaN().all());
+  EXPECT_TRUE(y.array().isNaN().all());
+
   EXPECT_EQ(mpc.solve(Vector2d::Zero()), ampc::SolveStatus::Success);
+  mpc.getInputTrajectory(u_traj);
+  ASSERT_TRUE(mpc.getDualSolution(y));
+  EXPECT_TRUE(u_traj.allFinite());
+  EXPECT_TRUE(y.allFinite());
 }
 
 TEST(DAQPSolverTester, givenIterationLimit_ReportsMaxIterReached)
@@ -447,6 +477,70 @@ TEST(DAQPSolverTester, givenSoftBoundsWithOnlyL1Penalty_MatchesReference)
         << "step " << k;
     if (ref.solve(x) == ampc::SolveStatus::Success) {
       ++compared;
+      const double ref_obj{ref.getSolveInfo().objective};
+      EXPECT_NEAR(obj, ref_obj, 1e-5 * (1.0 + std::abs(ref_obj)))
+          << "step " << k;
+      VectorXd cp_daqp(6), cp_ref(6);
+      daqp.getInputControlPoints(cp_daqp);
+      ref.getInputControlPoints(cp_ref);
+      EXPECT_TRUE(expectEigenNear(cp_daqp, cp_ref, 1e-3)) << "step " << k;
+    }
+    daqp.getNextInput(u);
+    daqp.propagateModel(x, u, x);
+  }
+  EXPECT_GE(compared, steps * 3 / 4);
+}
+
+// A time-varying model (a stiffness that changes along the horizon, set every
+// step from the time of that step): DAQP against the tight OSQP reference
+TEST(DAQPSolverTester, givenTimeVaryingModel_MatchesReference)
+{
+  const int T{20};
+  const ampc::Options opts{.input_cost = ampc::InputCostMode::ControlPoints,
+                           .state_bounds = ampc::StateBoundMode::Hard,
+                           .bounded_states = {1},
+                           .model = ampc::ModelVariation::TimeVarying};
+  const auto param{ampc::Parameterization::bspline(T, 2, 6)};
+  SolutionMPC daqp{2, 1, param, opts};
+  ampc::MPC ref{2, 1, param, opts};
+  MatrixXd Ac_traj{2, 2 * T}, Bc_traj{2, T}, wc_traj{2, T};
+  const auto setModels{[&](int time_step) {
+    for (int k{0}; k < T; ++k) {
+      Ac_traj.middleCols(2 * k, 2) = msd_Ac;
+      Ac_traj(1, 2 * k) *= 1.0 + 0.5 * std::sin(0.1 * (time_step + k));
+      Bc_traj.col(k) = msd_Bc;
+      wc_traj.col(k) << 0.0, 0.02 * std::cos(0.2 * (time_step + k));
+    }
+    for (ampc::MPC* mpc : {static_cast<ampc::MPC*>(&daqp), &ref})
+      mpc->setModelTrajectoryContinuous2Discrete(Ac_traj, Bc_traj, wc_traj,
+                                                 0.1);
+  }};
+  setModels(0);
+  for (ampc::MPC* mpc : {static_cast<ampc::MPC*>(&daqp), &ref}) {
+    // everything but the model (configure() sets a time-invariant one)
+    mpc->setInputLimits(VectorXd::Constant(1, 0.0), VectorXd::Constant(1, 3.0));
+    mpc->setStateWeights(Vector2d{1.0, 0.1});
+    mpc->setInputWeights(VectorXd::Constant(1, 1e-3));
+    mpc->setReferenceState(Vector2d{1.0, 0.0});
+    mpc->setReferenceInput(VectorXd::Constant(1, 3.0));
+    mpc->setStateLimits(VectorXd::Constant(1, -0.15),
+                        VectorXd::Constant(1, 0.15));
+  }
+  ASSERT_TRUE(daqp.initializeSolver(std::make_unique<ampc::DAQPSolver>()));
+  ASSERT_TRUE(ref.initializeSolver(referenceSettings()));
+
+  Vector2d x{Vector2d::Zero()};
+  VectorXd u(1);
+  int compared{0};
+  const int steps{30};
+  for (int k{0}; k < steps; ++k) {
+    setModels(k);
+    ASSERT_EQ(daqp.solve(x), ampc::SolveStatus::Success) << "step " << k;
+    const ampc::QuadraticProgram qp{daqp.getQP()};
+    EXPECT_LE(maxViolation(qp, daqp.solution()), 1e-6) << "step " << k;
+    if (ref.solve(x) == ampc::SolveStatus::Success) {
+      ++compared;
+      const double obj{daqp.getSolveInfo().objective};
       const double ref_obj{ref.getSolveInfo().objective};
       EXPECT_NEAR(obj, ref_obj, 1e-5 * (1.0 + std::abs(ref_obj)))
           << "step " << k;

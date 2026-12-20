@@ -55,10 +55,13 @@ def test_bspline_mpc_interface():
         mpc.setSlewRateInitial(u0_slew=np.ones(m))
         mpc.setPreviousInput(u_prev=np.zeros(m))
 
-        mpc.setWeights(Q_diag=np.ones(n), R_diag=np.ones(m))
-        mpc.setWeights(Q_diag=np.ones(n), Qf_diag=np.ones(n), R_diag=np.ones(m))
+        mpc.setStateWeights(np.ones(n))
+        mpc.setInputWeights(np.ones(m))
+        mpc.setStateWeights(np.ones(n), np.ones(n))
+        mpc.setInputWeights(np.ones(m))
         mpc.setStateWeights(Q_diag=np.ones(n))
-        mpc.setStateWeights(Q_diag=np.ones(n), Qf_diag=np.ones(n))
+        mpc.setStateWeights(Q_diag=np.ones(n), Qf=np.ones(n))
+        mpc.setStateWeightsTerminal(Qf=np.ones(n))
         mpc.setInputWeights(R_diag=np.ones(m))
 
         mpc.setReferenceState(x_step=np.ones(n))

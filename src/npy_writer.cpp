@@ -27,11 +27,14 @@ std::string makeShapeString(const std::vector<size_t>& shape)
   return oss.str();
 }
 
-void writeNpyHeaderV2(std::ofstream& fout, const std::vector<size_t>& shape)
+void writeNpyHeaderV2(std::ofstream& fout,
+                      const std::vector<size_t>& shape,
+                      const std::string& descr)
 {
   std::ostringstream header;
-  header << "{'descr': '<f8', 'fortran_order': False, 'shape': "
-         << makeShapeString(shape) << ", }";
+  header << "{'descr': '" << descr
+         << "', 'fortran_order': False, 'shape': " << makeShapeString(shape)
+         << ", }";
   std::string header_str{header.str()};
 
   constexpr size_t preamble_size{12};
@@ -63,8 +66,9 @@ void writeNpyHeaderV2(std::ofstream& fout, const std::vector<size_t>& shape)
 
 } // namespace
 
-void NpyWriter::writeDoubleHeader(const std::filesystem::path& header_path,
-                                  const std::vector<size_t>& shape)
+void NpyWriter::writeHeader(const std::filesystem::path& header_path,
+                            const std::vector<size_t>& shape,
+                            const std::string& descr)
 {
   std::ofstream fout{header_path, std::ios::binary | std::ios::out};
   if (!fout.is_open()) {
@@ -73,7 +77,7 @@ void NpyWriter::writeDoubleHeader(const std::filesystem::path& header_path,
         + header_path.string());
   }
 
-  writeNpyHeaderV2(fout, shape);
+  writeNpyHeaderV2(fout, shape, descr);
 
   if (!fout) {
     throw std::runtime_error(
@@ -82,9 +86,10 @@ void NpyWriter::writeDoubleHeader(const std::filesystem::path& header_path,
   }
 }
 
-void NpyWriter::writeDoubleArrayFromFile(const std::filesystem::path& npy_path,
-                                         const std::filesystem::path& raw_path,
-                                         const std::vector<size_t>& shape)
+void NpyWriter::writeArrayFromFile(const std::filesystem::path& npy_path,
+                                   const std::filesystem::path& raw_path,
+                                   const std::vector<size_t>& shape,
+                                   const std::string& descr)
 {
   std::ifstream fin{raw_path, std::ios::binary | std::ios::ate};
   if (!fin.is_open()) {
@@ -107,7 +112,7 @@ void NpyWriter::writeDoubleArrayFromFile(const std::filesystem::path& npy_path,
   }
 
   const auto expected_size =
-      static_cast<std::uintmax_t>(expected_numel) * sizeof(double);
+      static_cast<std::uintmax_t>(expected_numel) * 8; // 8-byte elements
   if (static_cast<std::uintmax_t>(size) != expected_size) {
     throw std::runtime_error("[NpyWriter] Raw payload size does not match the "
                              "expected NPY array shape for: "
@@ -121,7 +126,7 @@ void NpyWriter::writeDoubleArrayFromFile(const std::filesystem::path& npy_path,
                              + npy_path.string());
   }
 
-  writeNpyHeaderV2(fout, shape);
+  writeNpyHeaderV2(fout, shape, descr);
 
   std::array<char, 1 << 16> buffer{};
   while (fin) {

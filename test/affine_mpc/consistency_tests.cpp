@@ -582,7 +582,7 @@ TEST(ConsistencyTester, givenRefinedInputBounds_CondensedAndSparseMPCAgree)
     SCOPED_TRACE("degree " + std::to_string(deg));
     const auto param{ampc::Parameterization::bspline(T, deg, nc, 1.2)};
     const ampc::Options opts{.input_bounds = ampc::InputBoundMode::Refined,
-                             .refined_bound_interval = 3};
+                             .min_refined_intervals = 10};
     ConsistencyTester tester{n, m, param, opts};
     tester.setup(); // input limits are [0, 3]
 
@@ -730,16 +730,19 @@ TEST(ConsistencyTester, givenZeroWeightsAtInit_SparseMPCAppliesLaterWeights)
 
   ampc::MPC late{n, m, param, opts, ampc::Formulation::Sparse};
   configureMsd(late, opts);
-  late.setWeights(Vector2d{1, 0}, VectorXd::Zero(m));
+  late.setStateWeights(Vector2d{1, 0});
+  late.setInputWeights(VectorXd::Zero(m));
   ASSERT_TRUE(late.initializeSolver(settings));
 
   const Vector2d Q{1, 0.5};
   const VectorXd R{VectorXd::Constant(m, 1e-2)};
-  late.setWeights(Q, R);
+  late.setStateWeights(Q);
+  late.setInputWeights(R);
 
   ampc::MPC reference{n, m, param, opts, ampc::Formulation::Sparse};
   configureMsd(reference, opts);
-  reference.setWeights(Q, R);
+  reference.setStateWeights(Q);
+  reference.setInputWeights(R);
   ASSERT_TRUE(reference.initializeSolver(settings));
 
   const Vector2d x0{0.5, -0.2};
@@ -937,6 +940,81 @@ TEST(ConsistencyTester, givenFailedSolve_PreviousInputIsNotUpdated)
   check_infeasible(sparse_infeasible);
 }
 
+// OSQP fills a solve without a solution with OSQP_NAN, which OSQP 1.0 defines
+// as the finite 2143289344.0
+TEST(ConsistencyTester, givenSolveWithoutSolution_GettersReturnNaN)
+{
+  const int n{2}, m{1}, T{10}, nc{5};
+  const auto param{ampc::Parameterization::linearInterp(T, nc)};
+  const ampc::Options opts{.slew_initial_input = true};
+  auto all_nan = [](const MatrixXd& v) { return v.array().isNaN().all(); };
+
+  auto check = [&](ampc::MPC& mpc) {
+    configureMsd(mpc, opts);
+    mpc.setSlewRateInitial(VectorXd::Constant(m, 0.5));
+    ASSERT_TRUE(mpc.initializeSolver());
+    const Vector2d x0{0.5, -0.2};
+
+    // u_0 must be in [2, 3] and within 0.5 of u_prev = 0.2
+    mpc.setPreviousInput(VectorXd::Constant(m, 0.2));
+    mpc.setInputLimits(VectorXd::Constant(m, 2.0), VectorXd::Constant(m, 3.0));
+    ASSERT_EQ(mpc.solve(x0), ampc::SolveStatus::PrimalInfeasible);
+    VectorXd u0{m}, cp{m * nc}, u_traj{m * T}, x_traj{n * T},
+        y{mpc.getNumQPConstraints()};
+    mpc.getNextInput(u0);
+    mpc.getInputControlPoints(cp);
+    mpc.getInputTrajectory(u_traj);
+    mpc.getPredictedStateTrajectory(x_traj);
+    ASSERT_TRUE(mpc.getDualSolution(y));
+    EXPECT_TRUE(all_nan(u0));
+    EXPECT_TRUE(all_nan(cp));
+    EXPECT_TRUE(all_nan(u_traj));
+    EXPECT_TRUE(all_nan(x_traj));
+    EXPECT_TRUE(all_nan(y));
+    EXPECT_TRUE(std::isnan(mpc.getSolveInfo().objective));
+
+    // the next solve recovers without resetWarmStart()
+    mpc.setInputLimits(VectorXd::Constant(m, 0.0), VectorXd::Constant(m, 3.0));
+    ASSERT_EQ(mpc.solve(x0), ampc::SolveStatus::Success);
+    mpc.getNextInput(u0);
+    ASSERT_TRUE(mpc.getDualSolution(y));
+    EXPECT_TRUE(u0.allFinite());
+    EXPECT_TRUE(y.allFinite());
+    EXPECT_TRUE(std::isfinite(mpc.getSolveInfo().objective));
+  };
+
+  ampc::MPC condensed{n, m, param, opts};
+  check(condensed);
+  ampc::MPC sparse{n, m, param, opts, ampc::Formulation::Sparse};
+  check(sparse);
+}
+
+TEST(ConsistencyTester, givenIterationLimit_GettersReturnFiniteIterate)
+{
+  const int n{2}, m{1}, T{10}, nc{5};
+  const auto param{ampc::Parameterization::linearInterp(T, nc)};
+  const ampc::Options opts{};
+
+  auto check = [&](ampc::MPC& mpc) {
+    configureMsd(mpc, opts);
+    auto settings{ampc::OSQPSolver::getRecommendedSettings(true)};
+    settings.max_iter = 1;
+    ASSERT_TRUE(mpc.initializeSolver(settings));
+    ASSERT_EQ(mpc.solve(Vector2d{0.5, -0.2}),
+              ampc::SolveStatus::MaxIterReached);
+    VectorXd u0{m}, y{mpc.getNumQPConstraints()};
+    mpc.getNextInput(u0);
+    ASSERT_TRUE(mpc.getDualSolution(y));
+    EXPECT_TRUE(u0.allFinite());
+    EXPECT_TRUE(y.allFinite());
+  };
+
+  ampc::MPC condensed{n, m, param, opts};
+  check(condensed);
+  ampc::MPC sparse{n, m, param, opts, ampc::Formulation::Sparse};
+  check(sparse);
+}
+
 TEST(ConsistencyTester, askedForQPCostMatrix_ReflectsLastSolve)
 {
   const int n{2}, m{1}, T{10}, nc{5};
@@ -949,7 +1027,8 @@ TEST(ConsistencyTester, askedForQPCostMatrix_ReflectsLastSolve)
   // sparse: P is diagonal with R on the control points and Q on the states
   ampc::MPC sparse{n, m, param, opts, ampc::Formulation::Sparse};
   configureMsd(sparse, opts);
-  sparse.setWeights(Q, R);
+  sparse.setStateWeights(Q);
+  sparse.setInputWeights(R);
   ASSERT_TRUE(sparse.initializeSolver());
 
   const int ctrls_dim{m * nc}, x_traj_dim{n * T};
@@ -966,7 +1045,8 @@ TEST(ConsistencyTester, askedForQPCostMatrix_ReflectsLastSolve)
   // solve after a weight change
   ampc::MPC condensed{n, m, param, opts};
   configureMsd(condensed, opts);
-  condensed.setWeights(Q, R);
+  condensed.setStateWeights(Q);
+  condensed.setInputWeights(R);
   ASSERT_TRUE(condensed.initializeSolver());
   ASSERT_EQ(condensed.solve(x0), ampc::SolveStatus::Success);
 
@@ -1044,8 +1124,7 @@ TEST(ConsistencyTester,
 
   // OSQP rejects the matrix update, so solve() must not report Success on
   // the stale QP. Restoring valid data must recover the original solve.
-  auto check = [&](ampc::MPC& mpc, const ampc::Options& opts,
-                   bool nan_in_weights) {
+  auto check = [&](ampc::MPC& mpc, const ampc::Options& opts) {
     configureMsd(mpc, opts);
     mpc.setStateWeights(Vector2d::Ones());
     ASSERT_TRUE(mpc.initializeSolver(settings));
@@ -1055,11 +1134,8 @@ TEST(ConsistencyTester,
     VectorXd u_first{m}, u{m};
     mpc.getNextInput(u_first);
 
-    if (nan_in_weights)
-      mpc.setStateWeights(Vector2d{nan, 1.0});
-    else
-      mpc.setModelDiscrete(Matrix2d::Identity(), Vector2d{0.0, nan},
-                           Vector2d::Zero());
+    mpc.setModelDiscrete(Matrix2d::Identity(), Vector2d{0.0, nan},
+                         Vector2d::Zero());
     EXPECT_EQ(mpc.solve(x0), ampc::SolveStatus::UpdateFailed);
     // stays failed while the data is invalid
     EXPECT_EQ(mpc.solve(x0), ampc::SolveStatus::UpdateFailed);
@@ -1067,10 +1143,7 @@ TEST(ConsistencyTester,
     mpc.getNextInput(u);
     expectEigenNear(u, u_first, 0.0);
 
-    if (nan_in_weights)
-      mpc.setStateWeights(Vector2d::Ones());
-    else
-      setMsdModel(mpc);
+    setMsdModel(mpc);
     mpc.resetWarmStart();
     ASSERT_EQ(mpc.solve(x0), ampc::SolveStatus::Success);
     EXPECT_EQ(mpc.getSolveInfo().iterations, iters_first);
@@ -1083,20 +1156,16 @@ TEST(ConsistencyTester,
                              .state_bounds = state_bounds
                                                  ? ampc::StateBoundMode::Hard
                                                  : ampc::StateBoundMode::Off};
-    for (const bool nan_in_weights : {false, true}) {
-      SCOPED_TRACE(::testing::Message()
-                   << "state_bounds=" << state_bounds
-                   << " nan_in_weights=" << nan_in_weights);
-      {
-        SCOPED_TRACE("condensed");
-        ampc::MPC condensed{n, m, param, opts};
-        check(condensed, opts, nan_in_weights);
-      }
-      {
-        SCOPED_TRACE("sparse");
-        ampc::MPC sparse{n, m, param, opts, ampc::Formulation::Sparse};
-        check(sparse, opts, nan_in_weights);
-      }
+    SCOPED_TRACE(::testing::Message() << "state_bounds=" << state_bounds);
+    {
+      SCOPED_TRACE("condensed");
+      ampc::MPC condensed{n, m, param, opts};
+      check(condensed, opts);
+    }
+    {
+      SCOPED_TRACE("sparse");
+      ampc::MPC sparse{n, m, param, opts, ampc::Formulation::Sparse};
+      check(sparse, opts);
     }
   }
 }
@@ -1218,7 +1287,7 @@ TEST(ConsistencyTester, givenEveryOptionCombination_CondensedAndSparseQPsMatch)
     opts.state_bounds =
         bits & 2 ? ampc::StateBoundMode::Hard : ampc::StateBoundMode::Off;
     opts.input_bounds = input_modes[bits >> 2];
-    opts.refined_bound_interval = 2; // splits the degree 2 and 3 intervals
+    opts.min_refined_intervals = 6; // splits the degree 3 intervals in three
 
     for (int degree{0}; degree <= 3; ++degree) {
       const auto param{ampc::Parameterization::bspline(T, degree, nc)};
@@ -1307,7 +1376,8 @@ TEST(ConsistencyTester, givenClosedLoopSimulation_ConvergesToReference)
     setMsdModel(mpc);
     mpc.setInputLimits(VectorXd::Constant(m, -5.0), VectorXd::Constant(m, 5.0));
     mpc.setSlewRateInitial(VectorXd::Constant(m, 1.0));
-    mpc.setWeights(Vector2d{10.0, 1.0}, VectorXd::Constant(m, 1e-3));
+    mpc.setStateWeights(Vector2d{10.0, 1.0});
+    mpc.setInputWeights(VectorXd::Constant(m, 1e-3));
     mpc.setReferenceState(x_ref);
     mpc.setReferenceInput(VectorXd::Constant(m, 3.0)); // holds x = x_ref
     ASSERT_TRUE(mpc.initializeSolver());
@@ -1368,21 +1438,22 @@ TEST(ConsistencyTester, givenNoActiveConstraints_SolutionMatchesLeastSquares)
     S.col(j) = simulate(VectorXd::Unit(m * nc, j), Vector2d::Zero(), false);
   const VectorXd v{simulate(VectorXd::Zero(m * nc), x0, true)};
 
-  VectorXd Q_big{n * T};
+  VectorXd Q_bar{n * T};
   for (int k{0}; k < T; ++k)
-    Q_big.segment(n * k, n) = k < T - 1 ? Q : Qf;
-  const VectorXd R_big{R.replicate(nc, 1)};
-  const MatrixXd H{S.transpose() * Q_big.asDiagonal() * S
-                   + MatrixXd(R_big.asDiagonal())};
-  const VectorXd g{S.transpose() * Q_big.asDiagonal() * (x_ref - v)
-                   + R_big.asDiagonal() * c_ref};
+    Q_bar.segment(n * k, n) = k < T - 1 ? Q : Qf;
+  const VectorXd R_bar{R.replicate(nc, 1)};
+  const MatrixXd H{S.transpose() * Q_bar.asDiagonal() * S
+                   + MatrixXd(R_bar.asDiagonal())};
+  const VectorXd g{S.transpose() * Q_bar.asDiagonal() * (x_ref - v)
+                   + R_bar.asDiagonal() * c_ref};
   const VectorXd c_expected{H.ldlt().solve(g)};
 
   auto check = [&](ampc::MPC& mpc) {
     mpc.setModelDiscrete(A, B, w);
     const double inf{std::numeric_limits<double>::infinity()};
     mpc.setInputLimits(VectorXd::Constant(m, -inf), VectorXd::Constant(m, inf));
-    mpc.setWeights(Q, Qf, R);
+    mpc.setStateWeights(Q, Qf);
+    mpc.setInputWeights(R);
     mpc.setReferenceStateTrajectory(x_ref);
     mpc.setReferenceInputControlPoints(c_ref);
     auto settings{ampc::OSQPSolver::getRecommendedSettings(true)};

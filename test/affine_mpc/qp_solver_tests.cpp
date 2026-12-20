@@ -25,7 +25,8 @@ void setupMassSpringDamper(ampc::MPC& mpc)
   mpc.setModelContinuous2Discrete(Ac, Vector2d{0, 0.2}, Vector2d::Zero(), 0.1);
   mpc.setInputLimits(VectorXd::Constant(1, 0.0), VectorXd::Constant(1, 3.0));
   mpc.setSlewRate(VectorXd::Constant(1, 1.0));
-  mpc.setWeights(Vector2d{1.0, 0.1}, VectorXd::Constant(1, 1e-5));
+  mpc.setStateWeights(Vector2d{1.0, 0.1});
+  mpc.setInputWeights(VectorXd::Constant(1, 1e-5));
   mpc.setReferenceState(Vector2d{1.0, 0.0});
   mpc.setReferenceInput(VectorXd::Constant(1, 3.0));
 }

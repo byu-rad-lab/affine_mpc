@@ -272,7 +272,8 @@ def build_mpc(dt, rng):
     # position 1 cm ~ velocity 3 cm/s ~ attitude 1 deg ~ thrust 0.3 N
     q_diag = np.array([40, 40, 40, 2, 2, 2, 1, 1, 4, 0.01, 0.01, 0.01], dtype=float)
     r_diag = np.full(N_INPUTS, 0.05)
-    mpc.setWeights(q_diag, q_diag, r_diag)
+    mpc.setStateWeights(q_diag)
+    mpc.setInputWeights(r_diag)
     mpc.setReferenceState(np.zeros(N_STATES))
     mpc.setReferenceInput(U_HOVER)
     if not mpc.initializeSolver():

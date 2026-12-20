@@ -5,6 +5,7 @@
 #include <limits>
 
 #include <sstream>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -33,9 +34,6 @@ public:
   auto getAd() const { return readModel(*this).Ad; }
   auto getBd() const { return readModel(*this).Bd; }
   auto getWd() const { return readModel(*this).wd; }
-  // the stacked weights are internal (the public getters return Q, Qf, R)
-  auto getQbig() const { return data().Q_big; }
-  auto getRbig() const { return data().R_big; }
   // the bound rows are written when the pending changes are applied; the
   // views are read-only so a test can not write into the QP storage
   MatrixXd getASlew() const
@@ -55,32 +53,33 @@ public:
   MatrixXd getASatU() const
   {
     return denseA(this->qp())
-        .middleRows(inputBounds().offset, inputBounds().rows);
+        .middleRows(inputBounds().offset, inputBounds().size);
   }
   auto getLSatU()
   {
     applyChanges();
-    return this->qp().l.segment(inputBounds().offset, inputBounds().rows);
+    return this->qp().l.segment(inputBounds().offset, inputBounds().size);
   }
   auto getUSatU()
   {
     applyChanges();
-    return this->qp().u.segment(inputBounds().offset, inputBounds().rows);
+    return this->qp().u.segment(inputBounds().offset, inputBounds().size);
   }
   DataChangeSet getPendingChanges() const { return pendingChanges(); }
   void applyChanges() { (void)qpUpdateX0(Eigen::VectorXd::Zero(state_dim_)); }
 
 protected:
-  ampc::detail::RowBlock inputBounds() const
+  ampc::detail::ConstraintBlock inputBounds() const
   {
-    return qpBuilder().rows().input_bounds;
+    return qpBuilder().constraintBlocks().input_bounds;
   }
   // the initial slew rows directly precede the control point slew rows
-  int slewOffset() const { return inputBounds().offset + inputBounds().rows; }
+  int slewOffset() const { return inputBounds().offset + inputBounds().size; }
   int slewRows() const
   {
-    const ampc::detail::QPRows& rows{qpBuilder().rows()};
-    return rows.initial_slew.rows + rows.slew_bounds.rows;
+    const ampc::detail::ConstraintBlocks& blocks{
+        qpBuilder().constraintBlocks()};
+    return blocks.initial_slew.size + blocks.slew_bounds.size;
   }
 };
 
@@ -126,9 +125,11 @@ TEST(MPCTester, givenConfiguration_GettersReturnSetValues)
   EXPECT_TRUE(base.getPreviousInput().isZero());
 
   const Vector2d Q{1.0, 2.0}, Qf{3.0, 4.0}, R{0.5, 0.6};
-  base.setWeights(Q, Qf, R);
+  base.setStateWeights(Q, Qf);
+  base.setInputWeights(R);
   ASSERT_TRUE(expectEigenNear(base.getStateWeights(), Q, 0.0));
-  ASSERT_TRUE(expectEigenNear(base.getTerminalStateWeights(), Qf, 0.0));
+  ASSERT_TRUE(expectEigenNear(base.getStateWeightsTerminal(),
+                              MatrixXd{Qf.asDiagonal()}, 0.0));
   ASSERT_TRUE(expectEigenNear(base.getInputWeights(), R, 0.0));
 
   const Vector2d u_min{-1.0, -2.0}, u_max{1.0, 2.0};
@@ -227,10 +228,8 @@ TEST(MPCTester, givenSetters_MarkTheirChangeCategoriesOnly)
               "setStateWeights(Q, Qf)");
   expectMarks([&] { base.setInputWeights(v1); }, DataChange::Weights,
               "setInputWeights");
-  expectMarks([&] { base.setWeights(v2, v1); }, DataChange::Weights,
-              "setWeights");
-  expectMarks([&] { base.setWeights(v2, v2, v1); }, DataChange::Weights,
-              "setWeights(Q, Qf, R)");
+  expectMarks([&] { base.setStateWeightsTerminal(v2); }, DataChange::Weights,
+              "setStateWeightsTerminal");
   expectMarks([&] { base.setReferenceState(v2); }, DataChange::References,
               "setReferenceState");
   expectMarks([&] { base.setReferenceStateTrajectory(VectorXd::Ones(10)); },
@@ -437,26 +436,6 @@ TEST(MPCTester, givenInvalidDiscretizationArgs_Throws)
       "Ac*dt must be finite");
 }
 
-TEST(MPCTester, givenQandR_FormsQbigAndRbigCorrectly)
-{
-  const int n{2}, m{2}, T{3}, nc{3}, deg{1};
-  MPCTester base{
-      n, m, {T, deg, nc}, {.input_cost = ampc::InputCostMode::ControlPoints}};
-  Eigen::Vector2d Q{1, 2}, R{3, 4};
-  base.setWeights(Q, R);
-
-  Eigen::DiagonalMatrix<double, n * T> Qbig_expected;
-  Qbig_expected.diagonal() << Q, Q, Q;
-  Eigen::DiagonalMatrix<double, m * nc> Rbig_expected;
-  Rbig_expected.diagonal() << R, R, R;
-
-
-  ASSERT_TRUE(expectEigenNear(Qbig_expected.diagonal(),
-                              base.getQbig().diagonal(), 1e-6));
-  ASSERT_TRUE(expectEigenNear(Rbig_expected.diagonal(),
-                              base.getRbig().diagonal(), 1e-6));
-}
-
 TEST(MPCConstructorTester, givenEachConstructor_StoresFormulationAndOptions)
 {
   using ampc::Formulation;
@@ -542,12 +521,16 @@ TEST(MPCStreamOperator, givenCondensedAndSparse_FormatsSummary)
             "  input_dim = 1\n"
             "  parameterization = Parameterization(horizon_steps=5, degree=1, "
             "num_control_points=3, knots=[0, 0, 2, 4, 4])\n"
-            "  options = Options(input_cost=ControlPoints, "
-            "use_input_rate_cost=false, input_bounds=ControlPoints, "
-            "refined_bound_interval=16, "
+            "  options = Options(state_output_cost=States, num_outputs=0, "
+            "use_output_feedthrough=false, input_cost=ControlPoints, "
+            "input_rate_cost=Off, use_linear_cost=false, "
+            "input_bounds=ControlPoints, "
+            "min_refined_intervals=16, "
             "slew_initial_input=true, slew_bounds=ControlPoints, "
             "state_bounds=Hard, bounded_states=[], "
-            "num_general_constraints=0, num_terminal_constraints=0)\n"
+            "num_general_constraints_hard=0, num_general_constraints_soft=0, "
+            "num_terminal_constraints_hard=0, num_terminal_constraints_soft=0, "
+            "model=TimeInvariant)\n"
             "  solver_initialized = false\n"
             "  Q = [1, 2]\n"
             "  Qf = [3, 4]\n"
@@ -565,12 +548,16 @@ TEST(MPCStreamOperator, givenCondensedAndSparse_FormatsSummary)
             "MPC(formulation=Condensed, state_dim=2, input_dim=1, "
             "parameterization=Parameterization(horizon_steps=5, degree=1, "
             "num_control_points=3, knots=[0, 0, 2, 4, 4]), "
-            "options=Options(input_cost=ControlPoints, "
-            "use_input_rate_cost=false, input_bounds=ControlPoints, "
-            "refined_bound_interval=16, "
+            "options=Options(state_output_cost=States, num_outputs=0, "
+            "use_output_feedthrough=false, input_cost=ControlPoints, "
+            "input_rate_cost=Off, use_linear_cost=false, "
+            "input_bounds=ControlPoints, "
+            "min_refined_intervals=16, "
             "slew_initial_input=true, slew_bounds=ControlPoints, "
             "state_bounds=Hard, bounded_states=[], "
-            "num_general_constraints=0, num_terminal_constraints=0), "
+            "num_general_constraints_hard=0, num_general_constraints_soft=0, "
+            "num_terminal_constraints_hard=0, num_terminal_constraints_soft=0, "
+            "model=TimeInvariant), "
             "solver_initialized=false, "
             "Q=[1, 2], Qf=[3, 4], R=[5], u_min=[-6], u_max=[7], "
             "x_min=[-8, -9], x_max=[10, 11], u0_slew=[12], "
@@ -585,12 +572,16 @@ TEST(MPCStreamOperator, givenCondensedAndSparse_FormatsSummary)
             "  input_dim = 1\n"
             "  parameterization = Parameterization(horizon_steps=5, degree=1, "
             "num_control_points=3, knots=[0, 0, 2, 4, 4])\n"
-            "  options = Options(input_cost=ControlPoints, "
-            "use_input_rate_cost=false, input_bounds=ControlPoints, "
-            "refined_bound_interval=16, "
+            "  options = Options(state_output_cost=States, num_outputs=0, "
+            "use_output_feedthrough=false, input_cost=ControlPoints, "
+            "input_rate_cost=Off, use_linear_cost=false, "
+            "input_bounds=ControlPoints, "
+            "min_refined_intervals=16, "
             "slew_initial_input=true, slew_bounds=ControlPoints, "
             "state_bounds=Hard, bounded_states=[], "
-            "num_general_constraints=0, num_terminal_constraints=0)\n"
+            "num_general_constraints_hard=0, num_general_constraints_soft=0, "
+            "num_terminal_constraints_hard=0, num_terminal_constraints_soft=0, "
+            "model=TimeInvariant)\n"
             "  solver_initialized = false\n"
             "  Q = [1, 2]\n"
             "  Qf = [3, 4]\n"
@@ -608,12 +599,16 @@ TEST(MPCStreamOperator, givenCondensedAndSparse_FormatsSummary)
             "MPC(formulation=Sparse, state_dim=2, input_dim=1, "
             "parameterization=Parameterization(horizon_steps=5, degree=1, "
             "num_control_points=3, knots=[0, 0, 2, 4, 4]), "
-            "options=Options(input_cost=ControlPoints, "
-            "use_input_rate_cost=false, input_bounds=ControlPoints, "
-            "refined_bound_interval=16, "
+            "options=Options(state_output_cost=States, num_outputs=0, "
+            "use_output_feedthrough=false, input_cost=ControlPoints, "
+            "input_rate_cost=Off, use_linear_cost=false, "
+            "input_bounds=ControlPoints, "
+            "min_refined_intervals=16, "
             "slew_initial_input=true, slew_bounds=ControlPoints, "
             "state_bounds=Hard, bounded_states=[], "
-            "num_general_constraints=0, num_terminal_constraints=0), "
+            "num_general_constraints_hard=0, num_general_constraints_soft=0, "
+            "num_terminal_constraints_hard=0, num_terminal_constraints_soft=0, "
+            "model=TimeInvariant), "
             "solver_initialized=false, "
             "Q=[1, 2], Qf=[3, 4], R=[5], u_min=[-6], u_max=[7], "
             "x_min=[-8, -9], x_max=[10, 11], u0_slew=[12], "
@@ -677,77 +672,59 @@ TEST(MPCTester, givenStackedOrMatrixReferences_StoresTheSameTrajectory)
                               trajectory.getReferenceInputTrajectory(), 0));
 }
 
-TEST(MPCTester, givenStateWeights_FormsQbigWithTerminalCostCorrectly)
+// The diagonal of P on one block of QP variables in the sparse formulation,
+// where the state cost puts the stacked state weights on the "states" block
+// and the control point cost the stacked input weights on "control_points"
+VectorXd sparseCostDiagonal(ampc::MPC& mpc, const std::string& block)
 {
-  const int n{2}, m{1}, T{4}, nc{3}, deg{1};
-  MPCTester base{n, m, {T, deg, nc}};
-
-  Eigen::Vector2d Q{1.0, 2.0}, Qf{10.0, 20.0};
-
-  base.setStateWeights(Q);
-
-  // Qf = Q when not specified, so all steps should use Q
-  Eigen::Matrix<double, n * T, 1> Q_big_diag_expected;
-  Q_big_diag_expected << Q, Q, Q, Q;
-  ASSERT_TRUE(
-      expectEigenNear(Q_big_diag_expected, base.getQbig().diagonal(), 1e-15));
-
-  // Intermediate steps use Q, final step uses Qf
-  base.setStateWeights(Q, Qf);
-  Q_big_diag_expected << Q, Q, Q, Qf;
-
-  ASSERT_TRUE(
-      expectEigenNear(Q_big_diag_expected, base.getQbig().diagonal(), 1e-15));
+  const int n{mpc.getStateDim()}, m{mpc.getInputDim()};
+  mpc.setModelDiscrete(MatrixXd::Identity(n, n), MatrixXd::Ones(n, m),
+                       VectorXd::Zero(n));
+  mpc.setInputLimits(-VectorXd::Ones(m), VectorXd::Ones(m));
+  ampc::QuadraticProgram qp;
+  mpc.assembleQP(VectorXd::Zero(n), qp);
+  for (const ampc::QPBlock& b : mpc.getQPVariableBlocks())
+    if (b.name == block)
+      return MatrixXd{qp.P}.diagonal().segment(b.offset, b.size);
+  ADD_FAILURE() << "no block " << block;
+  return {};
 }
 
-TEST(MPCTester, givenInputWeights_FormsQbigWithTerminalCostCorrectly)
+TEST(MPCTester, givenStateWeights_StacksThemWithTerminalWeight)
 {
   const int n{2}, m{1}, T{4}, nc{3}, deg{1};
-  MPCTester base{
-      n, m, {T, deg, nc}, {.input_cost = ampc::InputCostMode::ControlPoints}};
+  ampc::MPC mpc{n, m, {T, deg, nc}, {}, ampc::Formulation::Sparse};
 
-  Eigen::Vector<double, 1> R{3.0};
+  const Vector2d Q{1.0, 2.0}, Qf{10.0, 20.0};
+  VectorXd Q_bar{n * T};
 
-  Eigen::Matrix<double, 1 * nc, 1> R_big_diag_expected;
+  // Qf = Q when not specified, so all steps use Q
+  mpc.setStateWeights(Q);
+  Q_bar << Q, Q, Q, Q;
+  EXPECT_TRUE(expectEigenNear(Q_bar, sparseCostDiagonal(mpc, "states"), 1e-15));
 
-  base.setInputWeights(R);
-  R_big_diag_expected.setConstant(R(0));
-
-  ASSERT_TRUE(
-      expectEigenNear(R_big_diag_expected, base.getRbig().diagonal(), 1e-15));
+  // the intermediate steps use Q and the final step Qf
+  mpc.setStateWeights(Q, Qf);
+  Q_bar << Q, Q, Q, Qf;
+  EXPECT_TRUE(expectEigenNear(Q_bar, sparseCostDiagonal(mpc, "states"), 1e-15));
 }
 
-TEST(MPCTester, givenAllWeights_FormsQbigWithTerminalCostCorrectly)
+TEST(MPCTester, givenInputWeights_StacksThemOverControlPoints)
 {
-  const int n{2}, m{1}, T{4}, nc{3}, deg{1};
-  MPCTester base{
-      n, m, {T, deg, nc}, {.input_cost = ampc::InputCostMode::ControlPoints}};
+  const int n{2}, m{2}, T{4}, nc{3}, deg{1};
+  ampc::MPC mpc{n,
+                m,
+                {T, deg, nc},
+                {.input_cost = ampc::InputCostMode::ControlPoints},
+                ampc::Formulation::Sparse};
 
-  Eigen::Vector2d Q{1.0, 2.0}, Qf{10.0, 20.0};
-  Eigen::Vector<double, 1> R{3.0};
+  const Vector2d R{3.0, 4.0};
+  VectorXd R_bar{m * nc};
+  R_bar << R, R, R;
 
-  Eigen::Matrix<double, n * T, 1> Q_big_diag_expected;
-  Eigen::Matrix<double, 1 * nc, 1> R_big_diag_expected;
-
-  // Qf = Q when not specified, so all steps should use Q
-  base.setWeights(Q, R);
-  Q_big_diag_expected << Q, Q, Q, Q;
-  R_big_diag_expected.setConstant(R(0));
-
-  ASSERT_TRUE(
-      expectEigenNear(Q_big_diag_expected, base.getQbig().diagonal(), 1e-15));
-  ASSERT_TRUE(
-      expectEigenNear(R_big_diag_expected, base.getRbig().diagonal(), 1e-15));
-
-  // Specify Qf
-  base.setWeights(Q, Qf, R);
-  Q_big_diag_expected << Q, Q, Q, Qf;
-  R_big_diag_expected.setConstant(R(0));
-
-  ASSERT_TRUE(
-      expectEigenNear(Q_big_diag_expected, base.getQbig().diagonal(), 1e-15));
-  ASSERT_TRUE(
-      expectEigenNear(R_big_diag_expected, base.getRbig().diagonal(), 1e-15));
+  mpc.setInputWeights(R);
+  EXPECT_TRUE(
+      expectEigenNear(R_bar, sparseCostDiagonal(mpc, "control_points"), 1e-15));
 }
 
 TEST(MPCTester, givenInvalidStateDim_Throws)
@@ -819,7 +796,7 @@ TEST(MPCTester, givenInputCostMode_ReferenceSettersOfTheOtherModeThrow)
       "u_traj must be 4x1 or 1x4, got 2x1.");
   expectInvalidArgumentWithMessage(
       [&]() { trajectory.setInputWeights(VectorXd::Constant(1, -1.0)); },
-      "must be non-negative");
+      "must be finite and non-negative");
 
   // defaults: unit weights and a zero reference, then the set values
   EXPECT_TRUE(
@@ -852,7 +829,8 @@ TEST(MPCTester, givenTrajectoryInputCost_SettersMarkTheirChangeCategoriesOnly)
   base.setInputWeights(v1);
   EXPECT_EQ(base.getPendingChanges(), DataChange::Weights);
   base.applyChanges();
-  base.setWeights(Vector2d::Ones(), v1);
+  base.setStateWeights(Vector2d::Ones());
+  base.setInputWeights(v1);
   EXPECT_EQ(base.getPendingChanges(), DataChange::Weights);
   base.applyChanges();
   base.setReferenceInput(v1);
@@ -953,12 +931,19 @@ TEST(MPCTester, givenInvalidStateWeights_Throws)
   MPCTester base{n, m, {T, deg, nc}};
 
   Eigen::Vector2d Q{-1, 1}, Q2{1, 1};
-  expectInvalidArgumentWithMessage([&base, &Q]() { base.setStateWeights(Q); },
-                                   "State weights must be non-negative");
+  expectInvalidArgumentWithMessage(
+      [&base, &Q]() { base.setStateWeights(Q); },
+      "State weights must be finite and non-negative");
+  // a NaN fails every comparison, and an infinite weight is not finite
+  for (const double bad : {std::numeric_limits<double>::quiet_NaN(),
+                           std::numeric_limits<double>::infinity()})
+    expectInvalidArgumentWithMessage(
+        [&base, bad]() { base.setStateWeights(Eigen::Vector2d{bad, 1.0}); },
+        "State weights must be finite and non-negative");
   // same test but on Qf
   expectInvalidArgumentWithMessage(
       [&base, &Q, &Q2]() { base.setStateWeights(Q2, Q); },
-      "State weights must be non-negative");
+      "Qf must have a non-negative diagonal");
 }
 
 TEST(MPCTester, givenInvalidInputWeights_Throws)
@@ -968,8 +953,15 @@ TEST(MPCTester, givenInvalidInputWeights_Throws)
       n, m, {T, deg, nc}, {.input_cost = ampc::InputCostMode::ControlPoints}};
 
   Eigen::Vector<double, 1> R{-1};
-  expectInvalidArgumentWithMessage([&base, &R]() { base.setInputWeights(R); },
-                                   "Input weights must be non-negative");
+  expectInvalidArgumentWithMessage(
+      [&base, &R]() { base.setInputWeights(R); },
+      "Input weights must be finite and non-negative");
+  expectInvalidArgumentWithMessage(
+      [&base]() {
+        base.setInputWeights(
+            Eigen::Vector<double, 1>{std::numeric_limits<double>::quiet_NaN()});
+      },
+      "Input weights must be finite and non-negative");
 }
 
 TEST(MPCTester, givenWrongSizeArguments_Throws)
@@ -1008,7 +1000,7 @@ TEST(MPCTester, givenWrongSizeArguments_Throws)
   expectInvalidArgumentWithMessage([&]() { base.setStateWeights(x3); },
                                    "Q_diag must have size 2");
   expectInvalidArgumentWithMessage([&]() { base.setStateWeights(x2, x3); },
-                                   "Qf_diag must have size 2");
+                                   "Qf must be 2x1 (its diagonal) or 2x2");
   expectInvalidArgumentWithMessage([&]() { base.setInputWeights(u2); },
                                    "R_diag must have size 1");
 

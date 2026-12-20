@@ -76,7 +76,8 @@ def run(deviation: bool) -> tuple[float, float]:
     mpc.setModelContinuous2Discrete(A, B, w + B * u_ss[0], ts)
     mpc.setInputLimits(u_min - u_ss, u_max - u_ss)
     Q_diag = np.array([1.0, 0.1])
-    mpc.setWeights(Q_diag, np.array([1e-3]))  # weights the Laguerre coefficients
+    mpc.setStateWeights(Q_diag)
+    mpc.setInputWeights(np.array([1e-3]))  # weights the Laguerre coefficients
     mpc.setReferenceState(x_ref)
     if not mpc.initializeSolver():
         raise RuntimeError("Failed to initialize solver")

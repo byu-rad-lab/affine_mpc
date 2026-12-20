@@ -18,16 +18,27 @@ namespace affine_mpc::detail {
 
 namespace {
 
+// A time-varying model or offset has formulations of their own, so the
+// time-invariant ones keep their update passes free of per-step lookups
 std::unique_ptr<FormulationImpl>
 makeFormulation(const Formulation kind,
                 const int state_dim,
                 const VectorParameterization& input_param,
-                const ModelEntries& model_entries,
+                const TrackedEntries& tracked_entries,
+                const ModelVariation model,
                 QP& qp)
 {
-  if (kind == Formulation::Sparse)
+  const bool varying{model != ModelVariation::TimeInvariant};
+  if (kind == Formulation::Sparse) {
+    if (varying)
+      return std::make_unique<TimeVaryingSparseFormulation>(
+          state_dim, input_param, tracked_entries, qp);
     return std::make_unique<SparseFormulation>(state_dim, input_param,
-                                               model_entries, qp);
+                                               tracked_entries, qp);
+  }
+  if (varying)
+    return std::make_unique<TimeVaryingCondensedFormulation>(state_dim,
+                                                             input_param, qp);
   return std::make_unique<CondensedFormulation>(state_dim, input_param, qp);
 }
 
@@ -87,51 +98,78 @@ QPBuilder::QPBuilder(const Formulation kind,
                      const int state_dim,
                      const VectorParameterization& input_param,
                      const Options& opts,
-                     const ModelEntries& model_entries) :
-    formulation_{
-        makeFormulation(kind, state_dim, input_param, model_entries, qp_)}
+                     const TrackedEntries& tracked_entries) :
+    formulation_{makeFormulation(
+        kind, state_dim, input_param, tracked_entries, opts.model, qp_)}
 {
   // The options select the terms; each term's rows follow the previous ones
   QPLayout layout{formulation_->numVariables()};
-  rows_.dynamics = formulation_->declare(layout);
-  add<StateCost>(layout);
-  // before InputCost, so the sparse formulation assigns its control point
-  // block once instead of zeroing it first for InputCost's diagonal
-  if (opts.use_input_rate_cost)
-    add<InputRateCost>(layout, input_param);
+  constraint_blocks_.dynamics = formulation_->declare(layout);
+  add<StateTrackingCost>(layout, state_dim,
+                         input_param.parameterization().horizon_steps,
+                         tracksStates(opts.state_output_cost));
+  // before ControlPointTrackingCost, so the sparse formulation assigns its
+  // control point block once instead of zeroing it first for
+  // ControlPointTrackingCost's diagonal
+  if (opts.input_rate_cost != InputRateCostMode::Off)
+    add<InputRateCost>(layout, input_param, opts.input_rate_cost);
   if (opts.input_cost == InputCostMode::ControlPoints)
-    add<InputCost>(layout);
+    add<ControlPointTrackingCost>(layout, input_param);
   else if (opts.input_cost == InputCostMode::Trajectory)
-    add<InputTrajectoryCost>(layout, input_param);
-  rows_.input_bounds = add<InputBounds>(layout, input_param, opts.input_bounds,
-                                        opts.refined_bound_interval)
-                           .rows();
+    add<InputTrajectoryTrackingCost>(layout, input_param);
+  if (tracksOutputs(opts.state_output_cost))
+    add<OutputCost>(layout, opts.num_outputs, opts.use_output_feedthrough);
+  if (opts.use_linear_cost)
+    add<LinearCost>(layout, state_dim, input_param);
+  constraint_blocks_.input_bounds =
+      add<InputBounds>(layout, input_param, opts.input_bounds,
+                       opts.min_refined_intervals)
+          .constraints();
   if (opts.slew_initial_input)
-    rows_.initial_slew = add<InitialSlew>(layout, input_param).rows();
+    constraint_blocks_.initial_slew =
+        add<InitialSlew>(layout, input_param).constraints();
   if (opts.slew_bounds != SlewBoundMode::Off)
-    rows_.slew_bounds =
-        add<SlewBounds>(layout, input_param, opts.slew_bounds).rows();
+    constraint_blocks_.slew_bounds =
+        add<SlewBounds>(layout, input_param, opts.slew_bounds).constraints();
   if (opts.state_bounds != StateBoundMode::Off) {
     const StateBounds& bounds{
         add<StateBounds>(layout, boundedStates(opts, state_dim), state_dim,
                          input_param.parameterization().horizon_steps,
                          opts.state_bounds == StateBoundMode::Soft)};
-    rows_.state_bounds = bounds.rows();
+    constraint_blocks_.state_bounds = bounds.constraints();
+    slack_blocks_.state_bounds = bounds.slack();
     if (opts.state_bounds == StateBoundMode::Soft)
-      add<SoftStatePenalty>(layout, bounds.slack());
+      add<SlackPenalty>(layout, bounds.slack(), &MPCData::x_soft_l1,
+                        &MPCData::x_soft_l2);
   }
-  if (opts.num_general_constraints > 0)
-    rows_.general_constraints =
-        add<GeneralConstraints>(layout, input_param,
-                                opts.num_general_constraints, state_dim)
-            .rows();
-  if (opts.num_terminal_constraints > 0)
-    rows_.terminal_constraints =
-        add<TerminalConstraints>(layout, opts.num_terminal_constraints,
-                                 state_dim,
-                                 input_param.parameterization().horizon_steps)
-            .rows();
-  num_constraints_ = layout.numRows();
+  const int T{input_param.parameterization().horizon_steps};
+  if (const int p{opts.num_general_constraints_hard}; p > 0)
+    constraint_blocks_.general_constraints =
+        add<GeneralConstraints>(layout, input_param, &MPCData::general_hard, p,
+                                state_dim, false)
+            .constraints();
+  if (const int p{opts.num_general_constraints_soft}; p > 0) {
+    const GeneralConstraints& soft{add<GeneralConstraints>(
+        layout, input_param, &MPCData::general_soft, p, state_dim, true)};
+    constraint_blocks_.soft_general_constraints = soft.constraints();
+    slack_blocks_.general_constraints = soft.slack();
+    add<SlackPenalty>(layout, soft.slack(), &MPCData::h_soft_l1,
+                      &MPCData::h_soft_l2);
+  }
+  if (const int p{opts.num_terminal_constraints_hard}; p > 0)
+    constraint_blocks_.terminal_constraints =
+        add<TerminalConstraints>(layout, &MPCData::terminal_hard, p, state_dim,
+                                 T, false)
+            .constraints();
+  if (const int p{opts.num_terminal_constraints_soft}; p > 0) {
+    const TerminalConstraints& soft{add<TerminalConstraints>(
+        layout, &MPCData::terminal_soft, p, state_dim, T, true)};
+    constraint_blocks_.soft_terminal_constraints = soft.constraints();
+    slack_blocks_.terminal_constraints = soft.slack();
+    add<SlackPenalty>(layout, soft.slack(), &MPCData::hf_soft_l1,
+                      &MPCData::hf_soft_l2);
+  }
+  num_constraints_ = layout.numConstraints();
   num_variables_ = layout.numVariables();
   // variables the terms declared (after the formulation's own)
   const int own_variables{formulation_->numVariables()};
@@ -180,14 +218,14 @@ QPBuilder::QPBuilder(const Formulation kind,
       continue;
     }
     if (matrix_deps.empty())
-      constant_row_matrices_.push_back(term.get());
+      constant_constraint_matrices_.push_back(term.get());
     else
-      row_matrices_.push_back({term.get(), matrix_deps});
+      constraint_matrices_.push_back({term.get(), matrix_deps});
     if (vector_deps.has(DataChange::X0)) {
-      row_vectors_x0_.push_back(term.get());
+      constraint_bounds_x0_.push_back(term.get());
       bounds_x0_ = true;
     } else {
-      row_vectors_.push_back({term.get(), vector_deps});
+      constraint_bounds_.push_back({term.get(), vector_deps});
     }
   }
   cost_vector_x0_ = cost_vector_deps_.has(DataChange::X0);
@@ -204,8 +242,8 @@ const MatrixXd& QPBuilder::denseCostMatrix() const
 
 void QPBuilder::writeConstantParts(const MPCData& d)
 {
-  formulation_->writeConstantRows();
-  for (QPTerm* term : constant_row_matrices_)
+  formulation_->writeConstantConstraints();
+  for (QPTerm* term : constant_constraint_matrices_)
     term->updateMatrix(d, *formulation_, qp_);
 }
 
@@ -218,6 +256,9 @@ FormulationImpl::Update QPBuilder::apply(const DataChangeSet changes,
   // cached, see QPTerm::vectorDependsOn())
   FormulationImpl::Update written{f.update(changes, d)};
 
+  if (changes.has(DataChange::Weights))
+    for (QPTerm* term : cost_terms_)
+      term->cacheWeights(d);
   if (changes.has(cost_matrix_deps_)) {
     f.beginCostMatrix();
     for (QPTerm* term : cost_terms_)
@@ -225,7 +266,7 @@ FormulationImpl::Update QPBuilder::apply(const DataChangeSet changes,
     f.endCostMatrix();
     written.P |= changes & cost_matrix_deps_;
   }
-  for (const Entry& e : row_matrices_) {
+  for (const Entry& e : constraint_matrices_) {
     if (changes.has(e.deps)) {
       e.term->updateMatrix(d, f, qp_);
       written.A |= changes & e.deps;
@@ -239,7 +280,7 @@ FormulationImpl::Update QPBuilder::apply(const DataChangeSet changes,
     f.endCostVector();
     written.q |= changes & cost_vector_deps_;
   }
-  for (const Entry& e : row_vectors_) {
+  for (const Entry& e : constraint_bounds_) {
     if (changes.has(e.deps)) {
       e.term->updateVector(d, f, qp_);
       written.bounds |= changes & e.deps;
@@ -258,7 +299,7 @@ void QPBuilder::applyX0(const MPCData& d)
       term->updateVector(d, f, qp_);
     f.endCostVector();
   }
-  for (QPTerm* term : row_vectors_x0_)
+  for (QPTerm* term : constraint_bounds_x0_)
     term->updateVector(d, f, qp_);
 }
 

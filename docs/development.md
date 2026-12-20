@@ -255,6 +255,16 @@ Before opening a PR:
 
 See `CONTRIBUTING.md` for the broader contribution process.
 
+## Log Format Version
+
+Logs record `log_format_version` (`kLogFormatVersion` in `src/mpc_logger.cpp`), and `load_log()` reads only the version in `_FORMAT_VERSION` (`python/affine_mpc/log.py`).
+Bump both together, and add a line to the version list above `kLogFormatVersion`, at most once per release: with the first change to the log format (a new, renamed, or removed key, or a changed array layout) since the last release.
+Later format changes before the next release keep that version and extend its line in the list, so every released version names one format.
+Until 1.0, the loader reads only the current version, without paths for older formats, and the release notes list the change under **Logging and printing**.
+
+The logger records only the per-step data and what is needed to interpret it (dimensions, options, parameterization, and limits), so most features need no logger change.
+A new `Options` field needs an `opt_<field>` entry in `captureMPCSnapshot()` and `kBuiltinKeys` (`src/mpc_logger.cpp`); `load_log()` converts it from the field's type (enums by member name), so `log.py` needs no change.
+
 ## Making a Release
 
 Changes go into `main`, and a release is a tag on `main`: a release PR bumps the versions, and publishing the GitHub release uploads the wheels and sdist to PyPI.
@@ -265,10 +275,11 @@ The docs site deploys from `main` whenever `docs/` changes, so it can describe f
 
 Versions follow semantic versioning with the usual convention before 1.0:
 
-- `0.MINOR.0` for breaking changes: anything that makes users change their code (C++ or Python)
-- `0.MINOR.PATCH` for fixes and backward-compatible features
+- `0.MINOR.0` for breaking changes, anything that makes users change their code (C++ or Python), and for any change to the C++ ABI
+- `0.MINOR.PATCH` for fixes that keep the ABI
 
-A change that only breaks the C++ ABI (e.g. a new field in `SolveInfo` or a new virtual function in `QPSolver`) can go in a patch release, as long as the release notes say that C++ code must be rebuilt.
+The shared library's soname names the major and minor version (`libaffine_mpc.so.0.7`), so programs built against one patch release load the next one without rebuilding.
+A patch release must therefore keep the ABI: a new field in a public struct such as `Options` or `SolveInfo`, a new member of a public class such as `MPC` or `MPCLogger`, or a new virtual function in `QPSolver` needs a minor release, which in practice includes most new features.
 The Python wheels contain the library, so ABI changes do not affect Python users.
 
 ### Steps
@@ -278,6 +289,7 @@ The Python wheels contain the library, so ABI changes do not affect Python users
    The Python package's version comes from the git tag (setuptools_scm), so nothing in Python changes.
 1. If a bundled dependency's version changed (`cmake/extern_*.cmake`), update its row in `licenses/README.md` and replace its license file if the text changed.
 1. If the binding surface changed, make sure the stubs are regenerated (see [Stub Generation](#stub-generation)).
+1. If the log format changed since the last release, make sure the log format version was bumped once (see [Log Format Version](#log-format-version)).
 1. Open a PR into `main` titled exactly `Release X.Y.Z`, with the release notes as its body (see below).
    The title matters: CI checks it against the versions in `CMakeLists.txt`, `CITATION.cff`, and the docs `GIT_TAG`, and editing the title later does not rerun that check (push a commit to rerun it).
 1. Wait for CI: the build and test jobs, the stub check, and the wheel build (`Build and publish to PyPI`, which builds and tests every wheel and the sdist on PRs without uploading them).

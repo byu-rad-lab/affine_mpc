@@ -1,5 +1,6 @@
 #include <Eigen/Core>
 #include <gtest/gtest.h>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -78,8 +79,10 @@ template <ampc::Formulation F> void checkAgainstDirectSum()
   for (const ampc::Parameterization& param : bases()) {
     SCOPED_TRACE("degree " + std::to_string(param.degree) + ", T "
                  + std::to_string(param.horizon_steps));
-    RateInspector with_rate{2, 2, param,
-                            ampc::Options{.use_input_rate_cost = true}, F};
+    RateInspector with_rate{
+        2, 2, param,
+        ampc::Options{.input_rate_cost = ampc::InputRateCostMode::Trajectory},
+        F};
     RateInspector without{2, 2, param, F};
     configure(with_rate);
     configure(without);
@@ -114,7 +117,9 @@ template <ampc::Formulation F> void checkAgainstDirectSum()
 template <ampc::Formulation F> double inputVariation(double rate_weight)
 {
   const auto param{ampc::Parameterization::bspline(20, 2, 8)};
-  ampc::MPC mpc{2, 2, param, ampc::Options{.use_input_rate_cost = true}, F};
+  ampc::MPC mpc{
+      2, 2, param,
+      ampc::Options{.input_rate_cost = ampc::InputRateCostMode::Trajectory}, F};
   configure(mpc);
   mpc.setInputRateWeights(Vector2d::Constant(rate_weight));
   EXPECT_TRUE(mpc.initializeSolver());
@@ -125,6 +130,56 @@ template <ampc::Formulation F> double inputVariation(double rate_weight)
   for (int k{1}; k < param.horizon_steps; ++k)
     variation += (u.segment<2>(2 * k) - u.segment<2>(2 * (k - 1))).lpNorm<1>();
   return variation;
+}
+
+// The control point form: 1/2 (c_0 - u_prev)^T diag(R_rate) (c_0 - u_prev)
+// + 1/2 sum_i w_i (c_i - c_{i-1})^T diag(R_rate) (c_i - c_{i-1}) with
+// w_i = p / (t_{i+p} - t_i), or 1 for degree 0
+double controlPointRateCost(const ampc::Parameterization& param,
+                            const VectorXd& control_points,
+                            const Vector2d& R_rate,
+                            const Vector2d& u_prev)
+{
+  const int m{2}, p{param.degree};
+  auto c = [&](int i) { return control_points.segment<2>(i * m); };
+  const Vector2d d0{c(0) - u_prev};
+  double cost{0.5 * d0.dot(R_rate.cwiseProduct(d0))};
+  for (int i{1}; i < param.num_control_points; ++i) {
+    const double w{p == 0 ? 1.0 : p / (param.knots(i + p) - param.knots(i))};
+    const Vector2d d{c(i) - c(i - 1)};
+    cost += 0.5 * w * d.dot(R_rate.cwiseProduct(d));
+  }
+  return cost;
+}
+
+// The rate cost's P and q blocks on the control points, as differences from
+// an MPC without it
+struct RateTerms
+{
+  MatrixXd H;
+  VectorXd g;
+};
+
+template <ampc::Formulation F>
+RateTerms rateTerms(const ampc::Parameterization& param,
+                    ampc::InputRateCostMode mode,
+                    const Vector2d& R_rate,
+                    const Vector2d& u_prev)
+{
+  const Vector2d x0{0.5, -0.2};
+  RateInspector with_rate{2, 2, param, ampc::Options{.input_rate_cost = mode},
+                          F};
+  RateInspector without{2, 2, param, F};
+  configure(with_rate);
+  configure(without);
+  with_rate.setInputRateWeights(R_rate);
+  with_rate.setPreviousInput(u_prev);
+  with_rate.assemble(x0);
+  without.assemble(x0);
+  const int nc{2 * param.num_control_points};
+  return {with_rate.P().topLeftCorner(nc, nc)
+              - without.P().topLeftCorner(nc, nc),
+          with_rate.q().head(nc) - without.q().head(nc)};
 }
 
 } // namespace
@@ -156,7 +211,9 @@ TEST(InputRateCostTester, givenLargerRateWeight_InputsChangeLess)
 TEST(InputRateCostTester, givenRateCostOnly_PreviousInputFollowsSolves)
 {
   const auto param{ampc::Parameterization::linearInterp(10, 4)};
-  ampc::MPC mpc{2, 2, param, ampc::Options{.use_input_rate_cost = true}};
+  ampc::MPC mpc{
+      2, 2, param,
+      ampc::Options{.input_rate_cost = ampc::InputRateCostMode::Trajectory}};
   configure(mpc);
   ASSERT_TRUE(mpc.initializeSolver());
   ASSERT_TRUE(mpc.getPreviousInput().isZero());
@@ -169,7 +226,8 @@ TEST(InputRateCostTester, givenRateCostOnly_PreviousInputFollowsSolves)
 TEST(InputRateCostTester, givenRateCost_CondensedAndSparseAgree)
 {
   const auto param{ampc::Parameterization::bspline(15, 2, 6)};
-  const ampc::Options opts{.use_input_rate_cost = true};
+  const ampc::Options opts{.input_rate_cost =
+                               ampc::InputRateCostMode::Trajectory};
   ampc::MPC condensed{2, 2, param, opts};
   ampc::MPC sparse{2, 2, param, opts, ampc::Formulation::Sparse};
   Vector2d x{0.5, -0.2};
@@ -200,7 +258,8 @@ TEST(InputRateCostTester, givenCustomBasisOfBspline_ReproducesBsplineSolution)
   // every sample, as the B-spline does with InputBoundMode::Trajectory
   const auto bspline{ampc::Parameterization::bspline(15, 2, 6, 1.3)};
   const auto custom{ampc::Parameterization::fromBasis(15, denseBasis(bspline))};
-  const ampc::Options opts{.use_input_rate_cost = true};
+  const ampc::Options opts{.input_rate_cost =
+                               ampc::InputRateCostMode::Trajectory};
   ampc::Options bspline_opts{opts};
   bspline_opts.input_bounds = ampc::InputBoundMode::Trajectory;
 
@@ -239,7 +298,8 @@ TEST(InputRateCostTester,
      givenZeroRateWeightAtInit_SparseStaysInPatternWhenItBecomesNonzero)
 {
   const auto param{ampc::Parameterization::bspline(15, 2, 6)};
-  const ampc::Options opts{.use_input_rate_cost = true};
+  const ampc::Options opts{.input_rate_cost =
+                               ampc::InputRateCostMode::Trajectory};
   RateInspector mpc{2, 2, param, opts, ampc::Formulation::Sparse};
   configure(mpc);
   mpc.setInputRateWeights(Vector2d::Zero());
@@ -269,12 +329,99 @@ TEST(InputRateCostTester, givenInvalidRateWeights_Throws)
       [&]() { disabled.setInputRateWeights(Vector2d::Ones()); },
       "Input rate cost is not enabled");
 
-  ampc::MPC mpc{2, 2, param, ampc::Options{.use_input_rate_cost = true}};
+  ampc::MPC mpc{
+      2, 2, param,
+      ampc::Options{.input_rate_cost = ampc::InputRateCostMode::Trajectory}};
   EXPECT_TRUE(
       expectEigenNear(mpc.getInputRateWeights(), Vector2d::Ones(), 0.0));
   expectInvalidArgumentWithMessage(
       [&]() { mpc.setInputRateWeights(VectorXd::Ones(3)); }, "must have size");
   expectInvalidArgumentWithMessage(
       [&]() { mpc.setInputRateWeights(Vector2d{1.0, -1.0}); },
-      "must be non-negative");
+      "must be finite and non-negative");
+  expectInvalidArgumentWithMessage(
+      [&]() {
+        mpc.setInputRateWeights(
+            Vector2d{1.0, std::numeric_limits<double>::quiet_NaN()});
+      },
+      "must be finite and non-negative");
+}
+
+// ---- InputRateCostMode::ControlPoints ---------------------------------------
+
+// The QP terms equal the knot-scaled control point differences for any c,
+// in both formulations
+TEST(InputRateCostTester, givenControlPoints_QPMatchesKnotScaledDifferences)
+{
+  using P = ampc::Parameterization;
+  const Vector2d R_rate{0.7, 1.9}, u_prev{0.3, -0.4};
+  const double constant{0.5 * u_prev.dot(R_rate.cwiseProduct(u_prev))};
+  for (const P& param : {P::moveBlocking(12, 4, 1.3), P::linearInterp(10, 5),
+                         P::bspline(15, 2, 6), P::bspline(20, 3, 7, 0.8)}) {
+    SCOPED_TRACE("degree " + std::to_string(param.degree));
+    const RateTerms condensed{rateTerms<ampc::Formulation::Condensed>(
+        param, ampc::InputRateCostMode::ControlPoints, R_rate, u_prev)};
+    const RateTerms sparse{rateTerms<ampc::Formulation::Sparse>(
+        param, ampc::InputRateCostMode::ControlPoints, R_rate, u_prev)};
+    EXPECT_TRUE(expectEigenNear(sparse.H, condensed.H, 1e-12));
+    EXPECT_TRUE(expectEigenNear(sparse.g, condensed.g, 1e-12));
+    std::srand(5);
+    for (int trial{0}; trial < 3; ++trial) {
+      const VectorXd c{VectorXd::Random(condensed.g.size())};
+      EXPECT_NEAR(0.5 * c.dot(condensed.H * c) + condensed.g.dot(c) + constant,
+                  controlPointRateCost(param, c, R_rate, u_prev), 1e-10);
+    }
+  }
+}
+
+// Degree 0, and degree 1 with every knot interval made of whole sample steps
+// (integer knots): the control point form is the sampled cost exactly
+TEST(InputRateCostTester, givenExactCases_ControlPointsEqualsTrajectory)
+{
+  using P = ampc::Parameterization;
+  const Vector2d R_rate{0.7, 1.9}, u_prev{0.3, -0.4};
+  for (const P& param : {P::moveBlocking(10, 10), P::moveBlocking(12, 4, 1.3),
+                         P::linearInterp(10, 4), P::linearInterp(13, 5)}) {
+    SCOPED_TRACE("degree " + std::to_string(param.degree) + ", T "
+                 + std::to_string(param.horizon_steps));
+    const RateTerms points{rateTerms<ampc::Formulation::Condensed>(
+        param, ampc::InputRateCostMode::ControlPoints, R_rate, u_prev)};
+    const RateTerms samples{rateTerms<ampc::Formulation::Condensed>(
+        param, ampc::InputRateCostMode::Trajectory, R_rate, u_prev)};
+    EXPECT_TRUE(expectEigenNear(points.H, samples.H, 1e-12));
+    EXPECT_TRUE(expectEigenNear(points.g, samples.g, 1e-12));
+  }
+}
+
+// Otherwise the control point form bounds the sampled cost from above: each
+// sampled change squared is at most the integral of u'^2 over its step, which
+// the knot-scaled differences bound by convexity
+TEST(InputRateCostTester, givenSmoothSplines_ControlPointsBoundsTrajectory)
+{
+  using P = ampc::Parameterization;
+  const Vector2d R_rate{0.7, 1.9}, u_prev{0.3, -0.4};
+  std::srand(3);
+  for (const P& param : {P::linearInterp(10, 5), P::bspline(15, 2, 6),
+                         P::bspline(20, 3, 7, 0.8), P::bspline(12, 2, 12)}) {
+    SCOPED_TRACE("degree " + std::to_string(param.degree));
+    for (int trial{0}; trial < 20; ++trial) {
+      const VectorXd c{VectorXd::Random(2 * param.num_control_points)};
+      EXPECT_GE(controlPointRateCost(param, c, R_rate, u_prev),
+                rateCost(param, c, R_rate, u_prev) - 1e-12);
+    }
+  }
+}
+
+TEST(InputRateCostTester, givenControlPointsWithCustomBasis_Throws)
+{
+  const auto param{
+      ampc::Parameterization::fromBasis(12, laguerreBasis(12, 4, 0.6))};
+  expectInvalidArgumentWithMessage(
+      [&]() {
+        ampc::MPC mpc{
+            2, 2, param,
+            ampc::Options{.input_rate_cost =
+                              ampc::InputRateCostMode::ControlPoints}};
+      },
+      "InputRateCostMode::ControlPoints requires a B-spline");
 }

@@ -59,7 +59,8 @@ def simulate():
 
     Q_diag = np.array([1, 0.1])
     R_diag = np.array([1e-5])
-    msd_mpc.setWeights(Q_diag, R_diag)
+    msd_mpc.setStateWeights(Q_diag)
+    msd_mpc.setInputWeights(R_diag)
 
     x_ref = np.array([1.0, 0])
     u_ref = np.array([3.0])  # 3N force holds mass at 1m

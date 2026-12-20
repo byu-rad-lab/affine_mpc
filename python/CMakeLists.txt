@@ -30,6 +30,7 @@ pybind11_add_module(_bindings MODULE
   bindings/py_options.cpp
   bindings/py_parameterization.cpp
   bindings/py_discretizer.cpp
+  bindings/py_riccati.cpp
   bindings/py_osqp_settings.cpp
   bindings/py_daqp_settings.cpp
   bindings/py_solve_status.cpp

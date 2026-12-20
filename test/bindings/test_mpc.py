@@ -32,10 +32,13 @@ def test_mpc_interface():
         x_next = mpc.propagateModel(x=np.zeros(n), u=np.ones(m))
         mpc.propagateModel(x=np.zeros(n), u=np.ones(m), x_next=x_next)
 
-        mpc.setWeights(Q_diag=np.ones(n), R_diag=np.ones(m))
-        mpc.setWeights(Q_diag=np.ones(n), Qf_diag=np.ones(n), R_diag=np.ones(m))
+        mpc.setStateWeights(np.ones(n))
+        mpc.setInputWeights(np.ones(m))
+        mpc.setStateWeights(np.ones(n), np.ones(n))
+        mpc.setInputWeights(np.ones(m))
         mpc.setStateWeights(Q_diag=np.ones(n))
-        mpc.setStateWeights(Q_diag=np.ones(n), Qf_diag=np.ones(n))
+        mpc.setStateWeights(Q_diag=np.ones(n), Qf=np.ones(n))
+        mpc.setStateWeightsTerminal(Qf=np.ones(n))
         mpc.setInputWeights(R_diag=np.ones(m))
 
         mpc.setReferenceState(x_step=np.ones(n))
@@ -67,7 +70,7 @@ def test_mpc_interface():
 
     assert (
         repr(mpc)
-        == "MPC(formulation=Condensed, state_dim=2, input_dim=1, parameterization=Parameterization(horizon_steps=10, degree=1, num_control_points=5, knots=[0, 0, 2.25, 4.5, 6.75, 9, 9]), options=Options(input_cost=ControlPoints, use_input_rate_cost=False, input_bounds=ControlPoints, refined_bound_interval=16, slew_initial_input=True, slew_bounds=ControlPoints, state_bounds=Hard, bounded_states=[], num_general_constraints=0, num_terminal_constraints=0), solver_initialized=False, Q=[1, 1], Qf=[1, 1], R=[1], u_min=[-1], u_max=[1], x_min=[-1, -1], x_max=[1, 1], u0_slew=[1], slew_rate=[1])"
+        == "MPC(formulation=Condensed, state_dim=2, input_dim=1, parameterization=Parameterization(horizon_steps=10, degree=1, num_control_points=5, knots=[0, 0, 2.25, 4.5, 6.75, 9, 9]), options=Options(state_output_cost=States, num_outputs=0, use_output_feedthrough=False, input_cost=ControlPoints, input_rate_cost=Off, use_linear_cost=False, input_bounds=ControlPoints, min_refined_intervals=16, slew_initial_input=True, slew_bounds=ControlPoints, state_bounds=Hard, bounded_states=[], num_general_constraints_hard=0, num_general_constraints_soft=0, num_terminal_constraints_hard=0, num_terminal_constraints_soft=0, model=TimeInvariant), solver_initialized=False, Q=[1, 1], Qf=[1, 1], R=[1], u_min=[-1], u_max=[1], x_min=[-1, -1], x_max=[1, 1], u0_slew=[1], slew_rate=[1])"
     )
     assert str(mpc).startswith(
         "MPC:\n  formulation = Condensed\n  state_dim = 2\n  input_dim = 1\n"
@@ -112,11 +115,38 @@ def test_mpc_getters_return_set_values():
     assert np.all(mpc.getSlewRate() == np.inf)
 
     Q, Qf, R = np.array([1.0, 2.0]), np.array([3.0, 4.0]), np.array([0.5, 0.6])
-    mpc.setWeights(Q_diag=Q, Qf_diag=Qf, R_diag=R)
+    mpc.setStateWeights(Q, Qf)
+    mpc.setInputWeights(R)
     np.testing.assert_array_equal(mpc.getStateWeights(), Q)
-    # the 3-argument setWeights used to drop Qf_diag
-    np.testing.assert_array_equal(mpc.getTerminalStateWeights(), Qf)
+    np.testing.assert_array_equal(mpc.getStateWeightsTerminal(), np.diag(Qf))
     np.testing.assert_array_equal(mpc.getInputWeights(), R)
+    # Qf is its diagonal, as an (n,) or (n, 1) array, or the full matrix
+    for shape in [(n,), (n, 1)]:
+        for i, set_Qf in enumerate(
+            [
+                lambda Qf: mpc.setStateWeights(Q_diag=Q, Qf=Qf),
+                lambda Qf: mpc.setStateWeightsTerminal(Qf=Qf),
+            ]
+        ):
+            Qf_diag = np.array([5.0, 6.0]) + i
+            set_Qf(Qf_diag.reshape(shape))
+            np.testing.assert_array_equal(
+                mpc.getStateWeightsTerminal(), np.diag(Qf_diag)
+            )
+    Qf_dense = np.array([[3.0, 0.5], [0.5, 4.0]])
+    mpc.setStateWeightsTerminal(Qf=Qf_dense)
+    np.testing.assert_array_equal(mpc.getStateWeightsTerminal(), Qf_dense)
+    mpc.setStateWeights(Q_diag=Q, Qf=np.diag(Qf))
+    np.testing.assert_array_equal(mpc.getStateWeightsTerminal(), np.diag(Qf))
+    with pytest.raises(ValueError, match="symmetric"):
+        mpc.setStateWeightsTerminal(np.array([[1.0, 0.5], [0.0, 1.0]]))
+    with pytest.raises(ValueError, match="semidefinite"):
+        mpc.setStateWeightsTerminal(np.array([[1.0, 2.0], [2.0, 1.0]]))
+    with pytest.raises(ValueError, match=r"2x1 \(its diagonal\) or 2x2, got 1x2"):
+        mpc.setStateWeightsTerminal(np.array([[3.0, 4.0]]))
+    assert not hasattr(mpc, "setWeights")  # one setter per weight
+    mpc.setStateWeights(Q, Qf)
+    mpc.setInputWeights(R)
 
     mpc.setInputLimits(u_min=-np.ones(m), u_max=np.ones(m))
     mpc.setStateLimits(x_min=-5 * np.ones(n), x_max=5 * np.ones(n))
@@ -160,6 +190,32 @@ def test_mpc_getters_return_set_values():
     u_min = mpc.getInputMin()
     u_min[:] = 0.0
     np.testing.assert_array_equal(mpc.getInputMin(), -np.ones(m))
+
+
+def test_empty_model_is_zero_filled_in_the_setters_layout():
+    n, m = 3, 2
+    mpc = ampc.MPC(n, m, ampc.Parameterization.linearInterp(5, 3))
+    A, B, w = mpc.emptyModel()
+    assert (A.shape, B.shape, w.shape) == ((n, n), (n, m), (n,))
+    for arr in (A, B, w):
+        assert arr.dtype == np.float64 and arr.flags.writeable
+        np.testing.assert_array_equal(arr, 0.0)
+    assert A.flags.f_contiguous and B.flags.f_contiguous
+
+    # fill in place, as the docstring says, then set the model
+    rng = np.random.default_rng(1)
+    A[...] = rng.uniform(-1, 1, A.shape)
+    B[...] = rng.uniform(-1, 1, B.shape)
+    w[...] = rng.uniform(-1, 1, w.shape)
+    mpc.setModelDiscrete(A, B, w)
+    mpc.setInputLimits(-np.ones(m), np.ones(m))
+    mpc.setStateWeights(np.ones(n))
+    assert mpc.initializeSolver()
+    x_next = mpc.propagateModel(np.ones(n), np.ones(m))
+    np.testing.assert_allclose(x_next, A @ np.ones(n) + B @ np.ones(m) + w)
+
+    # each call allocates new arrays
+    assert not np.shares_memory(A, mpc.emptyModel()[0])
 
 
 def test_mpc_optional_getters_raise_when_disabled():
@@ -321,7 +377,7 @@ def test_input_rate_cost(formulation):
             n,
             m,
             param,
-            ampc.Options(use_input_rate_cost=True),
+            ampc.Options(input_rate_cost=ampc.InputRateCostMode.Trajectory),
             formulation=formulation,
         )
         mpc.setModelContinuous2Discrete(
@@ -386,8 +442,11 @@ def test_partial_and_soft_state_bounds(formulation):
     np.testing.assert_array_equal(soft.getStateBoundL2Penalties(), [100.0])
 
     # starting past the limit: infeasible when hard, solvable when soft
-    _, status = build(opts, np.array([0.9, 0.0]))
+    infeasible, status = build(opts, np.array([0.9, 0.0]))
     assert status == ampc.SolveStatus.PrimalInfeasible
+    assert np.isnan(infeasible.getNextInput()).all()
+    assert np.isnan(infeasible.getPredictedStateTrajectory()).all()
+    assert np.isnan(infeasible.getSolveInfo().objective)
     _, status = build(soft_opts, np.array([0.9, 0.0]))
     assert status == ampc.SolveStatus.Success
 
@@ -409,9 +468,11 @@ def test_general_and_terminal_constraints(formulation):
     settings.polishing = True
     settings.max_iter = 20000
 
-    opts = ampc.Options(num_general_constraints=1, num_terminal_constraints=1)
-    assert opts.num_general_constraints == 1
-    assert "num_general_constraints=1, num_terminal_constraints=1" in repr(opts)
+    opts = ampc.Options(num_general_constraints_hard=1, num_terminal_constraints_hard=1)
+    assert opts.num_general_constraints_hard == 1
+    assert "num_general_constraints_hard=1, num_terminal_constraints_hard=1" in repr(
+        opts
+    )
     mpc = ampc.MPC(2, 1, param, opts, formulation=formulation)
     mpc.setModelContinuous2Discrete(
         np.array([[0.0, 1.0], [-0.6, -0.1]]), np.array([0.0, 0.2]), np.zeros(2), 0.1
@@ -421,10 +482,10 @@ def test_general_and_terminal_constraints(formulation):
     mpc.setInputLimits(u_min=np.array([-3.0]), u_max=np.array([3.0]))
     # x_k + u_k <= 3 at every step, x_T <= 0.8 at the end
     Hx, Hu = np.array([[1.0, 0.0]]), np.array([[1.0]])
-    mpc.setGeneralConstraints(
+    mpc.setGeneralConstraintsHard(
         Hx=Hx, Hu=Hu, h_min=np.array([-np.inf]), h_max=np.array([3.0])
     )
-    mpc.setTerminalConstraints(
+    mpc.setTerminalConstraintsHard(
         Hf=np.array([[1.0, 0.0]]), hf_min=np.array([-np.inf]), hf_max=np.array([0.8])
     )
     assert mpc.initializeSolver(settings)
@@ -438,28 +499,101 @@ def test_general_and_terminal_constraints(formulation):
     assert g.max() <= 3.0 + 1e-7
     assert x[-1, 0] <= 0.8 + 1e-7
 
-    np.testing.assert_array_equal(mpc.getGeneralConstraintStateMatrix(), Hx)
-    np.testing.assert_array_equal(mpc.getGeneralConstraintInputMatrix(), Hu)
-    np.testing.assert_array_equal(mpc.getGeneralConstraintMax(), [3.0])
-    np.testing.assert_array_equal(mpc.getTerminalConstraintMax(), [0.8])
-    assert "Hx=[[1, 0]]" in repr(mpc)
+    np.testing.assert_array_equal(mpc.getGeneralConstraintStateMatrixHard(), Hx)
+    np.testing.assert_array_equal(mpc.getGeneralConstraintInputMatrixHard(), Hu)
+    np.testing.assert_array_equal(mpc.getGeneralConstraintMaxHard(), [3.0])
+    np.testing.assert_array_equal(mpc.getTerminalConstraintMaxHard(), [0.8])
+    assert "Hx_hard=[[1, 0]]" in repr(mpc)
 
     with pytest.raises(ValueError, match="cannot be greater"):
-        mpc.setGeneralConstraints(Hx, Hu, np.array([1.0]), np.array([0.0]))
+        mpc.setGeneralConstraintsHard(Hx, Hu, np.array([1.0]), np.array([0.0]))
     with pytest.raises(RuntimeError, match="not enabled"):
-        ampc.MPC(2, 1, param, formulation=formulation).setGeneralConstraints(
+        ampc.MPC(2, 1, param, formulation=formulation).setGeneralConstraintsHard(
             Hx, Hu, np.zeros(1), np.ones(1)
         )
     with pytest.raises(RuntimeError, match="not enabled"):
-        ampc.MPC(2, 1, param, formulation=formulation).getTerminalConstraintMatrix()
+        ampc.MPC(2, 1, param, formulation=formulation).getTerminalConstraintMatrixHard()
     with pytest.raises(ValueError, match="non-negative"):
         ampc.MPC(
             2,
             1,
             param,
-            ampc.Options(num_general_constraints=-1),
+            ampc.Options(num_general_constraints_hard=-1),
             formulation=formulation,
         )
+
+
+@pytest.mark.parametrize("formulation", list(ampc.Formulation))
+def test_soft_general_and_terminal_constraints(formulation):
+    param = ampc.Parameterization.bspline(20, 2, 8)
+
+    def build(opts, x0):
+        mpc = ampc.MPC(2, 1, param, opts, formulation=formulation)
+        mpc.setModelContinuous2Discrete(
+            np.array([[0.0, 1.0], [-0.6, -0.1]]),
+            np.array([0.0, 0.2]),
+            np.zeros(2),
+            0.1,
+        )
+        mpc.setStateWeights(np.array([1.0, 0.1]))
+        mpc.setReferenceState(np.array([1.0, 0.0]))
+        mpc.setInputLimits(u_min=np.array([-3.0]), u_max=np.array([3.0]))
+        # |position| <= 0.5 at every step, final position <= -1 (unreachable)
+        soft_general = opts.num_general_constraints_soft > 0
+        soft_terminal = opts.num_terminal_constraints_soft > 0
+        set_general = (
+            mpc.setGeneralConstraintsSoft
+            if soft_general
+            else mpc.setGeneralConstraintsHard
+        )
+        set_terminal = (
+            mpc.setTerminalConstraintsSoft
+            if soft_terminal
+            else mpc.setTerminalConstraintsHard
+        )
+        set_general(
+            Hx=np.array([[1.0, 0.0]]),
+            Hu=np.zeros((1, 1)),
+            h_min=np.array([-0.5]),
+            h_max=np.array([0.5]),
+        )
+        set_terminal(
+            Hf=np.array([[1.0, 0.0]]),
+            hf_min=np.array([-np.inf]),
+            hf_max=np.array([-1.0]),
+        )
+        if soft_general:
+            mpc.setGeneralConstraintPenalties(l1=np.array([10.0]), l2=np.array([100.0]))
+        if soft_terminal:
+            mpc.setTerminalConstraintPenalties(
+                l1=np.array([10.0]), l2=np.array([100.0])
+            )
+        assert mpc.initializeSolver()
+        return mpc, mpc.solve(x0)
+
+    x0 = np.array([0.9, 0.0])
+    hard_opts = ampc.Options(
+        num_general_constraints_hard=1, num_terminal_constraints_hard=1
+    )
+    _, status = build(hard_opts, x0)
+    assert status == ampc.SolveStatus.PrimalInfeasible
+
+    soft_opts = ampc.Options(
+        num_general_constraints_soft=1,
+        num_terminal_constraints_soft=1,
+    )
+    soft, status = build(soft_opts, x0)
+    assert status == ampc.SolveStatus.Success
+    np.testing.assert_array_equal(soft.getGeneralConstraintL2Penalties(), [100.0])
+    np.testing.assert_array_equal(soft.getTerminalConstraintL1Penalties(), [10.0])
+    names = [b.name for b in soft.getQPVariableBlocks()]
+    assert names[-2:] == ["general_slacks", "terminal_slacks"]
+    assert "h_soft_l1=[10]" in repr(soft)
+
+    with pytest.raises(RuntimeError, match="not enabled"):
+        build(hard_opts, x0)[0].setGeneralConstraintPenalties(np.ones(1), np.ones(1))
+    with pytest.raises(ValueError, match="must be non-negative"):
+        ampc.MPC(2, 1, param, ampc.Options(num_terminal_constraints_soft=-1))
 
 
 @pytest.mark.parametrize("formulation", list(ampc.Formulation))
@@ -621,7 +755,7 @@ def test_refined_input_bounds(formulation):
     param = ampc.Parameterization.bspline(T, deg, nc)
     rows = {}
     for mode in ampc.InputBoundMode:
-        opts = ampc.Options(input_bounds=mode, refined_bound_interval=5)
+        opts = ampc.Options(input_bounds=mode, min_refined_intervals=12)
         mpc = ampc.MPC(n, m, param, opts, formulation=formulation)
         Ac = np.array([[0.0, 1.0], [-0.6, -0.1]])
         mpc.setModelContinuous2Discrete(Ac, np.array([0.0, 0.2]), np.zeros(n), 0.1)
@@ -641,12 +775,12 @@ def test_refined_input_bounds(formulation):
     assert rows[ampc.InputBoundMode.Trajectory] == T
 
 
-def test_refined_bound_interval_must_be_positive():
+def test_min_refined_intervals_must_not_be_negative():
     param = ampc.Parameterization.bspline(20, 2, 5)
     opts = ampc.Options(
-        input_bounds=ampc.InputBoundMode.Refined, refined_bound_interval=0
+        input_bounds=ampc.InputBoundMode.Refined, min_refined_intervals=-1
     )
-    with pytest.raises(ValueError, match="refined_bound_interval must be positive"):
+    with pytest.raises(ValueError, match="min_refined_intervals must not be negative"):
         ampc.MPC(2, 1, param, opts)
 
 
@@ -707,3 +841,156 @@ def test_slew_bounds_requires_mode_for_set_slew_rate():
     mpc = ampc.MPC(2, 1, ampc.Parameterization.linearInterp(10, 4))
     with pytest.raises(RuntimeError, match="Slew rate is not enabled"):
         mpc.setSlewRate(slew_rate=np.array([0.5]))
+
+
+def test_solve_dare_matches_scipy():
+    scipy_linalg = pytest.importorskip("scipy.linalg")
+    Ad, Bd, _ = ampc.Discretizer(2, 1).discretize(
+        Ac=np.array([[0.0, 1.0], [-0.6, -0.1]]),
+        Bc=np.array([0.0, 0.2]),
+        wc=np.zeros(2),
+        dt=0.1,
+    )
+    Q, R = np.diag([1.0, 0.1]), np.array([[0.01]])
+    P = ampc.solveDARE(A=Ad, B=Bd, Q=Q, R=R)
+    np.testing.assert_allclose(
+        P, scipy_linalg.solve_discrete_are(Ad, Bd, Q, R), rtol=1e-9
+    )
+    with pytest.raises(ValueError, match="stabilizing"):
+        ampc.solveDARE(np.diag([1.5, 0.5]), np.array([[0.0], [1.0]]), Q, R)
+
+
+def _cost_model(mpc):
+    mpc.setModelDiscrete(
+        np.array([[0.9, 0.1], [-0.2, 0.8]]), np.array([[0.1], [0.05]]), np.zeros(2)
+    )
+    mpc.setInputLimits(u_min=np.array([-5.0]), u_max=np.array([5.0]))
+
+
+@pytest.mark.parametrize("formulation", list(ampc.Formulation))
+def test_output_cost_with_identity_outputs_matches_state_cost(formulation):
+    param = ampc.Parameterization.bspline(12, 2, 5)
+    T = param.horizon_steps
+    x_ref = np.linspace(-1.0, 1.0, 2 * T).reshape(T, 2)
+    Q = np.array([1.0, 2.0])
+    states = ampc.MPC(2, 1, param, formulation=formulation)
+    outputs = ampc.MPC(
+        2,
+        1,
+        param,
+        ampc.Options(state_output_cost=ampc.StateOutputCostMode.Outputs, num_outputs=2),
+        formulation=formulation,
+    )
+    for mpc in (states, outputs):
+        _cost_model(mpc)
+    states.setReferenceStateTrajectory(x_ref)
+    states.setStateWeights(Q, Q)
+    # Q_f = 0 without tracked states: W_f = W weights y_T = x_T instead
+    outputs.setOutputMatrices(np.eye(2))
+    outputs.setOutputWeights(Q)
+    np.testing.assert_array_equal(outputs.getOutputWeightsTerminal(), Q)
+    # y_ref,k = x_ref,k for k >= 1; y_ref,0 only enters a constant
+    y_ref = np.zeros((T + 1, 2))
+    y_ref[1:] = x_ref
+    outputs.setReferenceOutputTrajectory(y_ref)
+    np.testing.assert_array_equal(outputs.getReferenceOutputTrajectory(), y_ref)
+    x0 = np.array([0.3, -0.1])
+    a, b = ampc.QuadraticProgram(), ampc.QuadraticProgram()
+    for mpc, qp in ((states, a), (outputs, b)):
+        assert mpc.initializeSolver()
+        assert mpc.prepare() == ampc.SolveStatus.Success
+        mpc.assembleQP(x0, qp)
+    # getQPCostMatrix() is dense, so this runs without scipy (qp.P needs it)
+    np.testing.assert_allclose(
+        states.getQPCostMatrix(), outputs.getQPCostMatrix(), atol=1e-10
+    )
+    np.testing.assert_allclose(a.q, b.q, atol=1e-10)
+
+
+def test_linear_and_output_cost_interface():
+    param = ampc.Parameterization.bspline(12, 2, 5)
+    T = param.horizon_steps
+    mpc = ampc.MPC(
+        2,
+        1,
+        param,
+        ampc.Options(
+            state_output_cost=ampc.StateOutputCostMode.StatesAndOutputs,
+            num_outputs=1,
+            use_output_feedthrough=True,
+            use_linear_cost=True,
+        ),
+    )
+    _cost_model(mpc)
+    mpc.setLinearCostState(np.array([1.0, -1.0]))
+    mpc.setLinearCostInputTrajectory(np.arange(T, dtype=float))
+    assert mpc.getLinearCostStateTrajectory().shape == (T, 2)
+    np.testing.assert_array_equal(
+        mpc.getLinearCostInputTrajectory()[:, 0], np.arange(T, dtype=float)
+    )
+    mpc.setOutputMatrices(C=np.array([[1.0, 0.0]]), D=np.array([[0.5]]))
+    np.testing.assert_array_equal(mpc.getOutputInputMatrix(), [[0.5]])
+    np.testing.assert_array_equal(mpc.getOutputWeights(), [1.0])
+    mpc.setReferenceOutput(np.array([0.2]))
+    assert "C=[[1, 0]], D=[[0.5]], W=[1], Wf=[1]" in repr(mpc)
+    mpc.setOutputWeightsTerminal(np.array([0.0]))
+    np.testing.assert_array_equal(mpc.getOutputWeightsTerminal(), [0.0])
+    y_ref = np.full((T + 1, 1), 0.2)
+    y_ref[-1, 0] = 0.7
+    mpc.setReferenceOutputTrajectory(y_ref)
+    assert mpc.getReferenceOutputTrajectory().shape == (T + 1, 1)
+    assert mpc.getReferenceOutputTrajectory()[-1, 0] == 0.7
+    mpc.setReferenceStateTerminal(np.array([1.0, 2.0]))
+    np.testing.assert_array_equal(mpc.getReferenceStateTrajectory()[-1], [1.0, 2.0])
+    assert mpc.initializeSolver()
+    assert mpc.solve(np.zeros(2)) == ampc.SolveStatus.Success
+    with pytest.raises(ValueError):
+        mpc.setOutputWeights(np.array([-1.0]))
+    plain = ampc.MPC(2, 1, param)
+    with pytest.raises(RuntimeError, match="not enabled"):
+        plain.setLinearCostState(np.zeros(2))
+    with pytest.raises(RuntimeError, match="outputs are not tracked"):
+        plain.setOutputMatrices(np.zeros((1, 2)))
+    states = ampc.MPC(
+        2,
+        1,
+        param,
+        ampc.Options(
+            state_output_cost=ampc.StateOutputCostMode.StatesAndOutputs,
+            num_outputs=1,
+        ),
+    )
+    with pytest.raises(RuntimeError, match="use_output_feedthrough is false"):
+        states.setOutputMatrices(np.zeros((1, 2)), np.zeros((1, 1)))
+    with pytest.raises(RuntimeError, match="use_output_feedthrough is false"):
+        states.getOutputInputMatrix()
+    with pytest.raises(ValueError, match="num_outputs"):
+        ampc.MPC(2, 1, param, ampc.Options(num_outputs=1))
+    with pytest.raises(ValueError, match="use_output_feedthrough"):
+        ampc.MPC(2, 1, param, ampc.Options(use_output_feedthrough=True))
+    off = ampc.MPC(
+        2, 1, param, ampc.Options(state_output_cost=ampc.StateOutputCostMode.Off)
+    )
+    with pytest.raises(RuntimeError, match="states are not tracked"):
+        off.setStateWeights(np.ones(2))
+
+
+def test_linear_cost_interface():
+    param = ampc.Parameterization.bspline(12, 2, 5)
+    T = param.horizon_steps
+    mpc = ampc.MPC(2, 1, param, ampc.Options(use_linear_cost=True))
+    mpc.setModelDiscrete(
+        np.array([[0.9, 0.1], [-0.2, 0.8]]), np.array([[0.1], [0.05]]), np.zeros(2)
+    )
+    mpc.setInputLimits(u_min=np.array([-5.0]), u_max=np.array([5.0]))
+    mpc.setLinearCostState(np.array([1.0, -1.0]))
+    mpc.setLinearCostInputTrajectory(np.arange(T, dtype=float))
+    assert mpc.getLinearCostStateTrajectory().shape == (T, 2)
+    np.testing.assert_array_equal(
+        mpc.getLinearCostInputTrajectory()[:, 0], np.arange(T, dtype=float)
+    )
+    assert mpc.initializeSolver()
+    assert mpc.solve(np.zeros(2)) == ampc.SolveStatus.Success
+    plain = ampc.MPC(2, 1, param)
+    with pytest.raises(RuntimeError, match="not enabled"):
+        plain.setLinearCostState(np.zeros(2))

@@ -5,6 +5,7 @@
 #include <array>
 #include <cassert>
 #include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -25,12 +26,21 @@ namespace {
 
 // 1: scalar metadata with shape (), string metadata in the NPZ, meta.npz in
 // the NPY and raw directories, and <save_name>_params.yaml
-constexpr int kLogFormatVersion{1};
+// 2: the per-step status and iterations; the snapshot keeps only what is
+// needed to interpret the trajectories (dimensions, options, parameterization,
+// and limits), with one opt_<field> key per Options field (renamed and added
+// with the fields, e.g. opt_min_refined_intervals and
+// opt_num_general_constraints_hard/soft) and the options' enums by name (e.g.
+// ControlPoints); the predicted and reference outputs with tracked outputs;
+// status and iterations as int64; and the custom streams as stream_<name>
+constexpr int kLogFormatVersion{2};
+
+constexpr const char* kStreamPrefix{"stream_"};
 
 // Every key the logger writes itself, whether or not the options log it.
 // addMetadata() rejects them, so load_log() can tell built-in values from user
 // metadata.
-constexpr std::array<std::string_view, 44> kBuiltinKeys{
+constexpr std::array<std::string_view, 38> kBuiltinKeys{
     "log_format_version",
     "t_pred_offsets",
     "ts",
@@ -46,35 +56,29 @@ constexpr std::array<std::string_view, 44> kBuiltinKeys{
     "num_control_points",
     "knots",
     "basis",
+    "opt_state_output_cost",
+    "opt_num_outputs",
+    "opt_use_output_feedthrough",
+    "opt_use_linear_cost",
     "opt_slew_initial_input",
     "opt_slew_bounds",
-    "opt_use_input_rate_cost",
+    "opt_input_rate_cost",
     "opt_input_cost",
     "opt_input_bounds",
-    "opt_refined_bound_interval",
+    "opt_min_refined_intervals",
     "opt_state_bounds",
-    "opt_num_general_constraints",
-    "opt_num_terminal_constraints",
+    "opt_num_general_constraints_hard",
+    "opt_num_general_constraints_soft",
+    "opt_num_terminal_constraints_hard",
+    "opt_num_terminal_constraints_soft",
+    "opt_model",
     "u_min",
     "u_max",
-    "Q_diag",
-    "Qf_diag",
-    "R_diag",
-    "R_rate_diag",
     "u0_slew",
     "slew_rate",
     "bounded_states",
     "x_min",
     "x_max",
-    "x_soft_l1",
-    "x_soft_l2",
-    "Hx",
-    "Hu",
-    "h_min",
-    "h_max",
-    "Hf",
-    "hf_min",
-    "hf_max",
 };
 
 bool isBuiltinKey(const std::string& key)
@@ -172,56 +176,17 @@ std::string loggingModeToString(affine_mpc::MPCLogger::Mode mode)
   return "Unknown";
 }
 
-std::string stateBoundModeToString(affine_mpc::StateBoundMode mode)
+// An option's enum by name, as streamed (e.g. ControlPoints)
+template <class Enum> std::string enumName(const Enum value)
 {
-  switch (mode) {
-  case StateBoundMode::Off:
-    return "off";
-  case StateBoundMode::Hard:
-    return "hard";
-  case StateBoundMode::Soft:
-    return "soft";
-  }
-  return "unknown";
+  std::ostringstream oss;
+  oss << value;
+  return oss.str();
 }
 
-std::string inputCostModeToString(affine_mpc::InputCostMode mode)
+std::string dtypeName(const std::string& descr)
 {
-  switch (mode) {
-  case InputCostMode::Off:
-    return "off";
-  case InputCostMode::ControlPoints:
-    return "control_points";
-  case InputCostMode::Trajectory:
-    return "trajectory";
-  }
-  return "unknown";
-}
-
-std::string inputBoundModeToString(affine_mpc::InputBoundMode mode)
-{
-  switch (mode) {
-  case InputBoundMode::ControlPoints:
-    return "control_points";
-  case InputBoundMode::Trajectory:
-    return "trajectory";
-  case InputBoundMode::Refined:
-    return "refined";
-  }
-  return "unknown";
-}
-
-std::string slewBoundModeToString(affine_mpc::SlewBoundMode mode)
-{
-  switch (mode) {
-  case SlewBoundMode::Off:
-    return "off";
-  case SlewBoundMode::ControlPoints:
-    return "control_points";
-  case SlewBoundMode::Trajectory:
-    return "trajectory";
-  }
-  return "unknown";
+  return descr == "<i8" ? "int64" : "float64";
 }
 
 std::string makeShapeString(const std::vector<size_t>& shape)
@@ -260,6 +225,7 @@ MPCLogger::MPCLogger(const MPC* const mpc,
     ref_inputs_control_points_{log_control_points
                                && mpc_->getOptions().input_cost
                                       == InputCostMode::ControlPoints},
+    num_outputs_{mpc_->getOptions().num_outputs},
     logging_mode_{mode},
     save_dir_{save_dir.lexically_normal()},
     save_name_{save_name},
@@ -269,9 +235,10 @@ MPCLogger::MPCLogger(const MPC* const mpc,
     mpc_solve_time_{0.0},
     qp_solve_time_{0.0},
     prepare_time_{0.0},
+    status_{0},
+    iterations_{0},
     x_traj_buf_{state_dim_ * horizon_steps_},
-    u_traj_buf_{log_control_points ? input_dim_ * num_ctrls_
-                                   : input_dim_ * horizon_steps_}
+    u_traj_buf_{input_dim_ * horizon_steps_}
 {
   if (prediction_stride_ <= 0) {
     strided_k_.push_back(0);
@@ -289,11 +256,14 @@ MPCLogger::MPCLogger(const MPC* const mpc,
   logged_ref_u_dim_ = ref_inputs_control_points_
                           ? input_dim_ * num_ctrls_
                           : input_dim_ * strided_k_.size();
+  logged_y_dim_ = num_outputs_ * strided_k_.size();
 
   states_out_buf_.resize(logged_x_dim_);
   inputs_out_buf_.resize(logged_u_dim_);
   ref_states_out_buf_.resize(logged_x_dim_);
   ref_inputs_out_buf_.resize(logged_ref_u_dim_);
+  outputs_out_buf_.resize(logged_y_dim_);
+  ref_outputs_out_buf_.resize(logged_y_dim_);
 
   // read by load_log() to tell log layouts apart
   setBuiltinMetadata("log_format_version", kLogFormatVersion);
@@ -344,78 +314,51 @@ void MPCLogger::captureMPCSnapshot()
 
   // the sampled basis row by row (horizon_steps x num_control_points), for
   // every parameterization, so logged control points can be evaluated offline
-  Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor> basis{
-      Eigen::MatrixXd::Zero(param.horizon_steps, param.num_control_points)};
-  for (int k{0}; k < param.horizon_steps; ++k)
-    basis.row(k).segment(param.band_start(k), param.band_width) =
-        param.band_weights.col(k).transpose();
+  const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>
+      basis{param.getBasisMatrix()};
   setBuiltinMetadata("basis", Eigen::VectorXd{Eigen::Map<const Eigen::VectorXd>{
                                   basis.data(), basis.size()}});
 
+  const Options& opts{mpc_->getOptions()};
   setBuiltinMetadata("opt_slew_initial_input",
-                     static_cast<int>(mpc_->getOptions().slew_initial_input));
-  setBuiltinMetadata("opt_slew_bounds",
-                     slewBoundModeToString(mpc_->getOptions().slew_bounds));
-  setBuiltinMetadata("opt_use_input_rate_cost",
-                     static_cast<int>(mpc_->getOptions().use_input_rate_cost));
-  setBuiltinMetadata("opt_input_cost",
-                     inputCostModeToString(mpc_->getOptions().input_cost));
-  setBuiltinMetadata("opt_input_bounds",
-                     inputBoundModeToString(mpc_->getOptions().input_bounds));
-  setBuiltinMetadata("opt_refined_bound_interval",
-                     mpc_->getOptions().refined_bound_interval);
-  setBuiltinMetadata("opt_state_bounds",
-                     stateBoundModeToString(mpc_->getOptions().state_bounds));
-  setBuiltinMetadata("opt_num_general_constraints",
-                     mpc_->getOptions().num_general_constraints);
-  setBuiltinMetadata("opt_num_terminal_constraints",
-                     mpc_->getOptions().num_terminal_constraints);
+                     static_cast<int>(opts.slew_initial_input));
+  setBuiltinMetadata("opt_slew_bounds", enumName(opts.slew_bounds));
+  setBuiltinMetadata("opt_state_output_cost", enumName(opts.state_output_cost));
+  setBuiltinMetadata("opt_num_outputs", opts.num_outputs);
+  setBuiltinMetadata("opt_use_output_feedthrough",
+                     static_cast<int>(opts.use_output_feedthrough));
+  setBuiltinMetadata("opt_use_linear_cost",
+                     static_cast<int>(opts.use_linear_cost));
+  setBuiltinMetadata("opt_input_rate_cost", enumName(opts.input_rate_cost));
+  setBuiltinMetadata("opt_input_cost", enumName(opts.input_cost));
+  setBuiltinMetadata("opt_input_bounds", enumName(opts.input_bounds));
+  setBuiltinMetadata("opt_min_refined_intervals", opts.min_refined_intervals);
+  setBuiltinMetadata("opt_state_bounds", enumName(opts.state_bounds));
+  setBuiltinMetadata("opt_num_general_constraints_hard",
+                     opts.num_general_constraints_hard);
+  setBuiltinMetadata("opt_num_general_constraints_soft",
+                     opts.num_general_constraints_soft);
+  setBuiltinMetadata("opt_num_terminal_constraints_hard",
+                     opts.num_terminal_constraints_hard);
+  setBuiltinMetadata("opt_num_terminal_constraints_soft",
+                     opts.num_terminal_constraints_soft);
+  setBuiltinMetadata("opt_model", enumName(opts.model));
 
+  // the limits, to plot alongside the trajectories; weights and constraint
+  // matrices are left to addMetadata(), since they may change during a run
   setBuiltinMetadata("u_min", mpc_->getInputMin());
   setBuiltinMetadata("u_max", mpc_->getInputMax());
-  setBuiltinMetadata("Q_diag", mpc_->getStateWeights());
-  setBuiltinMetadata("Qf_diag", mpc_->getTerminalStateWeights());
-
-  if (mpc_->getOptions().input_cost != InputCostMode::Off)
-    setBuiltinMetadata("R_diag", mpc_->getInputWeights());
-  if (mpc_->getOptions().use_input_rate_cost)
-    setBuiltinMetadata("R_rate_diag", mpc_->getInputRateWeights());
-  if (mpc_->getOptions().slew_initial_input)
+  if (opts.slew_initial_input)
     setBuiltinMetadata("u0_slew", mpc_->getSlewRateInitial());
-  if (mpc_->getOptions().slew_bounds != SlewBoundMode::Off)
+  if (opts.slew_bounds != SlewBoundMode::Off)
     setBuiltinMetadata("slew_rate", mpc_->getSlewRate());
-  if (mpc_->getOptions().state_bounds != StateBoundMode::Off) {
+  if (opts.state_bounds != StateBoundMode::Off) {
     // x_min and x_max have one entry per bounded state
     const std::vector<int>& bounded{mpc_->getBoundedStates()};
     setBuiltinMetadata("bounded_states",
                        std::vector<double>(bounded.begin(), bounded.end()));
     setBuiltinMetadata("x_min", mpc_->getStateMin());
     setBuiltinMetadata("x_max", mpc_->getStateMax());
-  }
-  if (mpc_->getOptions().state_bounds == StateBoundMode::Soft) {
-    setBuiltinMetadata("x_soft_l1", mpc_->getStateBoundL1Penalties());
-    setBuiltinMetadata("x_soft_l2", mpc_->getStateBoundL2Penalties());
-  }
-  // constraint matrices are stored row-major (reshape to rows x state_dim or
-  // rows x input_dim)
-  auto rowMajor = [](const Eigen::MatrixXd& mat) {
-    std::vector<double> values;
-    values.reserve(static_cast<size_t>(mat.size()));
-    for (Eigen::Index i{0}; i < mat.rows(); ++i)
-      for (Eigen::Index j{0}; j < mat.cols(); ++j)
-        values.push_back(mat(i, j));
-    return values;
-  };
-  if (mpc_->getOptions().num_general_constraints > 0) {
-    setBuiltinMetadata("Hx", rowMajor(mpc_->getGeneralConstraintStateMatrix()));
-    setBuiltinMetadata("Hu", rowMajor(mpc_->getGeneralConstraintInputMatrix()));
-    setBuiltinMetadata("h_min", mpc_->getGeneralConstraintMin());
-    setBuiltinMetadata("h_max", mpc_->getGeneralConstraintMax());
-  }
-  if (mpc_->getOptions().num_terminal_constraints > 0) {
-    setBuiltinMetadata("Hf", rowMajor(mpc_->getTerminalConstraintMatrix()));
-    setBuiltinMetadata("hf_min", mpc_->getTerminalConstraintMin());
-    setBuiltinMetadata("hf_max", mpc_->getTerminalConstraintMax());
   }
 }
 
@@ -457,24 +400,34 @@ void MPCLogger::logStep(double t,
     throw std::invalid_argument("[MPCLogger::logStep] x0 must have size "
                                 + std::to_string(state_dim_) + ", got "
                                 + std::to_string(x0.size()) + ".");
+  for (const Stream& s : streams_)
+    if (!s.set)
+      throw std::logic_error("[MPCLogger::logStep] Stream '" + s.name
+                             + "' was not set since the last logStep(); set "
+                               "every stream with setStream() before each "
+                               "step.");
   const SolveInfo info{mpc_->getSolveInfo()};
   loop_time_ = loop_time;
   mpc_solve_time_ = info.mpc_solve_time;
   qp_solve_time_ = info.qp_solve_time;
   prepare_time_ = info.prepare_time;
+  status_ = static_cast<std::int64_t>(info.status);
+  iterations_ = info.iterations;
 
   mpc_->getPredictedStateTrajectory(x_traj_buf_);
   const bool strided_input_ref{log_ref_inputs_ && !ref_inputs_control_points_};
-  const bool sampled_input_ref{mpc_->getOptions().input_cost
-                               == InputCostMode::Trajectory};
+  const Options& opts{mpc_->getOptions()};
+  const bool sampled_input_ref{opts.input_cost == InputCostMode::Trajectory};
+  // the sampled inputs are also needed for the outputs' D_k u_k
+  const bool feedthrough{num_outputs_ > 0 && opts.use_output_feedthrough};
 
   if (log_control_points_) {
     mpc_->getInputControlPoints(inputs_out_buf_);
     if (ref_inputs_control_points_)
       ref_inputs_out_buf_ = mpc_->getReferenceInputControlPoints();
-  } else {
-    mpc_->getInputTrajectory(u_traj_buf_);
   }
+  if (!log_control_points_ || feedthrough)
+    mpc_->getInputTrajectory(u_traj_buf_);
 
   for (size_t i = 0; i < strided_k_.size(); ++i) {
     const int k{strided_k_[i]};
@@ -507,9 +460,105 @@ void MPCLogger::logStep(double t,
           u_idx, mpc_->getReferenceInputControlPoints(),
           ref_inputs_out_buf_.segment(i_idx * input_dim_, input_dim_));
     }
+
+    if (num_outputs_ > 0)
+      logOutputs(i_idx, k, feedthrough);
   }
 
   writeStep(t);
+}
+
+void MPCLogger::logOutputs(const Eigen::Index i, const int k, bool feedthrough)
+{
+  // C holds C_0, ..., C_T and D holds D_0, ..., D_{T-1} side by side with a
+  // time-varying model, else the shared C and D
+  const bool varying{mpc_->getOptions().model == ModelVariation::TimeVarying};
+  const Eigen::Index p{num_outputs_};
+  auto y_k{outputs_out_buf_.segment(i * p, p)};
+  y_k.noalias() = mpc_->getOutputStateMatrix().middleCols(
+                      varying ? k * state_dim_ : 0, state_dim_)
+                  * states_out_buf_.segment(i * state_dim_, state_dim_);
+  if (feedthrough && k < horizon_steps_) {
+    y_k.noalias() += mpc_->getOutputInputMatrix().middleCols(
+                         varying ? k * input_dim_ : 0, input_dim_)
+                     * u_traj_buf_.segment(k * input_dim_, input_dim_);
+  }
+  ref_outputs_out_buf_.segment(i * p, p) =
+      mpc_->getReferenceOutputTrajectory().segment(k * p, p);
+}
+
+int MPCLogger::addStream(const std::string& name,
+                         const int size,
+                         const StreamType type)
+{
+  if (is_finalized_ || num_logged_steps_ > 0)
+    throw std::logic_error("[MPCLogger::addStream] Streams must be added "
+                           "before the first logStep() and finalize().");
+  const bool valid_name{
+      !name.empty() && std::all_of(name.begin(), name.end(), [](char c) {
+        return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
+      })};
+  if (!valid_name)
+    throw std::invalid_argument("[MPCLogger::addStream] The name '" + name
+                                + "' must be letters, digits, and "
+                                  "underscores.");
+  for (const Stream& s : streams_)
+    if (s.name == name)
+      throw std::invalid_argument("[MPCLogger::addStream] A stream named '"
+                                  + name + "' was already added.");
+  if (size <= 0)
+    throw std::invalid_argument(
+        "[MPCLogger::addStream] size must be positive, got "
+        + std::to_string(size) + ".");
+
+  Stream s{name, size, type, {}, {}, false, {}};
+  if (type == StreamType::Int64)
+    s.int_values.assign(static_cast<std::size_t>(size), 0);
+  else
+    s.values.setZero(size);
+  const std::filesystem::path path{rawDataPath(kStreamPrefix + name)};
+  s.bin.open(path, std::ios::binary | std::ios::out);
+  if (!s.bin.is_open())
+    throw std::runtime_error("[MPCLogger] Failed to open raw payload file: "
+                             + path.string());
+  streams_.push_back(std::move(s));
+  // so a log that is never finalized can still be loaded with the stream
+  writeStagingInfoFile(buildPayloadEntries(),
+                       rawDirPath() / "staging_info.yaml");
+  return static_cast<int>(streams_.size()) - 1;
+}
+
+void MPCLogger::setStream(const int stream,
+                          const Eigen::Ref<const Eigen::VectorXd>& values)
+{
+  if (stream < 0 || stream >= static_cast<int>(streams_.size()))
+    throw std::invalid_argument("[MPCLogger::setStream] Unknown stream handle "
+                                + std::to_string(stream) + ".");
+  Stream& s{streams_[static_cast<std::size_t>(stream)]};
+  if (values.size() != s.size)
+    throw std::invalid_argument("[MPCLogger::setStream] Stream '" + s.name
+                                + "' has size " + std::to_string(s.size)
+                                + ", got " + std::to_string(values.size())
+                                + ".");
+  if (s.type == StreamType::Float64) {
+    s.values = values;
+  } else {
+    // within the int64 range (2^63), where llround is defined
+    constexpr double limit{9.2e18};
+    for (Eigen::Index i{0}; i < values.size(); ++i) {
+      if (!(std::abs(values(i)) < limit))
+        throw std::invalid_argument("[MPCLogger::setStream] Stream '" + s.name
+                                    + "' is int64, so its values must be "
+                                      "finite and within the int64 range.");
+      s.int_values[static_cast<std::size_t>(i)] = std::llround(values(i));
+    }
+  }
+  s.set = true;
+}
+
+void MPCLogger::setStream(const int stream, const double value)
+{
+  setStream(stream, Eigen::Matrix<double, 1, 1>{value});
 }
 
 void MPCLogger::finalize()
@@ -558,11 +607,17 @@ void MPCLogger::initRawFiles()
   open_bin(mpc_solve_time_bin_, "mpc_solve_time");
   open_bin(qp_solve_time_bin_, "qp_solve_time");
   open_bin(prepare_time_bin_, "prepare_time");
+  open_bin(status_bin_, "status");
+  open_bin(iterations_bin_, "iterations");
   open_bin(states_bin_, "states");
   open_bin(inputs_bin_, "inputs");
   open_bin(ref_states_bin_, "ref_states");
   if (log_ref_inputs_)
     open_bin(ref_inputs_bin_, "ref_inputs");
+  if (num_outputs_ > 0) {
+    open_bin(outputs_bin_, "outputs");
+    open_bin(ref_outputs_bin_, "ref_outputs");
+  }
 
   // written up front so the payloads can still be loaded if the process ends
   // before finalize()
@@ -578,11 +633,20 @@ void MPCLogger::closeRawFiles()
   mpc_solve_time_bin_.close();
   qp_solve_time_bin_.close();
   prepare_time_bin_.close();
+  status_bin_.close();
+  iterations_bin_.close();
   states_bin_.close();
   inputs_bin_.close();
   ref_states_bin_.close();
   if (ref_inputs_bin_.is_open())
     ref_inputs_bin_.close();
+  if (outputs_bin_.is_open())
+    outputs_bin_.close();
+  if (ref_outputs_bin_.is_open())
+    ref_outputs_bin_.close();
+  for (Stream& s : streams_)
+    if (s.bin.is_open())
+      s.bin.close();
 }
 
 std::vector<MPCLogger::PayloadEntry> MPCLogger::buildPayloadEntries() const
@@ -598,6 +662,9 @@ std::vector<MPCLogger::PayloadEntry> MPCLogger::buildPayloadEntries() const
   for (const char* name :
        {"loop_time", "mpc_solve_time", "qp_solve_time", "prepare_time"})
     payloads.push_back({name, rawDataPath(name), rawHeaderPath(name), {N}});
+  for (const char* name : {"status", "iterations"})
+    payloads.push_back(
+        {name, rawDataPath(name), rawHeaderPath(name), {N}, "<i8"});
 
   if (K == 1) {
     payloads.push_back(
@@ -627,6 +694,21 @@ std::vector<MPCLogger::PayloadEntry> MPCLogger::buildPayloadEntries() const
         {"ref_inputs", rawDataPath("ref_inputs"), rawHeaderPath("ref_inputs"),
          ref_inputs_control_points_ ? control_point_shape : strided_shape});
   }
+  if (num_outputs_ > 0) {
+    const size_t p{static_cast<size_t>(num_outputs_)};
+    const std::vector<size_t> shape{K == 1 ? std::vector<size_t>{N, p}
+                                           : std::vector<size_t>{N, K, p}};
+    for (const char* name : {"outputs", "ref_outputs"})
+      payloads.push_back({name, rawDataPath(name), rawHeaderPath(name), shape});
+  }
+  for (const Stream& s : streams_) {
+    const std::string name{kStreamPrefix + s.name};
+    payloads.push_back({name,
+                        rawDataPath(name),
+                        rawHeaderPath(name),
+                        {N, static_cast<size_t>(s.size)},
+                        s.type == StreamType::Int64 ? "<i8" : "<f8"});
+  }
 
   return payloads;
 }
@@ -643,7 +725,7 @@ void MPCLogger::finalizeRawRecoverable(
 {
   const std::filesystem::path raw_dir = rawDirPath();
   for (const auto& payload : payloads)
-    NpyWriter::writeDoubleHeader(payload.header_path, payload.shape);
+    NpyWriter::writeHeader(payload.header_path, payload.shape, payload.descr);
 
   writeParamFileToPath(raw_dir / "params.yaml");
   writeMetaNpzFile(raw_dir / "meta.npz");
@@ -715,8 +797,8 @@ void MPCLogger::writeNpzFromPayloads(const std::vector<PayloadEntry>& payloads,
   NpzWriter writer(npz_path, compress ? NpzWriter::CompressionMode::Deflated
                                       : NpzWriter::CompressionMode::Stored);
   for (const auto& payload : payloads)
-    writer.addDoubleArrayFromFile(payload.name, payload.data_path,
-                                  payload.shape);
+    writer.addArrayFromFile(payload.name, payload.data_path, payload.shape,
+                            payload.descr);
   addMetadataEntries(writer);
   writer.finalize();
 }
@@ -760,8 +842,9 @@ void MPCLogger::writeNpyOutputs(const std::vector<PayloadEntry>& payloads,
   std::filesystem::create_directories(npy_dir);
 
   for (const auto& payload : payloads) {
-    NpyWriter::writeDoubleArrayFromFile(npy_dir / (payload.name + ".npy"),
-                                        payload.data_path, payload.shape);
+    NpyWriter::writeArrayFromFile(npy_dir / (payload.name + ".npy"),
+                                  payload.data_path, payload.shape,
+                                  payload.descr);
   }
 }
 
@@ -786,7 +869,7 @@ void MPCLogger::writeDataInfoFile(
     fout << "    data_file: " << payload.data_path.filename().string() << "\n";
     fout << "    header_file: " << payload.header_path.filename().string()
          << "\n";
-    fout << "    dtype: float64\n";
+    fout << "    dtype: " << dtypeName(payload.descr) << "\n";
     fout << "    shape: " << makeShapeString(payload.shape) << "\n";
     fout << "    endianness: little\n";
     fout << "    fortran_order: false\n";
@@ -813,7 +896,8 @@ void MPCLogger::writeStagingInfoFile(
                              + staging_info_path.string());
   }
 
-  // each `<name>.bin` holds float64 rows of row_shape, one per logged step
+  // each `<name>.bin` holds rows of row_shape, one per logged step, of the
+  // payload's dtype (float64 unless listed under dtypes)
   fout << "format_version: 1\n";
   fout << "mode: " << loggingModeToString(logging_mode_) << "\n";
   fout << "save_name: " << formatString(save_name_) << "\n";
@@ -823,6 +907,10 @@ void MPCLogger::writeStagingInfoFile(
          << makeShapeString({payload.shape.begin() + 1, payload.shape.end()})
          << "\n";
   }
+  fout << "dtypes:\n";
+  for (const auto& payload : payloads)
+    if (payload.descr != "<f8")
+      fout << "  " << payload.name << ": " << dtypeName(payload.descr) << "\n";
 
   fout.close();
   if (!fout) {
@@ -887,11 +975,28 @@ void MPCLogger::writeStep(double t)
                            sizeof(double));
   prepare_time_bin_.write(reinterpret_cast<const char*>(&prepare_time_),
                           sizeof(double));
+  status_bin_.write(reinterpret_cast<const char*>(&status_),
+                    sizeof(std::int64_t));
+  iterations_bin_.write(reinterpret_cast<const char*>(&iterations_),
+                        sizeof(std::int64_t));
   writeBinary(states_bin_, states_out_buf_);
   writeBinary(inputs_bin_, inputs_out_buf_);
   writeBinary(ref_states_bin_, ref_states_out_buf_);
   if (log_ref_inputs_)
     writeBinary(ref_inputs_bin_, ref_inputs_out_buf_);
+  if (num_outputs_ > 0) {
+    writeBinary(outputs_bin_, outputs_out_buf_);
+    writeBinary(ref_outputs_bin_, ref_outputs_out_buf_);
+  }
+  for (Stream& s : streams_) {
+    if (s.type == StreamType::Int64)
+      s.bin.write(reinterpret_cast<const char*>(s.int_values.data()),
+                  static_cast<std::streamsize>(s.int_values.size()
+                                               * sizeof(std::int64_t)));
+    else
+      writeBinary(s.bin, s.values);
+    s.set = false;
+  }
   ++num_logged_steps_;
 }
 

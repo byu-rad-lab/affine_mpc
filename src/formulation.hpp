@@ -16,26 +16,47 @@
 namespace affine_mpc::detail {
 
 /// A contiguous block of constraint rows.
-struct RowBlock
+struct ConstraintBlock
 {
   int offset{0};
-  int rows{0};
+  int size{0};
 };
 
 /**
- * The entries of Ad and Bd that the sparse formulation tracks in its dynamics
- * rows, as column-major indices into each matrix, or every entry (`full`).
- * Model values outside the tracked entries must be zero.
+ * The entries the sparse formulation tracks beyond its fixed pattern.
+ *
+ * Of the model matrices Ad, Bd and the output matrices C, D (the output
+ * cost): column-major indices into each matrix, or every entry (`full`), as
+ * chosen by ModelSparsity. Values outside the tracked entries must be zero. A
+ * time-varying model has one entry set per matrix, applied to every step (the
+ * indices are into one step's matrix).
+ *
+ * Of the terminal state block of P above its diagonal: all of it
+ * (`terminal_full`) or none, from the values at initialization whatever the
+ * ModelSparsity (see trackTerminalFor()). Without it, Q_f and the terminal
+ * output cost's C_T^T diag(W_f) C_T must be diagonal.
  */
-struct ModelEntries
+struct TrackedEntries
 {
-  bool Ad_full{true}, Bd_full{true};
-  std::vector<Eigen::Index> Ad, Bd; ///< sorted, used when not full
+  bool Ad_full{true}, Bd_full{true}, C_full{true}, D_full{true};
+  bool terminal_full{true};
+  std::vector<Eigen::Index> Ad, Bd, C, D; ///< sorted, used when not full
 
-  /// Every entry of both matrices.
-  static ModelEntries all() { return {}; }
-  /// The nonzero entries of d.Ad and d.Bd (full when a matrix has no zero).
-  static ModelEntries nonzerosOf(const MPCData& d);
+  /// Every entry of every matrix.
+  static TrackedEntries all() { return {}; }
+  /// The nonzero entries of d.Ad, d.Bd, d.C, and d.D (full when a matrix has
+  /// no zero); for a time-varying model, the union of every step's nonzero
+  /// entries. The terminal block is set by trackTerminalFor().
+  static TrackedEntries nonzerosOf(const MPCData& d);
+  /// Track the terminal block only when it can be nonzero: a dense d.Qf, or an
+  /// output row with two tracked entries of C (so C_T^T diag(W_f) C_T can be
+  /// dense). Untracked, a diagonal Q_f costs OSQP no fill in the x_T block.
+  void trackTerminalFor(const MPCData& d);
+  /// Whether every matrix and the terminal block are full.
+  bool allFull() const noexcept
+  {
+    return Ad_full && Bd_full && C_full && D_full && terminal_full;
+  }
 };
 
 /// A contiguous block of QP variables.
@@ -91,10 +112,11 @@ private:
 /// Constraint rows H x_k for the predicted states x_k,
 /// k = first_step, ..., first_step + num_steps - 1 (1 <= k <= T), H.rows()
 /// rows per step in step order from block.offset. Returned by
-/// FormulationImpl::declareStateRows() and passed back to write the rows.
-struct StateRows
+/// FormulationImpl::declareStateConstraints() and passed back to write the
+/// rows.
+struct StateConstraints
 {
-  RowBlock block;
+  ConstraintBlock block;
   int first_step{1};
   int num_steps{0};
   QPEntries* entries{nullptr}; // the formulation's entries, if it declares any
@@ -116,10 +138,10 @@ public:
     num_variables_ += count;
     return block;
   }
-  RowBlock addRows(int rows)
+  ConstraintBlock addConstraints(int count)
   {
-    const RowBlock block{num_rows_, rows};
-    num_rows_ += rows;
+    const ConstraintBlock block{num_constraints_, count};
+    num_constraints_ += count;
     return block;
   }
   /// Register entries of P that a writer declared (it keeps them at a stable
@@ -128,7 +150,7 @@ public:
   /// Register entries of A (as declareP()).
   void declareA(QPEntries& entries) { A_entries_.push_back(&entries); }
   int numVariables() const noexcept { return num_variables_; }
-  int numRows() const noexcept { return num_rows_; }
+  int numConstraints() const noexcept { return num_constraints_; }
   const std::vector<QPEntries*>& entriesP() const noexcept
   {
     return P_entries_;
@@ -140,7 +162,7 @@ public:
 
 private:
   int num_variables_;
-  int num_rows_{0};
+  int num_constraints_{0};
   std::vector<QPEntries*> P_entries_, A_entries_;
 };
 
@@ -173,9 +195,9 @@ public:
   void declareExtraVariables(const VarBlock& extra, QPLayout& layout);
   /// Declare the formulation's own constraint rows (the first rows of A) and
   /// the entries of P and A it writes by position.
-  virtual RowBlock declare(QPLayout& layout) = 0;
+  virtual ConstraintBlock declare(QPLayout& layout) = 0;
   /// Write the parts of the own rows that never change (after allocation).
-  virtual void writeConstantRows() {}
+  virtual void writeConstantConstraints() {}
 
   /// Categories that change the map from z to the states' matrix part (terms
   /// on states add them to their matrix and vector dependencies).
@@ -196,12 +218,10 @@ public:
   /// Whether updateX0() writes bounds (those are then sent at every solve).
   virtual bool updateX0WritesBounds() const noexcept = 0;
 
-  /// Whether the model is zero outside the entries the formulation tracks
-  /// (for debugging; formulations that track every entry return true).
-  virtual bool modelWithinTrackedEntries(const MPCData& /*d*/) const
-  {
-    return true;
-  }
+  /// Whether the model and Q_f are zero outside the entries the formulation
+  /// tracks (see TrackedEntries; for debugging, and formulations that track
+  /// every entry return true).
+  virtual bool withinTrackedEntries(const MPCData& /*d*/) const { return true; }
 
   /// Predicted states x = (x_1, ..., x_T) for the QP solution z.
   virtual void
@@ -246,13 +266,29 @@ public:
   }
 
   /// Matrix part of 1/2 sum_k (x_k - r_k)^T Q_k (x_k - r_k), Q diagonal and
-  /// stacked over the horizon.
+  /// stacked over the horizon. Q is zero before entry `first` (a hint that
+  /// lets the condensed formulation skip those rows).
   virtual void
-  addStateQuadraticMatrix(const Eigen::Ref<const Eigen::VectorXd>& Q) = 0;
+  addStateQuadraticMatrix(const Eigen::Ref<const Eigen::VectorXd>& Q,
+                          Eigen::Index first = 0) = 0;
   /// Vector part of the same cost, with the stacked references r.
   virtual void
   addStateQuadraticVector(const Eigen::Ref<const Eigen::VectorXd>& Q,
-                          const Eigen::Ref<const Eigen::VectorXd>& r) = 0;
+                          const Eigen::Ref<const Eigen::VectorXd>& r,
+                          Eigen::Index first = 0) = 0;
+  /// Declare the linear state cost (once, before addStateLinear()).
+  virtual void declareStateLinear() {}
+  /// g^T x on the predicted states, g stacked over the horizon.
+  virtual void addStateLinear(const Eigen::Ref<const Eigen::VectorXd>& g) = 0;
+  /// Matrix part of 1/2 (x_T - r_T)^T Q_o (x_T - r_T) on the terminal state,
+  /// Q_o symmetric with a zero diagonal (the off-diagonal part of a dense
+  /// terminal weight, whose diagonal is in addStateQuadraticMatrix()).
+  virtual void addTerminalStateQuadraticMatrix(
+      const Eigen::Ref<const Eigen::MatrixXd>& Q_o) = 0;
+  /// Vector part of the same cost, with the terminal reference r_T.
+  virtual void addTerminalStateQuadraticVector(
+      const Eigen::Ref<const Eigen::MatrixXd>& Q_o,
+      const Eigen::Ref<const Eigen::VectorXd>& r_T) = 0;
   /// Matrix part of 1/2 (c - c_ref)^T diag(R) (c - c_ref).
   virtual void
   addControlQuadraticMatrix(const Eigen::Ref<const Eigen::VectorXd>& R) = 0;
@@ -274,25 +310,41 @@ public:
   virtual void
   addControlLinear(const Eigen::Ref<const Eigen::VectorXd>& q_c) = 0;
 
+  /// Declare the entries of the output cost
+  /// 1/2 sum_k (y_k - r_k)^T diag(W_k) (y_k - r_k), y_k = C_k x_k + D_k u_k for
+  /// k = 0, ..., T-1 (x_0 is the measured state) and y_T = C_T x_T, with
+  /// W_k = W for k < T and W_T = W_f, and p outputs (once). Without inputs
+  /// (no `use_output_feedthrough`), D is empty and declares no entries.
+  virtual void
+  declareOutputCost(QPLayout& layout, int num_outputs, bool with_inputs) = 0;
+  /// Matrix part of the output cost, from d.C(k), d.D(k) (none when d.Dy is
+  /// empty), d.W_diag, and d.Wf_diag.
+  virtual void addOutputCostMatrix(const MPCData& d) = 0;
+  /// Vector part of the output cost, with the references d.y_ref and the
+  /// measured state d.x0. Reads what the matrix part cached, so its
+  /// categories must also be the vector part's.
+  virtual void addOutputCostVector(const MPCData& d) = 0;
+
   // ---- constraint rows -----------------------------------------------------
-  /// Declare the rows H x_k of `block` for the given steps (see StateRows),
-  /// where H has the structure of `H`: a selection's fixed entries, or any
-  /// entry of a general matrix (whose nonzero entries can change). The term
-  /// keeps the result to write the rows.
-  virtual StateRows declareStateRows(QPLayout& layout,
-                                     const RowBlock& block,
-                                     const StateRowMap& H,
-                                     int first_step,
-                                     int num_steps) = 0;
+  /// Declare the rows H x_k of `block` for the given steps (see
+  /// StateConstraints), where H has the structure of `H`: a selection's fixed
+  /// entries, or any entry of a general matrix (whose nonzero entries can
+  /// change). The term keeps the result to write the rows.
+  virtual StateConstraints declareStateConstraints(QPLayout& layout,
+                                                   const ConstraintBlock& block,
+                                                   const StateRowMap& H,
+                                                   int first_step,
+                                                   int num_steps) = 0;
   /// Write H x_k in the rows (H with the declared structure). Only the
   /// formulation's own entries of the rows are assigned. Another writer of the
   /// same rows (e.g. a term's entries on the control points) zeroes its own
   /// entries first, then calls this, then adds its values: the formulation's
   /// entries may overlap the term's (condensed rows are dense on the control
   /// points) and are then assigned over the zeros.
-  virtual void setStateRows(const StateRows& rows, const StateRowMap& H) = 0;
+  virtual void setStateConstraintMatrix(const StateConstraints& constraints,
+                                        const StateRowMap& H) = 0;
   /// Bounds lo <= H x_k <= hi (lo and hi have size H.rows()) for the rows.
-  virtual void setStateBounds(const StateRows& rows,
+  virtual void setStateBounds(const StateConstraints& constraints,
                               const StateRowMap& H,
                               const Eigen::Ref<const Eigen::VectorXd>& lo,
                               const Eigen::Ref<const Eigen::VectorXd>& hi) = 0;
@@ -343,7 +395,7 @@ private:
  * x = S c + v (stacked over the horizon), where S depends on the model
  * matrices and v on the model, its offset, and x0.
  */
-class CondensedFormulation final : public FormulationImpl
+class CondensedFormulation : public FormulationImpl
 {
 public:
   CondensedFormulation(int state_dim,
@@ -351,7 +403,7 @@ public:
                        QP& qp);
 
   int numVariables() const noexcept override { return nc_; }
-  RowBlock declare(QPLayout&) override { return {}; }
+  ConstraintBlock declare(QPLayout&) override { return {}; }
 
   DataChangeSet stateMatrixDependsOn() const noexcept override
   {
@@ -368,11 +420,18 @@ public:
   predictStates(const Eigen::Ref<const Eigen::VectorXd>& z,
                 Eigen::Ref<Eigen::VectorXd> x_traj) const noexcept override;
 
-  void
-  addStateQuadraticMatrix(const Eigen::Ref<const Eigen::VectorXd>& Q) override;
-  void
-  addStateQuadraticVector(const Eigen::Ref<const Eigen::VectorXd>& Q,
-                          const Eigen::Ref<const Eigen::VectorXd>& r) override;
+  void addStateQuadraticMatrix(const Eigen::Ref<const Eigen::VectorXd>& Q,
+                               Eigen::Index first) override;
+  void addStateQuadraticVector(const Eigen::Ref<const Eigen::VectorXd>& Q,
+                               const Eigen::Ref<const Eigen::VectorXd>& r,
+                               Eigen::Index first) override;
+  void declareStateLinear() override;
+  void addStateLinear(const Eigen::Ref<const Eigen::VectorXd>& g) override;
+  void addTerminalStateQuadraticMatrix(
+      const Eigen::Ref<const Eigen::MatrixXd>& Q_o) override;
+  void addTerminalStateQuadraticVector(
+      const Eigen::Ref<const Eigen::MatrixXd>& Q_o,
+      const Eigen::Ref<const Eigen::VectorXd>& r_T) override;
   void addControlQuadraticMatrix(
       const Eigen::Ref<const Eigen::VectorXd>& R) override;
   void addControlQuadraticVector(
@@ -383,14 +442,20 @@ public:
   addControlMatrix(QPEntries& entries,
                    const Eigen::Ref<const Eigen::VectorXd>& values) override;
   void addControlLinear(const Eigen::Ref<const Eigen::VectorXd>& q_c) override;
+  void declareOutputCost(QPLayout& layout,
+                         int num_outputs,
+                         bool with_inputs) override;
+  void addOutputCostMatrix(const MPCData& d) override;
+  void addOutputCostVector(const MPCData& d) override;
 
-  StateRows declareStateRows(QPLayout& layout,
-                             const RowBlock& block,
-                             const StateRowMap& H,
-                             int first_step,
-                             int num_steps) override;
-  void setStateRows(const StateRows& rows, const StateRowMap& H) override;
-  void setStateBounds(const StateRows& rows,
+  StateConstraints declareStateConstraints(QPLayout& layout,
+                                           const ConstraintBlock& block,
+                                           const StateRowMap& H,
+                                           int first_step,
+                                           int num_steps) override;
+  void setStateConstraintMatrix(const StateConstraints& constraints,
+                                const StateRowMap& H) override;
+  void setStateBounds(const StateConstraints& constraints,
                       const StateRowMap& H,
                       const Eigen::Ref<const Eigen::VectorXd>& lo,
                       const Eigen::Ref<const Eigen::VectorXd>& hi) override;
@@ -407,7 +472,7 @@ public:
   };
   StateCostProduct stateCostProduct() const noexcept { return product_; }
 
-private:
+protected:
   // the formulation's own block of P (q): all of it without extra variables
   auto ownP() { return qp_.P.topLeftCorner(nc_, nc_); }
   auto ownQ() { return qp_.q.head(nc_); }
@@ -428,6 +493,10 @@ private:
   Eigen::VectorXd v_;
   Eigen::MatrixXd weighted_S_;         // diag(Q) S, avoids a temp for P
   Eigen::VectorXd weighted_state_err_; // diag(Q) (v - r), avoids a temp
+  // Q_o S_T (S_T: the rows of S for x_T), v_T - r_T, and Q_o (v_T - r_T), for
+  // a dense terminal weight
+  Eigen::MatrixXd weighted_S_T_;
+  Eigen::VectorXd terminal_err_, weighted_terminal_err_;
   // The first row of S that can be nonzero in each column (the first row of
   // the first step whose state the column's control point affects)
   const std::vector<int> band_rows_;
@@ -438,26 +507,58 @@ private:
   // a control point matrix scattered from its entries (zero elsewhere), sized
   // by declareControlMatrix()
   Eigen::MatrixXd P_c_;
+  // The linear state cost S^T g (declareStateLinear()), cached with its g
+  // and recomputed only when S or g changes: the condensed q is rebuilt on
+  // every x0, but S^T g does not depend on x0
+  Eigen::VectorXd state_linear_g_, state_linear_q_;
+  bool state_linear_valid_{false};
+  // The output cost, sized by declareOutputCost(): M (p (T + 1) x nc) with
+  // rows y_k - (C v_k) = (C S_k + D Psi_k) c (k = 0: D Psi_0 c; k = T: no D),
+  // diag(W) M, W stacked over the horizon (W_f last), and the weighted output
+  // errors. M is banded like S: the leading output_cols_[k] columns of the
+  // rows of y_k can be nonzero, and output_rows_[j] is the first row of M
+  // that can be nonzero in column j.
+  Eigen::MatrixXd M_, weighted_M_;
+  Eigen::VectorXd W_bar_, output_err_;
+  std::vector<int> output_cols_, output_rows_;
+};
+
+/**
+ * Condensed with a model (ModelVariation::TimeVarying) or an offset
+ * (TimeVaryingOffset) per step: S_k = A_k S_{k-1} + B_k W_k and
+ * v_k = A_k v_{k-1} + w_k. A class of its own, so the time-invariant
+ * formulation's update passes stay as they are.
+ */
+class TimeVaryingCondensedFormulation final : public CondensedFormulation
+{
+public:
+  using CondensedFormulation::CondensedFormulation;
+  Update update(DataChangeSet changes, const MPCData& d) override;
+  void updateX0(const MPCData& d) override;
+
+private:
+  void updateSVarying(const MPCData& d);
+  void updateVVarying(const MPCData& d);
 };
 
 /**
  * Sparse: z = (c, x), and the model is kept as equality rows
  * x_{k+1} = Ad x_k + Bd u_k + wd, the formulation's own rows.
  *
- * The dynamics rows declare the tracked entries of Ad and Bd (ModelEntries)
+ * The dynamics rows declare the tracked entries of Ad and Bd (TrackedEntries)
  * at every step: full blocks, or only the listed entries.
  */
-class SparseFormulation final : public FormulationImpl
+class SparseFormulation : public FormulationImpl
 {
 public:
   SparseFormulation(int state_dim,
                     const VectorParameterization& input_param,
-                    const ModelEntries& model_entries,
+                    const TrackedEntries& tracked_entries,
                     QP& qp);
 
   int numVariables() const noexcept override { return nc_ + nx_; }
-  RowBlock declare(QPLayout& layout) override;
-  void writeConstantRows() override;
+  ConstraintBlock declare(QPLayout& layout) override;
+  void writeConstantConstraints() override;
 
   DataChangeSet stateMatrixDependsOn() const noexcept override { return {}; }
   DataChangeSet stateOffsetDependsOn() const noexcept override { return {}; }
@@ -467,13 +568,19 @@ public:
   void
   predictStates(const Eigen::Ref<const Eigen::VectorXd>& z,
                 Eigen::Ref<Eigen::VectorXd> x_traj) const noexcept override;
-  bool modelWithinTrackedEntries(const MPCData& d) const override;
+  bool withinTrackedEntries(const MPCData& d) const override;
 
-  void
-  addStateQuadraticMatrix(const Eigen::Ref<const Eigen::VectorXd>& Q) override;
-  void
-  addStateQuadraticVector(const Eigen::Ref<const Eigen::VectorXd>& Q,
-                          const Eigen::Ref<const Eigen::VectorXd>& r) override;
+  void addStateQuadraticMatrix(const Eigen::Ref<const Eigen::VectorXd>& Q,
+                               Eigen::Index first) override;
+  void addStateQuadraticVector(const Eigen::Ref<const Eigen::VectorXd>& Q,
+                               const Eigen::Ref<const Eigen::VectorXd>& r,
+                               Eigen::Index first) override;
+  void addStateLinear(const Eigen::Ref<const Eigen::VectorXd>& g) override;
+  void addTerminalStateQuadraticMatrix(
+      const Eigen::Ref<const Eigen::MatrixXd>& Q_o) override;
+  void addTerminalStateQuadraticVector(
+      const Eigen::Ref<const Eigen::MatrixXd>& Q_o,
+      const Eigen::Ref<const Eigen::VectorXd>& r_T) override;
   void addControlQuadraticMatrix(
       const Eigen::Ref<const Eigen::VectorXd>& R) override;
   void addControlQuadraticVector(
@@ -484,23 +591,44 @@ public:
   addControlMatrix(QPEntries& entries,
                    const Eigen::Ref<const Eigen::VectorXd>& values) override;
   void addControlLinear(const Eigen::Ref<const Eigen::VectorXd>& q_c) override;
+  void declareOutputCost(QPLayout& layout,
+                         int num_outputs,
+                         bool with_inputs) override;
+  void addOutputCostMatrix(const MPCData& d) override;
+  void addOutputCostVector(const MPCData& d) override;
 
-  StateRows declareStateRows(QPLayout& layout,
-                             const RowBlock& block,
-                             const StateRowMap& H,
-                             int first_step,
-                             int num_steps) override;
-  void setStateRows(const StateRows& rows, const StateRowMap& H) override;
-  void setStateBounds(const StateRows& rows,
+  StateConstraints declareStateConstraints(QPLayout& layout,
+                                           const ConstraintBlock& block,
+                                           const StateRowMap& H,
+                                           int first_step,
+                                           int num_steps) override;
+  void setStateConstraintMatrix(const StateConstraints& constraints,
+                                const StateRowMap& H) override;
+  void setStateBounds(const StateConstraints& constraints,
                       const StateRowMap& H,
                       const Eigen::Ref<const Eigen::VectorXd>& lo,
                       const Eigen::Ref<const Eigen::VectorXd>& hi) override;
 
-private:
-  void beginOwnCostMatrix() override { P_ctrl_.stale = P_state_.stale = true; }
+protected:
+  void beginOwnCostMatrix() override
+  {
+    P_ctrl_.stale = P_state_.stale = P_terminal_.stale = P_cross_.stale = true;
+  }
+  // Prepare a write into the state block of P, whose entries are the diagonal
+  // and the output cost's blocks: a stale block zeroes the sets other than
+  // `own` (assigned by the caller) first
+  void startStateBlockWrite(const QPEntries& own);
   void endOwnCostMatrix() override;
   void beginOwnCostVector() override { q_ctrl_.stale = q_state_.stale = true; }
+  // The entries of C^T W C, D^T W C, and D^T W D that can be nonzero for any
+  // W: (i, j) when some output has both column i and column j of the tracked
+  // entries of C (or D) (declareOutputCost())
+  using Mask = Eigen::Matrix<bool, Eigen::Dynamic, Eigen::Dynamic>;
+  Mask xx_mask_, ux_mask_, uu_mask_;
   void endOwnCostVector() override;
+  // Add the part above the diagonal of G (n x n) to the terminal state block
+  // of P (the terminal state and output costs)
+  void addTerminalUpper(const Eigen::Ref<const Eigen::MatrixXd>& G);
   // dynamics blocks of A (Bd times the basis weights, and Ad)
   void setDynamicsMatrixBlocks(const MPCData& d);
   // Declare a rows x cols block at (row, col): every entry, or only the
@@ -531,19 +659,55 @@ private:
     }
   };
 
-  // The state cost only has diagonal entries in P, so the cost parts are the
-  // control point block of P (its declared entries), the state block of P's
-  // diagonal, and the two blocks of q.
-  CostPart P_ctrl_, P_state_, q_ctrl_, q_state_;
+  // The cost parts are the control point block of P (its declared entries),
+  // the state block of P (its diagonal, and the output cost's blocks), the
+  // terminal state block of P above the diagonal (a dense terminal weight),
+  // the output cost's control point and state block, and the two blocks of q.
+  CostPart P_ctrl_, P_state_, P_terminal_, P_cross_, q_ctrl_, q_state_;
   ControlEntries P_ctrl_entries_;
   QPEntries P_state_entries_; // the state block of P's diagonal
+  // The output cost (declareOutputCost()): the upper triangle of each x_k
+  // block (k = 1, ..., T-1) and the diagonal of the x_T block (the terminal
+  // output, whose entries above the diagonal are P_terminal_entries_), the
+  // control point and x_k blocks of the inputs
+  // of step k, and the control point block (both triangles, each pair once),
+  // on the masks of the tracked entries of C and D (the same at every step).
+  // Its values: C_k^T diag(W) C_k, D_k^T diag(W) C_k, D_k^T diag(W) D_k (once
+  // when every step shares C and D), the control point matrix scattered
+  // densely, and q's control point part.
+  QPEntries P_output_state_, P_output_cross_, P_output_ctrl_;
+  Eigen::MatrixXd WC_, WD_, G_xx_, G_ux_, G_uu_, P_output_c_;
+  Eigen::VectorXd P_output_ctrl_values_, output_q_c_, output_r_weighted_;
+  // the terminal state block of P above the diagonal, column by column,
+  // declared only when it can be nonzero at initialization (see
+  // TrackedEntries::trackTerminalFor())
+  QPEntries P_terminal_entries_;
   // The dynamics rows: Bd times the basis weights (an n x m block per step and
   // band entry), Ad on x_k (n x n per step k >= 1), and -x_{k+1}
   QPEntries Bd_entries_, Ad_entries_, minus_I_entries_;
   // the tracked entries of Ad and Bd (full blocks, or the listed entries)
-  const ModelEntries model_entries_;
-  // the entries of the state rows (one set per declareStateRows())
-  std::vector<std::unique_ptr<QPEntries>> state_rows_;
+  const TrackedEntries tracked_entries_;
+  // the entries of the state rows (one set per declareStateConstraints())
+  std::vector<std::unique_ptr<QPEntries>> state_constraint_entries_;
+};
+
+/**
+ * Sparse with a model (ModelVariation::TimeVarying) or an offset
+ * (TimeVaryingOffset) per step: the dynamics rows of step k hold A_k, B_k,
+ * and w_k, with the same tracked entries at every step. A class of its own,
+ * so the time-invariant formulation's update passes stay as they are.
+ */
+class TimeVaryingSparseFormulation final : public SparseFormulation
+{
+public:
+  using SparseFormulation::SparseFormulation;
+  Update update(DataChangeSet changes, const MPCData& d) override;
+  void updateX0(const MPCData& d) override;
+  bool withinTrackedEntries(const MPCData& d) const override;
+
+private:
+  void setVaryingDynamicsMatrixBlocks(const MPCData& d);
+  void setVaryingDynamicsOffsetBounds(const MPCData& d);
 };
 
 } // namespace affine_mpc::detail

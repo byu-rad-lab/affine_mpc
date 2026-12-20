@@ -64,9 +64,12 @@ private:
     for (const ampc::detail::QPEntries* entries : sets)
       for (Index i{0}; i < entries->size(); ++i)
         declared(entries->row(i), entries->col(i)) = true;
+    // P is symmetric and stored by its upper triangle, so an entry declares
+    // its mirror too
+    const bool symmetric{std::string{name} == "P"};
     for (Index j{0}; j < M.cols(); ++j)
       for (Index i{0}; i < M.rows(); ++i)
-        if (M(i, j) != 0.0 && !declared(i, j))
+        if (M(i, j) != 0.0 && !declared(i, j) && !(symmetric && declared(j, i)))
           found.push_back(std::string{name} + "(" + std::to_string(i) + ", "
                           + std::to_string(j) + ")");
   }
@@ -132,13 +135,29 @@ Case drawCase(Draw& draw)
   const ampc::InputCostMode cost_modes[]{ampc::InputCostMode::Off,
                                          ampc::InputCostMode::ControlPoints,
                                          ampc::InputCostMode::Trajectory};
+  const bool states{draw.coin()};
+  o.use_linear_cost = draw.coin();
+  // no outputs, outputs, or outputs with a feedthrough
+  const int outputs{draw.integer(0, 2)};
+  o.state_output_cost =
+      states ? (outputs > 0 ? ampc::StateOutputCostMode::StatesAndOutputs
+                            : ampc::StateOutputCostMode::States)
+             : (outputs > 0 ? ampc::StateOutputCostMode::Outputs
+                            : ampc::StateOutputCostMode::Off);
+  o.use_output_feedthrough = outputs == 2;
+  o.num_outputs = outputs == 0 ? 0 : draw.integer(1, 3);
   o.input_cost = cost_modes[draw.integer(0, 2)];
-  o.use_input_rate_cost = draw.coin();
+  // ControlPoints needs a B-spline
+  const ampc::InputRateCostMode rate_modes[]{
+      ampc::InputRateCostMode::Off, ampc::InputRateCostMode::Trajectory,
+      c.param.type == P::Type::BSpline ? ampc::InputRateCostMode::ControlPoints
+                                       : ampc::InputRateCostMode::Trajectory};
+  o.input_rate_cost = rate_modes[draw.integer(0, 2)];
   const ampc::InputBoundMode input_modes[]{ampc::InputBoundMode::ControlPoints,
                                            ampc::InputBoundMode::Trajectory,
                                            ampc::InputBoundMode::Refined};
   o.input_bounds = input_modes[draw.integer(0, 2)];
-  o.refined_bound_interval = draw.integer(1, 4);
+  o.min_refined_intervals = draw.integer(0, 24);
   o.slew_initial_input = draw.coin();
   // ControlPoints needs a B-spline; Trajectory works for any basis
   if (draw.coin() && c.param.num_control_points > 1)
@@ -152,8 +171,10 @@ Case drawCase(Draw& draw)
     for (int i{0}; i < c.n; ++i)
       if (draw.coin())
         o.bounded_states.push_back(i);
-  o.num_general_constraints = draw.coin() ? draw.integer(1, 3) : 0;
-  o.num_terminal_constraints = draw.coin() ? draw.integer(1, 3) : 0;
+  o.num_general_constraints_hard = draw.coin() ? draw.integer(1, 3) : 0;
+  o.num_terminal_constraints_hard = draw.coin() ? draw.integer(1, 3) : 0;
+  o.num_general_constraints_soft = draw.coin() ? draw.integer(1, 2) : 0;
+  o.num_terminal_constraints_soft = draw.coin() ? draw.integer(1, 2) : 0;
   c.num_bounded = o.bounded_states.empty()
                       ? c.n
                       : static_cast<int>(o.bounded_states.size());
@@ -178,14 +199,30 @@ void setAll(ampc::MPC& mpc,
   if (Bd_mask != nullptr)
     Bd = Bd.cwiseProduct(Bd_mask->cast<double>());
   mpc.setModelDiscrete(Ad, Bd, draw.sparse(n, 1));
-  mpc.setStateWeights(draw.weights(n), draw.weights(n));
+  if (ampc::detail::tracksStates(o.state_output_cost))
+    mpc.setStateWeights(draw.weights(n), draw.weights(n));
+  else
+    mpc.setStateWeightsTerminal(draw.weights(n));
+  if (o.use_linear_cost) {
+    mpc.setLinearCostStateTrajectory(draw.sparse(n * T, 1));
+    mpc.setLinearCostInputTrajectory(draw.sparse(m * T, 1));
+  }
+  if (const int p{o.num_outputs}; p > 0) {
+    if (o.use_output_feedthrough)
+      mpc.setOutputMatrices(draw.sparse(p, n), draw.sparse(p, m));
+    else
+      mpc.setOutputMatrices(draw.sparse(p, n));
+    mpc.setOutputWeights(draw.weights(p));
+    mpc.setOutputWeightsTerminal(draw.weights(p));
+    mpc.setReferenceOutputTrajectory(draw.sparse(p * (T + 1), 1));
+  }
   if (o.input_cost != ampc::InputCostMode::Off)
     mpc.setInputWeights(draw.weights(m));
   if (o.input_cost == ampc::InputCostMode::ControlPoints)
     mpc.setReferenceInputControlPoints(draw.sparse(nc, 1));
   if (o.input_cost == ampc::InputCostMode::Trajectory)
     mpc.setReferenceInputTrajectory(draw.sparse(m * T, 1));
-  if (o.use_input_rate_cost)
+  if (o.input_rate_cost != ampc::InputRateCostMode::Off)
     mpc.setInputRateWeights(draw.weights(m));
   mpc.setReferenceStateTrajectory(draw.sparse(n * T, 1));
   mpc.setInputLimits(VectorXd::Constant(m, -2.0), VectorXd::Constant(m, 2.0));
@@ -194,22 +231,31 @@ void setAll(ampc::MPC& mpc,
     mpc.setStateLimits(VectorXd::Constant(k, -5.0), VectorXd::Constant(k, 5.0));
   if (o.state_bounds == ampc::StateBoundMode::Soft)
     mpc.setStateBoundPenalties(draw.weights(k), draw.weights(k));
-  if (o.num_general_constraints > 0) {
-    const int p{o.num_general_constraints};
-    mpc.setGeneralConstraints(draw.sparse(p, n), draw.sparse(p, m),
-                              VectorXd::Constant(p, -3.0),
-                              VectorXd::Constant(p, 3.0));
+  if (const int p{o.num_general_constraints_hard}; p > 0)
+    mpc.setGeneralConstraintsHard(draw.sparse(p, n), draw.sparse(p, m),
+                                  VectorXd::Constant(p, -3.0),
+                                  VectorXd::Constant(p, 3.0));
+  if (const int p{o.num_general_constraints_soft}; p > 0) {
+    mpc.setGeneralConstraintsSoft(draw.sparse(p, n), draw.sparse(p, m),
+                                  VectorXd::Constant(p, -3.0),
+                                  VectorXd::Constant(p, 3.0));
+    mpc.setGeneralConstraintPenalties(draw.weights(p), draw.weights(p));
   }
-  if (o.num_terminal_constraints > 0) {
-    const int p{o.num_terminal_constraints};
-    mpc.setTerminalConstraints(draw.sparse(p, n), VectorXd::Constant(p, -3.0),
-                               VectorXd::Constant(p, 3.0));
+  if (const int p{o.num_terminal_constraints_hard}; p > 0)
+    mpc.setTerminalConstraintsHard(draw.sparse(p, n),
+                                   VectorXd::Constant(p, -3.0),
+                                   VectorXd::Constant(p, 3.0));
+  if (const int p{o.num_terminal_constraints_soft}; p > 0) {
+    mpc.setTerminalConstraintsSoft(draw.sparse(p, n),
+                                   VectorXd::Constant(p, -3.0),
+                                   VectorXd::Constant(p, 3.0));
+    mpc.setTerminalConstraintPenalties(draw.weights(p), draw.weights(p));
   }
   if (o.slew_bounds != ampc::SlewBoundMode::Off)
     mpc.setSlewRate(VectorXd::Constant(m, 0.7));
   if (o.slew_initial_input)
     mpc.setSlewRateInitial(VectorXd::Constant(m, 0.3));
-  if (o.slew_initial_input || o.use_input_rate_cost)
+  if (o.slew_initial_input || o.input_rate_cost != ampc::InputRateCostMode::Off)
     mpc.setPreviousInput(draw.sparse(m, 1));
 }
 
@@ -220,16 +266,23 @@ std::string describe(const Case& c)
                 + std::to_string(c.param.horizon_steps) + " nc"
                 + std::to_string(c.param.num_control_points) + " deg"
                 + std::to_string(c.param.degree) + " opts "};
-  s += std::to_string(static_cast<int>(o.input_cost));
-  for (const bool b : {o.use_input_rate_cost, o.slew_initial_input})
-    s += b ? '1' : '0';
+  s += "state_output_cost "
+       + std::to_string(static_cast<int>(o.state_output_cost)) + " linear "
+       + std::to_string(o.use_linear_cost) + " outputs "
+       + std::to_string(o.use_output_feedthrough) + "/"
+       + std::to_string(o.num_outputs) + " ";
+  s += std::to_string(static_cast<int>(o.input_cost))
+       + std::to_string(static_cast<int>(o.input_rate_cost))
+       + (o.slew_initial_input ? '1' : '0');
   s += " slew_bounds " + std::to_string(static_cast<int>(o.slew_bounds));
   s += " input_bounds " + std::to_string(static_cast<int>(o.input_bounds))
-       + " interval " + std::to_string(o.refined_bound_interval);
+       + " intervals " + std::to_string(o.min_refined_intervals);
   s += " state_bounds " + std::to_string(static_cast<int>(o.state_bounds));
   s += " bounded " + std::to_string(o.bounded_states.size()) + " p"
-       + std::to_string(o.num_general_constraints) + " pf"
-       + std::to_string(o.num_terminal_constraints);
+       + std::to_string(o.num_general_constraints_hard) + "+"
+       + std::to_string(o.num_general_constraints_soft) + " pf"
+       + std::to_string(o.num_terminal_constraints_hard) + "+"
+       + std::to_string(o.num_terminal_constraints_soft);
   return s;
 }
 
@@ -460,6 +513,11 @@ TEST(QPPatternTester, givenSparseInitialNonzeros_PatternIsMaskedAndSolvesMatch)
     // the representative model: every masked entry nonzero
     masked.setModelDiscrete(Ad_mask.cast<double>(), Bd_mask.cast<double>(),
                             VectorXd::Zero(c.n));
+    // and every output entry tracked (the drawn outputs change their zeros)
+    if (const int p{c.opts.num_outputs}; c.opts.use_output_feedthrough)
+      masked.setOutputMatrices(MatrixXd::Ones(p, c.n), MatrixXd::Ones(p, c.m));
+    else if (p > 0)
+      masked.setOutputMatrices(MatrixXd::Ones(p, c.n));
     if (!masked.initializeSolver()
         || !full.initializeSolver(ampc::ModelSparsity::Full))
       continue;
@@ -559,8 +617,17 @@ template <ampc::Formulation F> void checkLayoutAndQP(const Case& c, Draw& draw)
       {"control_points", c.m * c.param.num_control_points}};
   if (sparse)
     expected.push_back({"states", c.n * T});
+  // the soft and hard constraints of each family
+  const int ph{o.num_general_constraints_hard};
+  const int ps{o.num_general_constraints_soft};
+  const int pfh{o.num_terminal_constraints_hard};
+  const int pfs{o.num_terminal_constraints_soft};
   if (o.state_bounds == ampc::StateBoundMode::Soft)
     expected.push_back({"state_slacks", k});
+  if (ps > 0)
+    expected.push_back({"general_slacks", ps});
+  if (pfs > 0)
+    expected.push_back({"terminal_slacks", pfs});
   ASSERT_EQ(vars.size(), expected.size());
   for (std::size_t i{0}; i < vars.size(); ++i) {
     EXPECT_EQ(vars[i].name, expected[i].first);
@@ -585,10 +652,15 @@ template <ampc::Formulation F> void checkLayoutAndQP(const Case& c, Draw& draw)
     expected.push_back(
         {"state_bounds",
          o.state_bounds == ampc::StateBoundMode::Soft ? 2 * k * T + k : k * T});
-  if (o.num_general_constraints > 0)
-    expected.push_back({"general_constraints", o.num_general_constraints * T});
-  if (o.num_terminal_constraints > 0)
-    expected.push_back({"terminal_constraints", o.num_terminal_constraints});
+  // soft blocks: the upper rows, the lower rows, then one per slack
+  if (ph > 0)
+    expected.push_back({"general_constraints", ph * T});
+  if (ps > 0)
+    expected.push_back({"soft_general_constraints", 2 * ps * T + ps});
+  if (pfh > 0)
+    expected.push_back({"terminal_constraints", pfh});
+  if (pfs > 0)
+    expected.push_back({"soft_terminal_constraints", 3 * pfs});
   ASSERT_EQ(rows.size(), expected.size());
   for (std::size_t i{0}; i < rows.size(); ++i) {
     EXPECT_EQ(rows[i].name, expected[i].first);
@@ -666,7 +738,10 @@ template <ampc::Formulation F> void checkAssemble(unsigned seed)
   VectorXd ctrl_a{c.m * c.param.num_control_points}, ctrl_b{ctrl_a.size()};
   a.getInputControlPoints(ctrl_a);
   b.getInputControlPoints(ctrl_b);
-  EXPECT_TRUE(expectEigenNear(ctrl_a, ctrl_b, 0.0));
+  if (ampc::detail::hasSolution(status_a))
+    EXPECT_TRUE(expectEigenNear(ctrl_a, ctrl_b, 0.0));
+  else // NaN
+    EXPECT_TRUE(ctrl_a.array().isNaN().all() && ctrl_b.array().isNaN().all());
   // a failed update stops solve() before it writes x0, so each QP keeps the x0
   // parts last written (a's from assembleQP(), b's from initializeSolver())
   if (status_a != ampc::SolveStatus::UpdateFailed) {
@@ -699,18 +774,19 @@ namespace {
 // Mass-spring-damper with every constraint kind (hard state bounds)
 const ampc::Options constrained_msd_opts{
     .input_cost = ampc::InputCostMode::ControlPoints,
-    .use_input_rate_cost = true,
+    .input_rate_cost = ampc::InputRateCostMode::Trajectory,
     .slew_initial_input = true,
     .slew_bounds = ampc::SlewBoundMode::ControlPoints,
     .state_bounds = ampc::StateBoundMode::Hard,
-    .num_general_constraints = 1,
-    .num_terminal_constraints = 1};
+    .num_general_constraints_hard = 1,
+    .num_terminal_constraints_hard = 1};
 
 void setConstrainedMsd(ampc::MPC& mpc)
 {
   mpc.setModelContinuous2Discrete(Matrix2d{{0, 1}, {-0.6, -0.1}},
                                   Vector2d{0, 0.2}, Vector2d::Zero(), 0.1);
-  mpc.setWeights(Vector2d{1, 0.1}, Matrix<double, 1, 1>{1e-3});
+  mpc.setStateWeights(Vector2d{1, 0.1});
+  mpc.setInputWeights(Matrix<double, 1, 1>{1e-3});
   mpc.setInputRateWeights(Matrix<double, 1, 1>{1e-2});
   mpc.setReferenceState(Vector2d{1, 0});
   mpc.setReferenceInput(Matrix<double, 1, 1>{3});
@@ -719,10 +795,11 @@ void setConstrainedMsd(ampc::MPC& mpc)
   mpc.setSlewRateInitial(Matrix<double, 1, 1>{1});
   mpc.setPreviousInput(Matrix<double, 1, 1>{0});
   mpc.setStateLimits(Vector2d{-2, -2}, Vector2d{2, 2});
-  mpc.setGeneralConstraints(RowVector2d{1, 1}, Matrix<double, 1, 1>{0.1},
-                            Matrix<double, 1, 1>{-3}, Matrix<double, 1, 1>{3});
-  mpc.setTerminalConstraints(RowVector2d{1, 0}, Matrix<double, 1, 1>{-2},
-                             Matrix<double, 1, 1>{2});
+  mpc.setGeneralConstraintsHard(RowVector2d{1, 1}, Matrix<double, 1, 1>{0.1},
+                                Matrix<double, 1, 1>{-3},
+                                Matrix<double, 1, 1>{3});
+  mpc.setTerminalConstraintsHard(RowVector2d{1, 0}, Matrix<double, 1, 1>{-2},
+                                 Matrix<double, 1, 1>{2});
 }
 
 template <ampc::Formulation F> void checkSolutionAgainstQP()

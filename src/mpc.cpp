@@ -1,12 +1,14 @@
 #include "affine_mpc/mpc.hpp"
 
 #include <Eigen/Core>
+#include <Eigen/Eigenvalues>
 #include <Eigen/SparseCore>
 #include <algorithm>
 #include <cassert>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -64,19 +66,40 @@ const Options& validateOptions(const Options& opts,
           "increasing state indices in [0, state_dim).");
     previous = i;
   }
-  if (opts.refined_bound_interval < 1)
+  if (opts.num_outputs < 0
+      || (opts.num_outputs > 0)
+             != detail::tracksOutputs(opts.state_output_cost))
     throw std::invalid_argument(
-        "[MPC::validateOptions] refined_bound_interval must be positive.");
-  if (opts.num_general_constraints < 0 || opts.num_terminal_constraints < 0)
+        "[MPC::validateOptions] num_outputs must be positive exactly when the "
+        "outputs are tracked (state_output_cost is Outputs or "
+        "StatesAndOutputs) and zero otherwise.");
+  if (opts.use_output_feedthrough
+      && !detail::tracksOutputs(opts.state_output_cost))
     throw std::invalid_argument(
-        "[MPC::validateOptions] num_general_constraints and "
-        "num_terminal_constraints must be non-negative.");
+        "[MPC::validateOptions] use_output_feedthrough requires tracked "
+        "outputs (state_output_cost is Outputs or StatesAndOutputs).");
+  if (opts.min_refined_intervals < 0)
+    throw std::invalid_argument(
+        "[MPC::validateOptions] min_refined_intervals must not be negative.");
+  if (opts.num_general_constraints_hard < 0
+      || opts.num_general_constraints_soft < 0
+      || opts.num_terminal_constraints_hard < 0
+      || opts.num_terminal_constraints_soft < 0)
+    throw std::invalid_argument(
+        "[MPC::validateOptions] The numbers of general and terminal "
+        "constraints must be non-negative.");
   if (opts.slew_bounds == SlewBoundMode::ControlPoints
       && param.type != Parameterization::Type::BSpline)
     throw std::invalid_argument(
         "[MPC::validateOptions] SlewBoundMode::ControlPoints requires a "
         "B-spline parameterization: differences of custom basis coefficients "
         "do not bound input changes (use SlewBoundMode::Trajectory).");
+  if (opts.input_rate_cost == InputRateCostMode::ControlPoints
+      && param.type != Parameterization::Type::BSpline)
+    throw std::invalid_argument(
+        "[MPC::validateOptions] InputRateCostMode::ControlPoints requires a "
+        "B-spline parameterization: differences of custom basis coefficients "
+        "are not input changes (use InputRateCostMode::Trajectory).");
   return opts;
 }
 
@@ -91,6 +114,26 @@ void validateSize(Index size,
     throw std::invalid_argument(std::string{"[MPC::"} + func + "] " + name
                                 + " must have size " + std::to_string(expected)
                                 + ", got " + std::to_string(size) + ".");
+}
+
+// Weights and penalties: finite and non-negative (a NaN fails both)
+bool isWeight(const Ref<const VectorXd>& w)
+{
+  return w.allFinite() && (w.array() >= 0.0).all();
+}
+
+// Penalties of soft limits or constraints: `size` each, weights
+void validatePenalties(const Ref<const VectorXd>& l1,
+                       const Ref<const VectorXd>& l2,
+                       const Index size,
+                       const char* func)
+{
+  validateSize(l1.size(), size, func, "l1");
+  validateSize(l2.size(), size, func, "l2");
+  if (!isWeight(l1) || !isWeight(l2))
+    throw std::invalid_argument(std::string{"[MPC::"} + func
+                                + "] Penalties must be finite and "
+                                  "non-negative.");
 }
 
 void validateShape(const Ref<const MatrixXd>& mat,
@@ -171,6 +214,114 @@ Map<VectorXd> stackedOutput(Ref<MatrixXd> dst,
   return {dst.data(), dim * steps};
 }
 
+// Checks a terminal state weight given as its diagonal (n x 1) or in full
+// (n x n). Only one with off-diagonal entries needs the symmetry and
+// eigenvalue checks, which allocate.
+void validateTerminalWeight(const Ref<const MatrixXd>& Qf,
+                            const Index n,
+                            const char* func)
+{
+  const bool is_vector{Qf.rows() == n && Qf.cols() == 1};
+  if (!is_vector && (Qf.rows() != n || Qf.cols() != n))
+    throw std::invalid_argument(std::string{"[MPC::"} + func + "] Qf must be "
+                                + std::to_string(n) + "x1 (its diagonal) or "
+                                + std::to_string(n) + "x" + std::to_string(n)
+                                + ", got " + std::to_string(Qf.rows()) + "x"
+                                + std::to_string(Qf.cols()) + ".");
+  if (!Qf.allFinite())
+    throw std::invalid_argument(std::string{"[MPC::"} + func
+                                + "] Qf must be finite.");
+  if (is_vector || Qf.isDiagonal(0.0)) {
+    if ((is_vector ? Qf.col(0).minCoeff() : Qf.diagonal().minCoeff()) < 0.0)
+      throw std::invalid_argument(std::string{"[MPC::"} + func
+                                  + "] Qf must have a non-negative diagonal.");
+    return;
+  }
+  const double scale{Qf.cwiseAbs().maxCoeff()};
+  if ((Qf - Qf.transpose()).cwiseAbs().maxCoeff() > 1e-10 * scale)
+    throw std::invalid_argument(std::string{"[MPC::"} + func
+                                + "] Qf must be symmetric.");
+  // rounding can leave a positive semidefinite Qf (e.g. a computed one) with
+  // slightly negative eigenvalues
+  const double tol{100.0 * n * std::numeric_limits<double>::epsilon() * scale};
+  const SelfAdjointEigenSolver<MatrixXd> eig{0.5 * (Qf + Qf.transpose()),
+                                             EigenvaluesOnly};
+  if (eig.info() != Success || eig.eigenvalues().minCoeff() < -tol)
+    throw std::invalid_argument(std::string{"[MPC::"} + func
+                                + "] Qf must be positive semidefinite.");
+}
+
+// Stores a terminal state weight checked by validateTerminalWeight() as the
+// full matrix, without allocating: its symmetric part, which is exactly a
+// diagonal Qf, with diagonal entries that rounding left slightly negative
+// (within the eigenvalue check's tolerance) clamped to zero.
+void storeTerminalWeight(const Ref<const MatrixXd>& Qf, MatrixXd& dst)
+{
+  if (Qf.cols() == 1)
+    dst = Qf.col(0).asDiagonal();
+  else {
+    dst = 0.5 * (Qf + Qf.transpose());
+    dst.diagonal() = dst.diagonal().cwiseMax(0.0);
+  }
+}
+
+// Validate and store general constraints; returns whether Hx or Hu changed
+bool setGeneralConstraintData(detail::GeneralConstraintData& c,
+                              const Ref<const MatrixXd>& Hx,
+                              const Ref<const MatrixXd>& Hu,
+                              const Ref<const VectorXd>& h_min,
+                              const Ref<const VectorXd>& h_max,
+                              const char* func)
+{
+  const Index p{c.Hx.rows()};
+  validateShape(Hx, p, c.Hx.cols(), func, "Hx");
+  validateShape(Hu, p, c.Hu.cols(), func, "Hu");
+  validateSize(h_min.size(), p, func, "h_min");
+  validateSize(h_max.size(), p, func, "h_max");
+  if ((h_min.array() > h_max.array()).any())
+    throw std::invalid_argument(std::string{"[MPC::"} + func
+                                + "] h_min cannot be greater than h_max.");
+  c.h_min = h_min;
+  c.h_max = h_max;
+  // new matrices refactor, so only report them when they changed
+  if (c.Hx == Hx && c.Hu == Hu)
+    return false;
+  c.Hx = Hx;
+  c.Hu = Hu;
+  return true;
+}
+
+// Validate and store terminal constraints; returns whether Hf changed
+bool setTerminalConstraintData(detail::TerminalConstraintData& c,
+                               const Ref<const MatrixXd>& Hf,
+                               const Ref<const VectorXd>& hf_min,
+                               const Ref<const VectorXd>& hf_max,
+                               const char* func)
+{
+  const Index p{c.Hf.rows()};
+  validateShape(Hf, p, c.Hf.cols(), func, "Hf");
+  validateSize(hf_min.size(), p, func, "hf_min");
+  validateSize(hf_max.size(), p, func, "hf_max");
+  if ((hf_min.array() > hf_max.array()).any())
+    throw std::invalid_argument(std::string{"[MPC::"} + func
+                                + "] hf_min cannot be greater than hf_max.");
+  c.hf_min = hf_min;
+  c.hf_max = hf_max;
+  if (c.Hf == Hf)
+    return false;
+  c.Hf = Hf;
+  return true;
+}
+
+// Throw if the constraints a setter or getter names are not enabled
+void requireConstraints(const int count, const char* func, const char* option)
+{
+  if (count == 0)
+    throw std::logic_error(std::string{"[MPC::"} + func
+                           + "] Constraints are not enabled (" + option
+                           + " is zero).");
+}
+
 } // namespace
 
 MPC::MPC(int state_dim,
@@ -198,8 +349,13 @@ MPC::MPC(int state_dim,
     u_lims_set_{false},
     x_lims_set_{false},
     x_penalties_set_{false},
-    general_set_{false},
-    terminal_set_{false},
+    output_set_{false},
+    general_hard_set_{false},
+    general_soft_set_{false},
+    terminal_hard_set_{false},
+    terminal_soft_set_{false},
+    general_penalties_set_{false},
+    terminal_penalties_set_{false},
     slew0_rate_set_{false},
     slew_rate_set_{false},
     solver_initialized_{false},
@@ -325,25 +481,33 @@ std::vector<QPBlock> MPC::getQPVariableBlocks() const
   std::vector<QPBlock> blocks{{"control_points", 0, num_ctrl}};
   if (own > num_ctrl)
     blocks.push_back({"states", num_ctrl, own - num_ctrl});
-  if (qp_builder_->numVariables() > own)
-    blocks.push_back({"state_slacks", own, qp_builder_->numVariables() - own});
+  const detail::SlackBlocks& s{qp_builder_->slackBlocks()};
+  for (const auto& [name, block] :
+       {std::pair<const char*, detail::VarBlock>{"state_slacks",
+                                                 s.state_bounds},
+        {"general_slacks", s.general_constraints},
+        {"terminal_slacks", s.terminal_constraints}})
+    if (block.size > 0)
+      blocks.push_back({name, block.offset, block.size});
   return blocks;
 }
 
 std::vector<QPBlock> MPC::getQPConstraintBlocks() const
 {
-  const detail::QPRows& rows{qp_builder_->rows()};
+  const detail::ConstraintBlocks& c{qp_builder_->constraintBlocks()};
   std::vector<QPBlock> blocks;
   for (const auto& [name, block] :
-       {std::pair<const char*, detail::RowBlock>{"dynamics", rows.dynamics},
-        {"input_bounds", rows.input_bounds},
-        {"initial_slew", rows.initial_slew},
-        {"slew_bounds", rows.slew_bounds},
-        {"state_bounds", rows.state_bounds},
-        {"general_constraints", rows.general_constraints},
-        {"terminal_constraints", rows.terminal_constraints}})
-    if (block.rows > 0)
-      blocks.push_back({name, block.offset, block.rows});
+       {std::pair<const char*, detail::ConstraintBlock>{"dynamics", c.dynamics},
+        {"input_bounds", c.input_bounds},
+        {"initial_slew", c.initial_slew},
+        {"slew_bounds", c.slew_bounds},
+        {"state_bounds", c.state_bounds},
+        {"general_constraints", c.general_constraints},
+        {"soft_general_constraints", c.soft_general_constraints},
+        {"terminal_constraints", c.terminal_constraints},
+        {"soft_terminal_constraints", c.soft_terminal_constraints}})
+    if (block.size > 0)
+      blocks.push_back({name, block.offset, block.size});
   return blocks;
 }
 
@@ -375,10 +539,27 @@ void MPC::checkSetup(const char* caller, const char* action) const
     missing("State limits", " (state_bounds is Hard or Soft)");
   if (opts_.state_bounds == StateBoundMode::Soft && !x_penalties_set_)
     missing("State bound penalties", " (state_bounds is Soft)");
-  if (opts_.num_general_constraints > 0 && !general_set_)
-    missing("General constraints", " (num_general_constraints is positive)");
-  if (opts_.num_terminal_constraints > 0 && !terminal_set_)
-    missing("Terminal constraints", " (num_terminal_constraints is positive)");
+  if (detail::tracksOutputs(opts_.state_output_cost) && !output_set_)
+    missing("Output matrices",
+            " (state_output_cost is Outputs or StatesAndOutputs)");
+  if (opts_.num_general_constraints_hard > 0 && !general_hard_set_)
+    missing("Hard general constraints",
+            " (num_general_constraints_hard is positive)");
+  if (opts_.num_general_constraints_soft > 0 && !general_soft_set_)
+    missing("Soft general constraints",
+            " (num_general_constraints_soft is positive)");
+  if (opts_.num_terminal_constraints_hard > 0 && !terminal_hard_set_)
+    missing("Hard terminal constraints",
+            " (num_terminal_constraints_hard is positive)");
+  if (opts_.num_terminal_constraints_soft > 0 && !terminal_soft_set_)
+    missing("Soft terminal constraints",
+            " (num_terminal_constraints_soft is positive)");
+  if (opts_.num_general_constraints_soft > 0 && !general_penalties_set_)
+    missing("General constraint penalties",
+            " (num_general_constraints_soft is positive)");
+  if (opts_.num_terminal_constraints_soft > 0 && !terminal_penalties_set_)
+    missing("Terminal constraint penalties",
+            " (num_terminal_constraints_soft is positive)");
 }
 
 bool MPC::initializeSolver(const ModelSparsity model_sparsity)
@@ -446,12 +627,18 @@ bool MPC::initializeSolver(std::unique_ptr<QPSolver> solver,
         "[MPC::initializeSolver] ModelSparsity::Full is not supported yet "
         "by the condensed formulation; use ModelSparsity::InitialNonzeros.");
   model_sparsity_ = model_sparsity;
-  // The sparse QP declares every entry of Ad and Bd at construction; with
-  // InitialNonzeros, rebuild it with only the nonzero entries of the model
-  // (the condensed QP is dense, and the solver takes its nonzeros below)
-  if (sparse && model_sparsity == ModelSparsity::InitialNonzeros) {
-    const detail::ModelEntries entries{detail::ModelEntries::nonzerosOf(data_)};
-    if (!entries.Ad_full || !entries.Bd_full) {
+  // The sparse QP declares every entry of Ad, Bd, C, and D and the terminal
+  // state block at construction; rebuild it with only the nonzero entries of
+  // the model with InitialNonzeros, and without the terminal block when Q_f
+  // and the terminal output cost are diagonal (the condensed QP is dense, and
+  // the solver takes its nonzeros below)
+  if (sparse) {
+    detail::TrackedEntries entries{
+        model_sparsity == ModelSparsity::InitialNonzeros
+            ? detail::TrackedEntries::nonzerosOf(data_)
+            : detail::TrackedEntries::all()};
+    entries.trackTerminalFor(data_);
+    if (!entries.allFull()) {
       qp_builder_ = std::make_unique<detail::QPBuilder>(
           Formulation::Sparse, state_dim_, input_param_, opts_, entries);
       qp_builder_->writeConstantParts(data_);
@@ -577,17 +764,17 @@ bool MPC::applyX0(const Ref<const VectorXd>& x0)
   return success;
 }
 
-bool MPC::modelWithinTrackedEntries() const
+bool MPC::withinTrackedEntries() const
 {
   return !solver_initialized_
-         || qp_builder_->formulation().modelWithinTrackedEntries(data_);
+         || qp_builder_->formulation().withinTrackedEntries(data_);
 }
 
 bool MPC::isWithinSparsityPattern() const
 {
   if (!solver_initialized_)
     return true;
-  if (!modelWithinTrackedEntries())
+  if (!withinTrackedEntries())
     return false;
   return solver_->isWithinSparsityPattern(qp());
 }
@@ -643,8 +830,76 @@ void MPC::propagateModel(const Ref<const VectorXd>& x0,
   validateSize(x0.size(), state_dim_, "propagateModel", "x");
   validateSize(u.size(), input_dim_, "propagateModel", "u");
   validateSize(x_next.size(), state_dim_, "propagateModel", "x_next");
+  if (data_.varyingOffset()) {
+    // step 0's model
+    x_next = data_.A(0) * x0 + data_.B(0) * u + data_.w(0);
+    return;
+  }
   // do not use noalias here since x_next could be an alias of x0
   x_next = data_.Ad * x0 + data_.Bd * u + data_.wd;
+}
+
+void MPC::propagateModel(const int k,
+                         const Ref<const VectorXd>& x,
+                         const Ref<const VectorXd>& u,
+                         Ref<VectorXd> x_next) const
+{
+  validateStep(k, "propagateModel");
+  if (!model_set_)
+    throw std::logic_error(
+        "[MPC::propagateModel] Model must be set before propagation");
+  validateSize(x.size(), state_dim_, "propagateModel", "x");
+  validateSize(u.size(), input_dim_, "propagateModel", "u");
+  validateSize(x_next.size(), state_dim_, "propagateModel", "x_next");
+  // do not use noalias here since x_next could be an alias of x
+  x_next = data_.A(k) * x + data_.B(k) * u + data_.w(k);
+}
+
+void MPC::getModelDiscrete(const int k,
+                           Ref<MatrixXd> Ad,
+                           Ref<MatrixXd> Bd,
+                           Ref<VectorXd> wd) const
+{
+  validateStep(k, "getModelDiscrete");
+  validateShape(Ad, state_dim_, state_dim_, "getModelDiscrete", "Ad");
+  validateShape(Bd, state_dim_, input_dim_, "getModelDiscrete", "Bd");
+  validateSize(wd.size(), state_dim_, "getModelDiscrete", "wd");
+  Ad = data_.A(k);
+  Bd = data_.B(k);
+  wd = data_.w(k);
+}
+
+void MPC::requireModelVariation(const char* caller,
+                                const bool allowed,
+                                const char* allowed_names) const
+{
+  if (!allowed)
+    throw std::logic_error(std::string{"[MPC::"} + caller
+                           + "] Requires Options::model to be " + allowed_names
+                           + ".");
+}
+
+void MPC::validateStep(const int k, const char* caller) const
+{
+  if (k < 0 || k >= horizon_steps_)
+    throw std::invalid_argument(std::string{"[MPC::"} + caller
+                                + "] k must be in [0, horizon_steps), got "
+                                + std::to_string(k) + ".");
+}
+
+void MPC::setSharedModel(const Ref<const MatrixXd>& Ad,
+                         const Ref<const MatrixXd>& Bd,
+                         const Ref<const VectorXd>& wd,
+                         const int first_step)
+{
+  // the shared matrices are written once (A(k) is A for every k then)
+  const int matrix_steps{data_.varyingMatrices() ? horizon_steps_ : 1};
+  for (int k{first_step}; k < matrix_steps; ++k) {
+    data_.A(k) = Ad;
+    data_.B(k) = Bd;
+  }
+  for (int k{first_step}; k < horizon_steps_; ++k)
+    data_.w(k) = wd;
 }
 
 void MPC::setModelDiscrete(const Ref<const MatrixXd>& Ad,
@@ -655,11 +910,15 @@ void MPC::setModelDiscrete(const Ref<const MatrixXd>& Ad,
   validateShape(Bd, state_dim_, input_dim_, "setModelDiscrete", "Bd");
   validateSize(wd.size(), state_dim_, "setModelDiscrete", "wd");
 
-  data_.Ad = Ad;
-  data_.Bd = Bd;
-  data_.wd = wd;
+  if (opts_.model == ModelVariation::TimeInvariant) {
+    data_.Ad = Ad;
+    data_.Bd = Bd;
+    data_.wd = wd;
+  } else {
+    setSharedModel(Ad, Bd, wd);
+  }
   // not checked in Release, where it would cost every model update
-  assert(modelWithinTrackedEntries()
+  assert(withinTrackedEntries()
          && "[MPC::setModelDiscrete] Ad or Bd has a nonzero entry the "
             "solver does not track (see ModelSparsity).");
   model_set_ = true;
@@ -680,9 +939,16 @@ void MPC::setModelContinuous2Discrete(const Ref<const MatrixXd>& Ac,
   validateSize(wc.size(), state_dim_, "setModelContinuous2Discrete", "wc");
   // Discretization stays in the setter: it is needed once per call anyway, and
   // the user controls when the setter runs. Only the QP work is deferred.
-  discretizer_.discretize(Ac, Bc, wc, dt, data_.Ad, data_.Bd, data_.wd, tol);
+  if (opts_.model == ModelVariation::TimeInvariant) {
+    discretizer_.discretize(Ac, Bc, wc, dt, data_.Ad, data_.Bd, data_.wd, tol);
+  } else {
+    // discretize once into step 0, then copy it to every other step
+    discretizer_.discretize(Ac, Bc, wc, dt, data_.A(0), data_.B(0), data_.w(0),
+                            tol);
+    setSharedModel(data_.A(0), data_.B(0), data_.w(0), 1);
+  }
   // not checked in Release, where it would cost every model update
-  assert(modelWithinTrackedEntries()
+  assert(withinTrackedEntries()
          && "[MPC::setModelContinuous2Discrete] The discrete Ad or Bd has "
             "a nonzero entry the solver does not track (see ModelSparsity).");
   model_set_ = true;
@@ -696,7 +962,12 @@ void MPC::setModelOffsetDiscrete(const Ref<const VectorXd>& wd)
   if (!model_set_)
     throw std::logic_error("[MPC::setModelOffsetDiscrete] Model must be "
                            "set before its offset.");
-  data_.wd = wd;
+  if (opts_.model == ModelVariation::TimeInvariant) {
+    data_.wd = wd;
+  } else {
+    for (int k{0}; k < horizon_steps_; ++k)
+      data_.w(k) = wd;
+  }
   pending_ |= DataChange::ModelOffset;
 }
 
@@ -704,51 +975,242 @@ void MPC::setModelOffsetContinuous2Discrete(const Ref<const VectorXd>& wc)
 {
   validateSize(wc.size(), state_dim_, "setModelOffsetContinuous2Discrete",
                "wc");
+  // Each step of a time-varying model has its own discretization, but only
+  // the last one is kept
+  requireModelVariation("setModelOffsetContinuous2Discrete",
+                        opts_.model != ModelVariation::TimeVarying,
+                        "ModelVariation::TimeInvariant or TimeVaryingOffset");
   if (!model_from_continuous_)
     throw std::logic_error(
         "[MPC::setModelOffsetContinuous2Discrete] The model must be last "
         "set with setModelContinuous2Discrete(), whose discretization is "
         "reused.");
-  discretizer_.discretizeOffset(wc, data_.wd);
+  if (opts_.model == ModelVariation::TimeInvariant) {
+    discretizer_.discretizeOffset(wc, data_.wd);
+  } else {
+    discretizer_.discretizeOffset(wc, data_.w(0));
+    for (int k{1}; k < horizon_steps_; ++k)
+      data_.w(k) = data_.w(0);
+  }
   pending_ |= DataChange::ModelOffset;
 }
 
-void MPC::setWeights(const Ref<const VectorXd>& Q_diag,
-                     const Ref<const VectorXd>& R_diag)
+// Time-varying models. A change of any step marks the whole model category:
+// tracking the earliest changed step would only save part of the condensed S,
+// while P = S^T Q S, every row derived from S, and the solver's
+// refactorization change completely anyway.
+
+void MPC::setModelDiscrete(const int k,
+                           const Ref<const MatrixXd>& Ad,
+                           const Ref<const MatrixXd>& Bd,
+                           const Ref<const VectorXd>& wd)
 {
-  setStateWeights(Q_diag);
-  setInputWeights(R_diag);
+  requireModelVariation("setModelDiscrete",
+                        opts_.model == ModelVariation::TimeVarying,
+                        "ModelVariation::TimeVarying");
+  validateStep(k, "setModelDiscrete");
+  validateShape(Ad, state_dim_, state_dim_, "setModelDiscrete", "Ad");
+  validateShape(Bd, state_dim_, input_dim_, "setModelDiscrete", "Bd");
+  validateSize(wd.size(), state_dim_, "setModelDiscrete", "wd");
+  data_.A(k) = Ad;
+  data_.B(k) = Bd;
+  data_.w(k) = wd;
+  assert(withinTrackedEntries()
+         && "[MPC::setModelDiscrete] Ad or Bd has a nonzero entry the "
+            "solver does not track (see ModelSparsity).");
+  model_set_ = true;
+  model_from_continuous_ = false;
+  pending_ |= DataChange::Model | DataChange::ModelOffset;
 }
 
-void MPC::setWeights(const Ref<const VectorXd>& Q_diag,
-                     const Ref<const VectorXd>& Qf_diag,
-                     const Ref<const VectorXd>& R_diag)
+void MPC::setModelContinuous2Discrete(const int k,
+                                      const Ref<const MatrixXd>& Ac,
+                                      const Ref<const MatrixXd>& Bc,
+                                      const Ref<const VectorXd>& wc,
+                                      const double dt,
+                                      const double tol)
 {
-  setStateWeights(Q_diag, Qf_diag);
-  setInputWeights(R_diag);
+  requireModelVariation("setModelContinuous2Discrete",
+                        opts_.model == ModelVariation::TimeVarying,
+                        "ModelVariation::TimeVarying");
+  validateStep(k, "setModelContinuous2Discrete");
+  validateShape(Ac, state_dim_, state_dim_, "setModelContinuous2Discrete",
+                "Ac");
+  validateShape(Bc, state_dim_, input_dim_, "setModelContinuous2Discrete",
+                "Bc");
+  validateSize(wc.size(), state_dim_, "setModelContinuous2Discrete", "wc");
+  discretizer_.discretize(Ac, Bc, wc, dt, data_.A(k), data_.B(k), data_.w(k),
+                          tol);
+  assert(withinTrackedEntries()
+         && "[MPC::setModelContinuous2Discrete] The discrete Ad or Bd has "
+            "a nonzero entry the solver does not track (see ModelSparsity).");
+  model_set_ = true;
+  model_from_continuous_ = true;
+  pending_ |= DataChange::Model | DataChange::ModelOffset;
+}
+
+void MPC::setModelOffsetDiscrete(const int k, const Ref<const VectorXd>& wd)
+{
+  requireModelVariation("setModelOffsetDiscrete",
+                        opts_.model != ModelVariation::TimeInvariant,
+                        "ModelVariation::TimeVaryingOffset or TimeVarying");
+  validateStep(k, "setModelOffsetDiscrete");
+  validateSize(wd.size(), state_dim_, "setModelOffsetDiscrete", "wd");
+  if (!model_set_)
+    throw std::logic_error("[MPC::setModelOffsetDiscrete] Model must be "
+                           "set before its offset.");
+  data_.w(k) = wd;
+  pending_ |= DataChange::ModelOffset;
+}
+
+void MPC::setModelOffsetContinuous2Discrete(const int k,
+                                            const Ref<const VectorXd>& wc)
+{
+  requireModelVariation("setModelOffsetContinuous2Discrete",
+                        opts_.model == ModelVariation::TimeVaryingOffset,
+                        "ModelVariation::TimeVaryingOffset");
+  validateStep(k, "setModelOffsetContinuous2Discrete");
+  validateSize(wc.size(), state_dim_, "setModelOffsetContinuous2Discrete",
+               "wc");
+  if (!model_from_continuous_)
+    throw std::logic_error(
+        "[MPC::setModelOffsetContinuous2Discrete] The model must be last "
+        "set with setModelContinuous2Discrete(), whose discretization is "
+        "reused.");
+  discretizer_.discretizeOffset(wc, data_.w(k));
+  pending_ |= DataChange::ModelOffset;
+}
+
+void MPC::setModelTrajectoryDiscrete(const Ref<const MatrixXd>& Ad_traj,
+                                     const Ref<const MatrixXd>& Bd_traj,
+                                     const Ref<const MatrixXd>& wd_traj)
+{
+  requireModelVariation("setModelTrajectoryDiscrete",
+                        opts_.model == ModelVariation::TimeVarying,
+                        "ModelVariation::TimeVarying");
+  validateShape(Ad_traj, state_dim_, x_traj_dim_, "setModelTrajectoryDiscrete",
+                "Ad_traj");
+  validateShape(Bd_traj, state_dim_, u_traj_dim_, "setModelTrajectoryDiscrete",
+                "Bd_traj");
+  const StepView wd{stepView(wd_traj, state_dim_, horizon_steps_,
+                             "setModelTrajectoryDiscrete", "wd_traj")};
+  data_.Ad = Ad_traj;
+  data_.Bd = Bd_traj;
+  copySteps(wd, data_.wd);
+  assert(withinTrackedEntries()
+         && "[MPC::setModelTrajectoryDiscrete] Ad_traj or Bd_traj has a "
+            "nonzero entry the solver does not track (see ModelSparsity).");
+  model_set_ = true;
+  model_from_continuous_ = false;
+  pending_ |= DataChange::Model | DataChange::ModelOffset;
+}
+
+void MPC::setModelTrajectoryContinuous2Discrete(
+    const Ref<const MatrixXd>& Ac_traj,
+    const Ref<const MatrixXd>& Bc_traj,
+    const Ref<const MatrixXd>& wc_traj,
+    const double dt,
+    const double tol)
+{
+  requireModelVariation("setModelTrajectoryContinuous2Discrete",
+                        opts_.model == ModelVariation::TimeVarying,
+                        "ModelVariation::TimeVarying");
+  validateShape(Ac_traj, state_dim_, x_traj_dim_,
+                "setModelTrajectoryContinuous2Discrete", "Ac_traj");
+  validateShape(Bc_traj, state_dim_, u_traj_dim_,
+                "setModelTrajectoryContinuous2Discrete", "Bc_traj");
+  const StepView wc{stepView(wc_traj, state_dim_, horizon_steps_,
+                             "setModelTrajectoryContinuous2Discrete",
+                             "wc_traj")};
+  // marked first, so a discretization that throws partway does not leave
+  // earlier steps changed without a pending rebuild
+  pending_ |= DataChange::Model | DataChange::ModelOffset;
+  // one matrix exponential per step, through the discretizer's workspaces
+  for (int k{0}; k < horizon_steps_; ++k)
+    discretizer_.discretize(Ac_traj.middleCols(k * state_dim_, state_dim_),
+                            Bc_traj.middleCols(k * input_dim_, input_dim_),
+                            wc.col(k), dt, data_.A(k), data_.B(k), data_.w(k),
+                            tol);
+  assert(withinTrackedEntries()
+         && "[MPC::setModelTrajectoryContinuous2Discrete] A discrete A_k or "
+            "B_k has a nonzero entry the solver does not track (see "
+            "ModelSparsity).");
+  model_set_ = true;
+  model_from_continuous_ = true;
+}
+
+void MPC::setModelOffsetTrajectoryDiscrete(const Ref<const MatrixXd>& wd_traj)
+{
+  requireModelVariation("setModelOffsetTrajectoryDiscrete",
+                        opts_.model != ModelVariation::TimeInvariant,
+                        "ModelVariation::TimeVaryingOffset or TimeVarying");
+  const StepView wd{stepView(wd_traj, state_dim_, horizon_steps_,
+                             "setModelOffsetTrajectoryDiscrete", "wd_traj")};
+  if (!model_set_)
+    throw std::logic_error("[MPC::setModelOffsetTrajectoryDiscrete] Model "
+                           "must be set before its offset.");
+  copySteps(wd, data_.wd);
+  pending_ |= DataChange::ModelOffset;
+}
+
+void MPC::setModelOffsetTrajectoryContinuous2Discrete(
+    const Ref<const MatrixXd>& wc_traj)
+{
+  requireModelVariation("setModelOffsetTrajectoryContinuous2Discrete",
+                        opts_.model == ModelVariation::TimeVaryingOffset,
+                        "ModelVariation::TimeVaryingOffset");
+  const StepView wc{stepView(wc_traj, state_dim_, horizon_steps_,
+                             "setModelOffsetTrajectoryContinuous2Discrete",
+                             "wc_traj")};
+  if (!model_from_continuous_)
+    throw std::logic_error(
+        "[MPC::setModelOffsetTrajectoryContinuous2Discrete] The model must "
+        "be last set with setModelContinuous2Discrete(), whose "
+        "discretization is reused.");
+  for (int k{0}; k < horizon_steps_; ++k)
+    discretizer_.discretizeOffset(wc.col(k), data_.w(k));
+  pending_ |= DataChange::ModelOffset;
 }
 
 void MPC::setStateWeights(const Ref<const VectorXd>& Q_diag)
 {
+  requireStateCost("setStateWeights");
   validateSize(Q_diag.size(), state_dim_, "setStateWeights", "Q_diag");
-  if (Q_diag.minCoeff() < 0.0)
-    throw std::invalid_argument(
-        "[MPC::setStateWeights] State weights must be non-negative.");
-  data_.Q_big.diagonal() = Q_diag.replicate(horizon_steps_, 1);
+  if (!isWeight(Q_diag))
+    throw std::invalid_argument("[MPC::setStateWeights] State weights must be "
+                                "finite and non-negative.");
+  data_.Q_diag = Q_diag;
+  data_.Qf = Q_diag.asDiagonal();
   pending_ |= DataChange::Weights;
 }
 
 void MPC::setStateWeights(const Ref<const VectorXd>& Q_diag,
-                          const Ref<const VectorXd>& Qf_diag)
+                          const Ref<const MatrixXd>& Qf)
 {
+  requireStateCost("setStateWeights");
   validateSize(Q_diag.size(), state_dim_, "setStateWeights", "Q_diag");
-  validateSize(Qf_diag.size(), state_dim_, "setStateWeights", "Qf_diag");
-  if (Q_diag.minCoeff() < 0.0 || Qf_diag.minCoeff() < 0.0)
-    throw std::invalid_argument(
-        "[MPC::setStateWeights] State weights must be non-negative.");
-  data_.Q_big.diagonal().head(state_dim_ * (horizon_steps_ - 1)) =
-      Q_diag.replicate(horizon_steps_ - 1, 1);
-  data_.Q_big.diagonal().tail(state_dim_) = Qf_diag;
+  if (!isWeight(Q_diag))
+    throw std::invalid_argument("[MPC::setStateWeights] State weights must be "
+                                "finite and non-negative.");
+  validateTerminalWeight(Qf, state_dim_, "setStateWeights");
+  data_.Q_diag = Q_diag;
+  storeTerminalWeight(Qf, data_.Qf);
+  // not checked in Release, where it would cost every weight update
+  assert(withinTrackedEntries()
+         && "[MPC::setStateWeights] Q_f is dense, but the solver tracks only "
+            "its diagonal (set a dense Q_f before initializeSolver()).");
+  pending_ |= DataChange::Weights;
+}
+
+void MPC::setStateWeightsTerminal(const Ref<const MatrixXd>& Qf)
+{
+  validateTerminalWeight(Qf, state_dim_, "setStateWeightsTerminal");
+  storeTerminalWeight(Qf, data_.Qf);
+  // not checked in Release, where it would cost every weight update
+  assert(withinTrackedEntries()
+         && "[MPC::setStateWeightsTerminal] Q_f is dense, but the solver "
+            "tracks only its diagonal (set a dense Q_f before "
+            "initializeSolver()).");
   pending_ |= DataChange::Weights;
 }
 
@@ -758,26 +1220,23 @@ void MPC::setInputWeights(const Ref<const VectorXd>& R_diag)
     throw std::logic_error("[MPC::setInputWeights] Input cost is not enabled "
                            "(input_cost is Off).");
   validateSize(R_diag.size(), input_dim_, "setInputWeights", "R_diag");
-  if (R_diag.minCoeff() < 0.0)
-    throw std::invalid_argument(
-        "[MPC::setInputWeights] Input weights must be non-negative.");
-  if (opts_.input_cost == InputCostMode::ControlPoints)
-    data_.R_big.diagonal() = R_diag.replicate(num_ctrl_pts_, 1);
-  else
-    data_.R = R_diag;
+  if (!isWeight(R_diag))
+    throw std::invalid_argument("[MPC::setInputWeights] Input weights must be "
+                                "finite and non-negative.");
+  data_.R_diag = R_diag;
   pending_ |= DataChange::Weights;
 }
 
 void MPC::setInputRateWeights(const Ref<const VectorXd>& R_rate_diag)
 {
-  if (!opts_.use_input_rate_cost)
+  if (opts_.input_rate_cost == InputRateCostMode::Off)
     throw std::logic_error(
         "[MPC::setInputRateWeights] Input rate cost is not enabled.");
   validateSize(R_rate_diag.size(), input_dim_, "setInputRateWeights",
                "R_rate_diag");
-  if (R_rate_diag.minCoeff() < 0.0)
+  if (!isWeight(R_rate_diag))
     throw std::invalid_argument("[MPC::setInputRateWeights] Input rate "
-                                "weights must be non-negative.");
+                                "weights must be finite and non-negative.");
   data_.R_rate = R_rate_diag;
   pending_ |= DataChange::Weights;
 }
@@ -794,6 +1253,13 @@ void MPC::setReferenceStateTrajectory(const Ref<const MatrixXd>& x_traj)
   copySteps(stepView(x_traj, state_dim_, horizon_steps_,
                      "setReferenceStateTrajectory", "x_traj"),
             data_.x_ref);
+  pending_ |= DataChange::References;
+}
+
+void MPC::setReferenceStateTerminal(const Ref<const VectorXd>& x_T)
+{
+  validateSize(x_T.size(), state_dim_, "setReferenceStateTerminal", "x_T");
+  data_.x_ref.tail(state_dim_) = x_T;
   pending_ |= DataChange::References;
 }
 
@@ -842,6 +1308,235 @@ void MPC::setReferenceInputTrajectory(const Ref<const MatrixXd>& u_traj)
   pending_ |= DataChange::References;
 }
 
+void MPC::setLinearCostState(const Ref<const VectorXd>& q_x)
+{
+  requireLinearCost("setLinearCostState");
+  validateSize(q_x.size(), state_dim_, "setLinearCostState", "q_x");
+  data_.q_x = q_x.replicate(horizon_steps_, 1);
+  pending_ |= DataChange::References;
+}
+
+void MPC::setLinearCostStateTrajectory(const Ref<const MatrixXd>& q_x_traj)
+{
+  requireLinearCost("setLinearCostStateTrajectory");
+  copySteps(stepView(q_x_traj, state_dim_, horizon_steps_,
+                     "setLinearCostStateTrajectory", "q_x_traj"),
+            data_.q_x);
+  pending_ |= DataChange::References;
+}
+
+void MPC::setLinearCostInput(const Ref<const VectorXd>& q_u)
+{
+  requireLinearCost("setLinearCostInput");
+  validateSize(q_u.size(), input_dim_, "setLinearCostInput", "q_u");
+  data_.q_u = q_u.replicate(horizon_steps_, 1);
+  pending_ |= DataChange::References;
+}
+
+void MPC::setLinearCostInputTrajectory(const Ref<const MatrixXd>& q_u_traj)
+{
+  requireLinearCost("setLinearCostInputTrajectory");
+  copySteps(stepView(q_u_traj, input_dim_, horizon_steps_,
+                     "setLinearCostInputTrajectory", "q_u_traj"),
+            data_.q_u);
+  pending_ |= DataChange::References;
+}
+
+void MPC::setOutputMatrices(const Ref<const MatrixXd>& C)
+{
+  requireOutputCost("setOutputMatrices");
+  validateShape(C, opts_.num_outputs, state_dim_, "setOutputMatrices", "C");
+  // every step's C, and D = 0 (one copy when they are shared)
+  for (int k{0}; k < (data_.C_stride == 0 ? 1 : horizon_steps_ + 1); ++k)
+    data_.C(k) = C;
+  data_.Dy.setZero();
+  // not checked in Release, where it would cost every output update
+  assert(withinTrackedEntries()
+         && "[MPC::setOutputMatrices] C has a nonzero entry the solver does "
+            "not track (see ModelSparsity).");
+  output_set_ = true;
+  pending_ |= DataChange::Weights;
+}
+
+void MPC::setOutputMatrices(const Ref<const MatrixXd>& C,
+                            const Ref<const MatrixXd>& D)
+{
+  requireOutputInputs("setOutputMatrices");
+  validateShape(C, opts_.num_outputs, state_dim_, "setOutputMatrices", "C");
+  validateShape(D, opts_.num_outputs, input_dim_, "setOutputMatrices", "D");
+  for (int k{0}; k < (data_.C_stride == 0 ? 1 : horizon_steps_ + 1); ++k)
+    data_.C(k) = C;
+  for (int k{0}; k < (data_.D_stride == 0 ? 1 : horizon_steps_); ++k)
+    data_.D(k) = D;
+  // not checked in Release, where it would cost every output update
+  assert(withinTrackedEntries()
+         && "[MPC::setOutputMatrices] C or D has a nonzero entry the solver "
+            "does not track (see ModelSparsity).");
+  output_set_ = true;
+  pending_ |= DataChange::Weights;
+}
+
+// Time-varying outputs. As for the model, a change of any step marks the
+// whole category.
+
+void MPC::validateOutputStep(const int k, const char* caller) const
+{
+  if (k < 0 || k > horizon_steps_)
+    throw std::invalid_argument(std::string{"[MPC::"} + caller
+                                + "] k must be in [0, horizon_steps], got "
+                                + std::to_string(k) + ".");
+}
+
+void MPC::setOutputMatrices(const int k, const Ref<const MatrixXd>& C)
+{
+  requireOutputCost("setOutputMatrices");
+  requireModelVariation("setOutputMatrices",
+                        opts_.model == ModelVariation::TimeVarying,
+                        "ModelVariation::TimeVarying");
+  validateOutputStep(k, "setOutputMatrices");
+  validateShape(C, opts_.num_outputs, state_dim_, "setOutputMatrices", "C");
+  data_.C(k) = C;
+  if (opts_.use_output_feedthrough && k < horizon_steps_)
+    data_.D(k).setZero();
+  assert(withinTrackedEntries()
+         && "[MPC::setOutputMatrices] C has a nonzero entry the solver does "
+            "not track (see ModelSparsity).");
+  output_set_ = true;
+  pending_ |= DataChange::Weights;
+}
+
+void MPC::setOutputMatrices(const int k,
+                            const Ref<const MatrixXd>& C,
+                            const Ref<const MatrixXd>& D)
+{
+  requireOutputInputs("setOutputMatrices");
+  requireModelVariation("setOutputMatrices",
+                        opts_.model == ModelVariation::TimeVarying,
+                        "ModelVariation::TimeVarying");
+  validateStep(k, "setOutputMatrices");
+  validateShape(C, opts_.num_outputs, state_dim_, "setOutputMatrices", "C");
+  validateShape(D, opts_.num_outputs, input_dim_, "setOutputMatrices", "D");
+  data_.C(k) = C;
+  data_.D(k) = D;
+  assert(withinTrackedEntries()
+         && "[MPC::setOutputMatrices] C or D has a nonzero entry the solver "
+            "does not track (see ModelSparsity).");
+  output_set_ = true;
+  pending_ |= DataChange::Weights;
+}
+
+void MPC::setOutputMatricesTrajectory(const Ref<const MatrixXd>& C_traj)
+{
+  requireOutputCost("setOutputMatricesTrajectory");
+  requireModelVariation("setOutputMatricesTrajectory",
+                        opts_.model == ModelVariation::TimeVarying,
+                        "ModelVariation::TimeVarying");
+  validateShape(C_traj, opts_.num_outputs, x_traj_dim_ + state_dim_,
+                "setOutputMatricesTrajectory", "C_traj");
+  data_.Cy = C_traj;
+  data_.Dy.setZero();
+  assert(withinTrackedEntries()
+         && "[MPC::setOutputMatricesTrajectory] C_traj has a nonzero entry "
+            "the solver does not track (see ModelSparsity).");
+  output_set_ = true;
+  pending_ |= DataChange::Weights;
+}
+
+void MPC::setOutputMatricesTrajectory(const Ref<const MatrixXd>& C_traj,
+                                      const Ref<const MatrixXd>& D_traj)
+{
+  requireOutputInputs("setOutputMatricesTrajectory");
+  requireModelVariation("setOutputMatricesTrajectory",
+                        opts_.model == ModelVariation::TimeVarying,
+                        "ModelVariation::TimeVarying");
+  validateShape(C_traj, opts_.num_outputs, x_traj_dim_ + state_dim_,
+                "setOutputMatricesTrajectory", "C_traj");
+  validateShape(D_traj, opts_.num_outputs, u_traj_dim_,
+                "setOutputMatricesTrajectory", "D_traj");
+  data_.Cy = C_traj;
+  data_.Dy = D_traj;
+  assert(withinTrackedEntries()
+         && "[MPC::setOutputMatricesTrajectory] C_traj or D_traj has a "
+            "nonzero entry the solver does not track (see ModelSparsity).");
+  output_set_ = true;
+  pending_ |= DataChange::Weights;
+}
+
+void MPC::setOutputWeights(const Ref<const VectorXd>& W_diag)
+{
+  requireOutputCost("setOutputWeights");
+  validateSize(W_diag.size(), opts_.num_outputs, "setOutputWeights", "W_diag");
+  if (!isWeight(W_diag))
+    throw std::invalid_argument("[MPC::setOutputWeights] Output weights must "
+                                "be finite and non-negative.");
+  data_.W_diag = W_diag;
+  data_.Wf_diag = W_diag;
+  pending_ |= DataChange::Weights;
+}
+
+void MPC::setOutputWeightsTerminal(const Ref<const VectorXd>& Wf_diag)
+{
+  requireOutputCost("setOutputWeightsTerminal");
+  validateSize(Wf_diag.size(), opts_.num_outputs, "setOutputWeightsTerminal",
+               "Wf_diag");
+  if (!isWeight(Wf_diag))
+    throw std::invalid_argument("[MPC::setOutputWeightsTerminal] Terminal "
+                                "output weights must be finite and "
+                                "non-negative.");
+  data_.Wf_diag = Wf_diag;
+  pending_ |= DataChange::Weights;
+}
+
+void MPC::setReferenceOutput(const Ref<const VectorXd>& y_step)
+{
+  requireOutputCost("setReferenceOutput");
+  validateSize(y_step.size(), opts_.num_outputs, "setReferenceOutput",
+               "y_step");
+  data_.y_ref = y_step.replicate(horizon_steps_ + 1, 1);
+  pending_ |= DataChange::References;
+}
+
+void MPC::setReferenceOutputTrajectory(const Ref<const MatrixXd>& y_traj)
+{
+  requireOutputCost("setReferenceOutputTrajectory");
+  copySteps(stepView(y_traj, opts_.num_outputs, horizon_steps_ + 1,
+                     "setReferenceOutputTrajectory", "y_traj"),
+            data_.y_ref);
+  pending_ |= DataChange::References;
+}
+
+void MPC::requireStateCost(const char* func) const
+{
+  if (!detail::tracksStates(opts_.state_output_cost))
+    throw std::logic_error(std::string{"[MPC::"} + func
+                           + "] The states are not tracked (state_output_cost "
+                             "is Outputs or Off).");
+}
+
+void MPC::requireLinearCost(const char* func) const
+{
+  if (!opts_.use_linear_cost)
+    throw std::logic_error(std::string{"[MPC::"} + func
+                           + "] The linear cost is not enabled "
+                             "(use_linear_cost is false).");
+}
+
+void MPC::requireOutputCost(const char* func) const
+{
+  if (!detail::tracksOutputs(opts_.state_output_cost))
+    throw std::logic_error(std::string{"[MPC::"} + func
+                           + "] The outputs are not tracked (state_output_cost "
+                             "is States or Off).");
+}
+
+void MPC::requireOutputInputs(const char* func) const
+{
+  if (!opts_.use_output_feedthrough)
+    throw std::logic_error(std::string{"[MPC::"} + func
+                           + "] The outputs do not depend on the inputs "
+                             "(use_output_feedthrough is false).");
+}
+
 void MPC::setInputLimits(const Ref<const VectorXd>& u_min,
                          const Ref<const VectorXd>& u_max)
 {
@@ -882,68 +1577,100 @@ void MPC::setStateBoundPenalties(const Ref<const VectorXd>& l1,
     throw std::logic_error("[MPC::setStateBoundPenalties] Soft state "
                            "bounds are not enabled (state_bounds is not "
                            "Soft).");
-  const Index num_bounded{static_cast<Index>(bounded_states_.size())};
-  validateSize(l1.size(), num_bounded, "setStateBoundPenalties", "l1");
-  validateSize(l2.size(), num_bounded, "setStateBoundPenalties", "l2");
-  if (l1.minCoeff() < 0.0 || l2.minCoeff() < 0.0)
-    throw std::invalid_argument("[MPC::setStateBoundPenalties] Penalties "
-                                "must be non-negative.");
+  validatePenalties(l1, l2, static_cast<Index>(bounded_states_.size()),
+                    "setStateBoundPenalties");
   data_.x_soft_l1 = l1;
   data_.x_soft_l2 = l2;
   x_penalties_set_ = true;
   pending_ |= DataChange::Weights;
 }
 
-void MPC::setGeneralConstraints(const Ref<const MatrixXd>& Hx,
-                                const Ref<const MatrixXd>& Hu,
-                                const Ref<const VectorXd>& h_min,
-                                const Ref<const VectorXd>& h_max)
+void MPC::setGeneralConstraintsHard(const Ref<const MatrixXd>& Hx,
+                                    const Ref<const MatrixXd>& Hu,
+                                    const Ref<const VectorXd>& h_min,
+                                    const Ref<const VectorXd>& h_max)
 {
-  if (opts_.num_general_constraints == 0)
-    throw std::logic_error("[MPC::setGeneralConstraints] General "
-                           "constraints are not enabled.");
-  const Index p{opts_.num_general_constraints};
-  validateShape(Hx, p, state_dim_, "setGeneralConstraints", "Hx");
-  validateShape(Hu, p, input_dim_, "setGeneralConstraints", "Hu");
-  validateSize(h_min.size(), p, "setGeneralConstraints", "h_min");
-  validateSize(h_max.size(), p, "setGeneralConstraints", "h_max");
-  if ((h_min.array() > h_max.array()).any())
-    throw std::invalid_argument("[MPC::setGeneralConstraints] h_min "
-                                "cannot be greater than h_max.");
-  // new matrices refactor, so only mark them when they changed
-  if (data_.Hx != Hx || data_.Hu != Hu) {
-    data_.Hx = Hx;
-    data_.Hu = Hu;
+  requireConstraints(opts_.num_general_constraints_hard,
+                     "setGeneralConstraintsHard",
+                     "num_general_constraints_hard");
+  if (setGeneralConstraintData(data_.general_hard, Hx, Hu, h_min, h_max,
+                               "setGeneralConstraintsHard"))
     pending_ |= DataChange::ConstraintMatrices;
-  }
-  data_.h_min = h_min;
-  data_.h_max = h_max;
-  general_set_ = true;
+  general_hard_set_ = true;
   pending_ |= DataChange::Limits;
 }
 
-void MPC::setTerminalConstraints(const Ref<const MatrixXd>& Hf,
-                                 const Ref<const VectorXd>& hf_min,
-                                 const Ref<const VectorXd>& hf_max)
+void MPC::setGeneralConstraintsSoft(const Ref<const MatrixXd>& Hx,
+                                    const Ref<const MatrixXd>& Hu,
+                                    const Ref<const VectorXd>& h_min,
+                                    const Ref<const VectorXd>& h_max)
 {
-  if (opts_.num_terminal_constraints == 0)
-    throw std::logic_error("[MPC::setTerminalConstraints] Terminal "
-                           "constraints are not enabled.");
-  const Index p{opts_.num_terminal_constraints};
-  validateShape(Hf, p, state_dim_, "setTerminalConstraints", "Hf");
-  validateSize(hf_min.size(), p, "setTerminalConstraints", "hf_min");
-  validateSize(hf_max.size(), p, "setTerminalConstraints", "hf_max");
-  if ((hf_min.array() > hf_max.array()).any())
-    throw std::invalid_argument("[MPC::setTerminalConstraints] hf_min "
-                                "cannot be greater than hf_max.");
-  if (data_.Hf != Hf) {
-    data_.Hf = Hf;
+  requireConstraints(opts_.num_general_constraints_soft,
+                     "setGeneralConstraintsSoft",
+                     "num_general_constraints_soft");
+  if (setGeneralConstraintData(data_.general_soft, Hx, Hu, h_min, h_max,
+                               "setGeneralConstraintsSoft"))
     pending_ |= DataChange::ConstraintMatrices;
-  }
-  data_.hf_min = hf_min;
-  data_.hf_max = hf_max;
-  terminal_set_ = true;
+  general_soft_set_ = true;
   pending_ |= DataChange::Limits;
+}
+
+void MPC::setTerminalConstraintsHard(const Ref<const MatrixXd>& Hf,
+                                     const Ref<const VectorXd>& hf_min,
+                                     const Ref<const VectorXd>& hf_max)
+{
+  requireConstraints(opts_.num_terminal_constraints_hard,
+                     "setTerminalConstraintsHard",
+                     "num_terminal_constraints_hard");
+  if (setTerminalConstraintData(data_.terminal_hard, Hf, hf_min, hf_max,
+                                "setTerminalConstraintsHard"))
+    pending_ |= DataChange::ConstraintMatrices;
+  terminal_hard_set_ = true;
+  pending_ |= DataChange::Limits;
+}
+
+void MPC::setTerminalConstraintsSoft(const Ref<const MatrixXd>& Hf,
+                                     const Ref<const VectorXd>& hf_min,
+                                     const Ref<const VectorXd>& hf_max)
+{
+  requireConstraints(opts_.num_terminal_constraints_soft,
+                     "setTerminalConstraintsSoft",
+                     "num_terminal_constraints_soft");
+  if (setTerminalConstraintData(data_.terminal_soft, Hf, hf_min, hf_max,
+                                "setTerminalConstraintsSoft"))
+    pending_ |= DataChange::ConstraintMatrices;
+  terminal_soft_set_ = true;
+  pending_ |= DataChange::Limits;
+}
+
+void MPC::setGeneralConstraintPenalties(const Ref<const VectorXd>& l1,
+                                        const Ref<const VectorXd>& l2)
+{
+  if (opts_.num_general_constraints_soft == 0)
+    throw std::logic_error("[MPC::setGeneralConstraintPenalties] Soft general "
+                           "constraints are not enabled "
+                           "(num_general_constraints_soft is zero).");
+  validatePenalties(l1, l2, opts_.num_general_constraints_soft,
+                    "setGeneralConstraintPenalties");
+  data_.h_soft_l1 = l1;
+  data_.h_soft_l2 = l2;
+  general_penalties_set_ = true;
+  pending_ |= DataChange::Weights;
+}
+
+void MPC::setTerminalConstraintPenalties(const Ref<const VectorXd>& l1,
+                                         const Ref<const VectorXd>& l2)
+{
+  if (opts_.num_terminal_constraints_soft == 0)
+    throw std::logic_error("[MPC::setTerminalConstraintPenalties] Soft "
+                           "terminal constraints are not enabled "
+                           "(num_terminal_constraints_soft is zero).");
+  validatePenalties(l1, l2, opts_.num_terminal_constraints_soft,
+                    "setTerminalConstraintPenalties");
+  data_.hf_soft_l1 = l1;
+  data_.hf_soft_l2 = l2;
+  terminal_penalties_set_ = true;
+  pending_ |= DataChange::Weights;
 }
 
 void MPC::setSlewRate(const Ref<const VectorXd>& slew_rate)
@@ -951,7 +1678,8 @@ void MPC::setSlewRate(const Ref<const VectorXd>& slew_rate)
   if (opts_.slew_bounds == SlewBoundMode::Off)
     throw std::logic_error("[MPC::setSlewRate] Slew rate is not enabled.");
   validateSize(slew_rate.size(), input_dim_, "setSlewRate", "slew_rate");
-  if (slew_rate.minCoeff() < 0.0)
+  // infinite rates are allowed (no limit); a NaN fails the comparison
+  if (!(slew_rate.array() >= 0.0).all())
     throw std::invalid_argument(
         "[MPC::setSlewRate] Slew rate must be non-negative.");
   data_.slew_rate = slew_rate;
@@ -965,7 +1693,7 @@ void MPC::setSlewRateInitial(const Ref<const VectorXd>& u0_slew)
     throw std::logic_error(
         "[MPC::setSlewRateInitial] Initial slew rate is not enabled.");
   validateSize(u0_slew.size(), input_dim_, "setSlewRateInitial", "u0_slew");
-  if (u0_slew.minCoeff() < 0.0)
+  if (!(u0_slew.array() >= 0.0).all())
     throw std::invalid_argument(
         "[MPC::setSlewRateInitial] Slew rate must be non-negative.");
   data_.u0_slew = u0_slew;
@@ -985,27 +1713,83 @@ void MPC::setPreviousInput(const Ref<const VectorXd>& u_prev)
 
 VectorXd MPC::getStateWeights() const
 {
-  return data_.Q_big.diagonal().head(state_dim_);
+  requireStateCost("getStateWeights");
+  return data_.Q_diag;
 }
 
-VectorXd MPC::getTerminalStateWeights() const
+const VectorXd& MPC::getLinearCostStateTrajectory() const
 {
-  return data_.Q_big.diagonal().tail(state_dim_);
+  requireLinearCost("getLinearCostStateTrajectory");
+  return data_.q_x;
 }
+
+const VectorXd& MPC::getLinearCostInputTrajectory() const
+{
+  requireLinearCost("getLinearCostInputTrajectory");
+  return data_.q_u;
+}
+
+const MatrixXd& MPC::getOutputStateMatrix() const
+{
+  requireOutputCost("getOutputStateMatrix");
+  return data_.Cy;
+}
+
+const MatrixXd& MPC::getOutputInputMatrix() const
+{
+  requireOutputInputs("getOutputInputMatrix");
+  return data_.Dy;
+}
+
+void MPC::getOutputMatrices(const int k, Ref<MatrixXd> C) const
+{
+  requireOutputCost("getOutputMatrices");
+  validateOutputStep(k, "getOutputMatrices");
+  validateShape(C, opts_.num_outputs, state_dim_, "getOutputMatrices", "C");
+  C = data_.C(k);
+}
+
+void MPC::getOutputMatrices(const int k, Ref<MatrixXd> C, Ref<MatrixXd> D) const
+{
+  requireOutputInputs("getOutputMatrices");
+  validateStep(k, "getOutputMatrices");
+  validateShape(C, opts_.num_outputs, state_dim_, "getOutputMatrices", "C");
+  validateShape(D, opts_.num_outputs, input_dim_, "getOutputMatrices", "D");
+  C = data_.C(k);
+  D = data_.D(k);
+}
+
+const VectorXd& MPC::getOutputWeights() const
+{
+  requireOutputCost("getOutputWeights");
+  return data_.W_diag;
+}
+
+const VectorXd& MPC::getOutputWeightsTerminal() const
+{
+  requireOutputCost("getOutputWeightsTerminal");
+  return data_.Wf_diag;
+}
+
+const VectorXd& MPC::getReferenceOutputTrajectory() const
+{
+  requireOutputCost("getReferenceOutputTrajectory");
+  return data_.y_ref;
+}
+
+MatrixXd MPC::getStateWeightsTerminal() const { return data_.Qf; }
 
 VectorXd MPC::getInputWeights() const
 {
   if (opts_.input_cost == InputCostMode::Off)
     throw std::logic_error("[MPC::getInputWeights] Input cost is not enabled "
                            "(input_cost is Off).");
-  if (opts_.input_cost == InputCostMode::Trajectory)
-    return data_.R;
-  return data_.R_big.diagonal().head(input_dim_);
+  return data_.R_diag;
 }
 
 const VectorXd& MPC::getInputRateWeights() const
 {
-  if (!opts_.use_input_rate_cost)
+  if (opts_.input_rate_cost == InputRateCostMode::Off)
     throw std::logic_error(
         "[MPC::getInputRateWeights] Input rate cost is not enabled.");
   return data_.R_rate;
@@ -1045,60 +1829,148 @@ const VectorXd& MPC::getStateBoundL2Penalties() const
   return data_.x_soft_l2;
 }
 
-const MatrixXd& MPC::getGeneralConstraintStateMatrix() const
+const MatrixXd& MPC::getGeneralConstraintStateMatrixHard() const
 {
-  if (opts_.num_general_constraints == 0)
-    throw std::logic_error("[MPC::getGeneralConstraintStateMatrix] "
-                           "General constraints are not enabled.");
-  return data_.Hx;
+  requireConstraints(opts_.num_general_constraints_hard,
+                     "getGeneralConstraintStateMatrixHard",
+                     "num_general_constraints_hard");
+  return data_.general_hard.Hx;
 }
 
-const MatrixXd& MPC::getGeneralConstraintInputMatrix() const
+const MatrixXd& MPC::getGeneralConstraintStateMatrixSoft() const
 {
-  if (opts_.num_general_constraints == 0)
-    throw std::logic_error("[MPC::getGeneralConstraintInputMatrix] "
-                           "General constraints are not enabled.");
-  return data_.Hu;
+  requireConstraints(opts_.num_general_constraints_soft,
+                     "getGeneralConstraintStateMatrixSoft",
+                     "num_general_constraints_soft");
+  return data_.general_soft.Hx;
 }
 
-const VectorXd& MPC::getGeneralConstraintMin() const
+const MatrixXd& MPC::getGeneralConstraintInputMatrixHard() const
 {
-  if (opts_.num_general_constraints == 0)
-    throw std::logic_error("[MPC::getGeneralConstraintMin] General "
-                           "constraints are not enabled.");
-  return data_.h_min;
+  requireConstraints(opts_.num_general_constraints_hard,
+                     "getGeneralConstraintInputMatrixHard",
+                     "num_general_constraints_hard");
+  return data_.general_hard.Hu;
 }
 
-const VectorXd& MPC::getGeneralConstraintMax() const
+const MatrixXd& MPC::getGeneralConstraintInputMatrixSoft() const
 {
-  if (opts_.num_general_constraints == 0)
-    throw std::logic_error("[MPC::getGeneralConstraintMax] General "
-                           "constraints are not enabled.");
-  return data_.h_max;
+  requireConstraints(opts_.num_general_constraints_soft,
+                     "getGeneralConstraintInputMatrixSoft",
+                     "num_general_constraints_soft");
+  return data_.general_soft.Hu;
 }
 
-const MatrixXd& MPC::getTerminalConstraintMatrix() const
+const VectorXd& MPC::getGeneralConstraintMinHard() const
 {
-  if (opts_.num_terminal_constraints == 0)
-    throw std::logic_error("[MPC::getTerminalConstraintMatrix] Terminal "
-                           "constraints are not enabled.");
-  return data_.Hf;
+  requireConstraints(opts_.num_general_constraints_hard,
+                     "getGeneralConstraintMinHard",
+                     "num_general_constraints_hard");
+  return data_.general_hard.h_min;
 }
 
-const VectorXd& MPC::getTerminalConstraintMin() const
+const VectorXd& MPC::getGeneralConstraintMinSoft() const
 {
-  if (opts_.num_terminal_constraints == 0)
-    throw std::logic_error("[MPC::getTerminalConstraintMin] Terminal "
-                           "constraints are not enabled.");
-  return data_.hf_min;
+  requireConstraints(opts_.num_general_constraints_soft,
+                     "getGeneralConstraintMinSoft",
+                     "num_general_constraints_soft");
+  return data_.general_soft.h_min;
 }
 
-const VectorXd& MPC::getTerminalConstraintMax() const
+const VectorXd& MPC::getGeneralConstraintMaxHard() const
 {
-  if (opts_.num_terminal_constraints == 0)
-    throw std::logic_error("[MPC::getTerminalConstraintMax] Terminal "
-                           "constraints are not enabled.");
-  return data_.hf_max;
+  requireConstraints(opts_.num_general_constraints_hard,
+                     "getGeneralConstraintMaxHard",
+                     "num_general_constraints_hard");
+  return data_.general_hard.h_max;
+}
+
+const VectorXd& MPC::getGeneralConstraintMaxSoft() const
+{
+  requireConstraints(opts_.num_general_constraints_soft,
+                     "getGeneralConstraintMaxSoft",
+                     "num_general_constraints_soft");
+  return data_.general_soft.h_max;
+}
+
+const VectorXd& MPC::getGeneralConstraintL1Penalties() const
+{
+  if (opts_.num_general_constraints_soft == 0)
+    throw std::logic_error("[MPC::getGeneralConstraintL1Penalties] Soft "
+                           "general constraints are not enabled.");
+  return data_.h_soft_l1;
+}
+
+const VectorXd& MPC::getGeneralConstraintL2Penalties() const
+{
+  if (opts_.num_general_constraints_soft == 0)
+    throw std::logic_error("[MPC::getGeneralConstraintL2Penalties] Soft "
+                           "general constraints are not enabled.");
+  return data_.h_soft_l2;
+}
+
+const MatrixXd& MPC::getTerminalConstraintMatrixHard() const
+{
+  requireConstraints(opts_.num_terminal_constraints_hard,
+                     "getTerminalConstraintMatrixHard",
+                     "num_terminal_constraints_hard");
+  return data_.terminal_hard.Hf;
+}
+
+const MatrixXd& MPC::getTerminalConstraintMatrixSoft() const
+{
+  requireConstraints(opts_.num_terminal_constraints_soft,
+                     "getTerminalConstraintMatrixSoft",
+                     "num_terminal_constraints_soft");
+  return data_.terminal_soft.Hf;
+}
+
+const VectorXd& MPC::getTerminalConstraintMinHard() const
+{
+  requireConstraints(opts_.num_terminal_constraints_hard,
+                     "getTerminalConstraintMinHard",
+                     "num_terminal_constraints_hard");
+  return data_.terminal_hard.hf_min;
+}
+
+const VectorXd& MPC::getTerminalConstraintMinSoft() const
+{
+  requireConstraints(opts_.num_terminal_constraints_soft,
+                     "getTerminalConstraintMinSoft",
+                     "num_terminal_constraints_soft");
+  return data_.terminal_soft.hf_min;
+}
+
+const VectorXd& MPC::getTerminalConstraintMaxHard() const
+{
+  requireConstraints(opts_.num_terminal_constraints_hard,
+                     "getTerminalConstraintMaxHard",
+                     "num_terminal_constraints_hard");
+  return data_.terminal_hard.hf_max;
+}
+
+const VectorXd& MPC::getTerminalConstraintMaxSoft() const
+{
+  requireConstraints(opts_.num_terminal_constraints_soft,
+                     "getTerminalConstraintMaxSoft",
+                     "num_terminal_constraints_soft");
+  return data_.terminal_soft.hf_max;
+}
+
+const VectorXd& MPC::getTerminalConstraintL1Penalties() const
+{
+  if (opts_.num_terminal_constraints_soft == 0)
+    throw std::logic_error("[MPC::getTerminalConstraintL1Penalties] Soft "
+                           "terminal constraints are not enabled.");
+  return data_.hf_soft_l1;
+}
+
+const VectorXd& MPC::getTerminalConstraintL2Penalties() const
+{
+  if (opts_.num_terminal_constraints_soft == 0)
+    throw std::logic_error("[MPC::getTerminalConstraintL2Penalties] Soft "
+                           "terminal constraints are not enabled.");
+  return data_.hf_soft_l2;
 }
 
 const VectorXd& MPC::getSlewRate() const
@@ -1163,11 +2035,27 @@ std::ostream& print(std::ostream& os, const MPC& mpc, bool capitalize_bools)
 
   const IOFormat fmt{
       StreamPrecision, DontAlignCols, ", ", ", ", "", "", "[", "]"};
-  os << "\n  Q = " << mpc.getStateWeights().format(fmt)
-     << "\n  Qf = " << mpc.getTerminalStateWeights().format(fmt);
+  const IOFormat mat_fmt{
+      StreamPrecision, DontAlignCols, ", ", ", ", "[", "]", "[", "]"};
+  // a dense terminal weight as a matrix, a diagonal one as its diagonal
+  const MatrixXd Qf{mpc.getStateWeightsTerminal()};
+  if (detail::tracksStates(mpc.getOptions().state_output_cost))
+    os << "\n  Q = " << mpc.getStateWeights().format(fmt);
+  os << "\n  Qf = ";
+  if (Qf.isDiagonal(0.0))
+    os << Qf.diagonal().format(fmt);
+  else
+    os << Qf.format(mat_fmt);
+  if (detail::tracksOutputs(mpc.getOptions().state_output_cost)) {
+    os << "\n  C = " << mpc.getOutputStateMatrix().format(mat_fmt);
+    if (mpc.getOptions().use_output_feedthrough)
+      os << "\n  D = " << mpc.getOutputInputMatrix().format(mat_fmt);
+    os << "\n  W = " << mpc.getOutputWeights().format(fmt);
+    os << "\n  Wf = " << mpc.getOutputWeightsTerminal().format(fmt);
+  }
   if (mpc.getOptions().input_cost != InputCostMode::Off)
     os << "\n  R = " << mpc.getInputWeights().format(fmt);
-  if (mpc.getOptions().use_input_rate_cost)
+  if (mpc.getOptions().input_rate_cost != InputRateCostMode::Off)
     os << "\n  R_rate = " << mpc.getInputRateWeights().format(fmt);
   os << "\n  u_min = " << mpc.getInputMin().format(fmt)
      << "\n  u_max = " << mpc.getInputMax().format(fmt);
@@ -1181,17 +2069,42 @@ std::ostream& print(std::ostream& os, const MPC& mpc, bool capitalize_bools)
     os << "\n  u0_slew = " << mpc.getSlewRateInitial().format(fmt);
   if (mpc.getOptions().slew_bounds != SlewBoundMode::Off)
     os << "\n  slew_rate = " << mpc.getSlewRate().format(fmt);
-  const IOFormat mat_fmt{
-      StreamPrecision, DontAlignCols, ", ", ", ", "[", "]", "[", "]"};
-  if (mpc.getOptions().num_general_constraints > 0)
-    os << "\n  Hx = " << mpc.getGeneralConstraintStateMatrix().format(mat_fmt)
-       << "\n  Hu = " << mpc.getGeneralConstraintInputMatrix().format(mat_fmt)
-       << "\n  h_min = " << mpc.getGeneralConstraintMin().format(fmt)
-       << "\n  h_max = " << mpc.getGeneralConstraintMax().format(fmt);
-  if (mpc.getOptions().num_terminal_constraints > 0)
-    os << "\n  Hf = " << mpc.getTerminalConstraintMatrix().format(mat_fmt)
-       << "\n  hf_min = " << mpc.getTerminalConstraintMin().format(fmt)
-       << "\n  hf_max = " << mpc.getTerminalConstraintMax().format(fmt);
+  if (mpc.getOptions().num_general_constraints_hard > 0)
+    os << "\n  Hx_hard = "
+       << mpc.getGeneralConstraintStateMatrixHard().format(mat_fmt)
+       << "\n  Hu_hard = "
+       << mpc.getGeneralConstraintInputMatrixHard().format(mat_fmt)
+       << "\n  h_min_hard = " << mpc.getGeneralConstraintMinHard().format(fmt)
+       << "\n  h_max_hard = " << mpc.getGeneralConstraintMaxHard().format(fmt);
+  if (mpc.getOptions().num_general_constraints_soft > 0)
+    os << "\n  Hx_soft = "
+       << mpc.getGeneralConstraintStateMatrixSoft().format(mat_fmt)
+       << "\n  Hu_soft = "
+       << mpc.getGeneralConstraintInputMatrixSoft().format(mat_fmt)
+       << "\n  h_min_soft = " << mpc.getGeneralConstraintMinSoft().format(fmt)
+       << "\n  h_max_soft = " << mpc.getGeneralConstraintMaxSoft().format(fmt);
+  if (mpc.getOptions().num_general_constraints_soft > 0)
+    os << "\n  h_soft_l1 = "
+       << mpc.getGeneralConstraintL1Penalties().format(fmt)
+       << "\n  h_soft_l2 = "
+       << mpc.getGeneralConstraintL2Penalties().format(fmt);
+  if (mpc.getOptions().num_terminal_constraints_hard > 0)
+    os << "\n  Hf_hard = "
+       << mpc.getTerminalConstraintMatrixHard().format(mat_fmt)
+       << "\n  hf_min_hard = " << mpc.getTerminalConstraintMinHard().format(fmt)
+       << "\n  hf_max_hard = "
+       << mpc.getTerminalConstraintMaxHard().format(fmt);
+  if (mpc.getOptions().num_terminal_constraints_soft > 0)
+    os << "\n  Hf_soft = "
+       << mpc.getTerminalConstraintMatrixSoft().format(mat_fmt)
+       << "\n  hf_min_soft = " << mpc.getTerminalConstraintMinSoft().format(fmt)
+       << "\n  hf_max_soft = "
+       << mpc.getTerminalConstraintMaxSoft().format(fmt);
+  if (mpc.getOptions().num_terminal_constraints_soft > 0)
+    os << "\n  hf_soft_l1 = "
+       << mpc.getTerminalConstraintL1Penalties().format(fmt)
+       << "\n  hf_soft_l2 = "
+       << mpc.getTerminalConstraintL2Penalties().format(fmt);
   return os;
 }
 
@@ -1213,11 +2126,27 @@ printInline(std::ostream& os, const MPC& mpc, bool capitalize_bools)
 
   const IOFormat fmt{
       StreamPrecision, DontAlignCols, ", ", ", ", "", "", "[", "]"};
-  os << ", Q=" << mpc.getStateWeights().format(fmt)
-     << ", Qf=" << mpc.getTerminalStateWeights().format(fmt);
+  const IOFormat mat_fmt{
+      StreamPrecision, DontAlignCols, ", ", ", ", "[", "]", "[", "]"};
+  // a dense terminal weight as a matrix, a diagonal one as its diagonal
+  const MatrixXd Qf{mpc.getStateWeightsTerminal()};
+  if (detail::tracksStates(mpc.getOptions().state_output_cost))
+    os << ", Q=" << mpc.getStateWeights().format(fmt);
+  os << ", Qf=";
+  if (Qf.isDiagonal(0.0))
+    os << Qf.diagonal().format(fmt);
+  else
+    os << Qf.format(mat_fmt);
+  if (detail::tracksOutputs(mpc.getOptions().state_output_cost)) {
+    os << ", C=" << mpc.getOutputStateMatrix().format(mat_fmt);
+    if (mpc.getOptions().use_output_feedthrough)
+      os << ", D=" << mpc.getOutputInputMatrix().format(mat_fmt);
+    os << ", W=" << mpc.getOutputWeights().format(fmt);
+    os << ", Wf=" << mpc.getOutputWeightsTerminal().format(fmt);
+  }
   if (mpc.getOptions().input_cost != InputCostMode::Off)
     os << ", R=" << mpc.getInputWeights().format(fmt);
-  if (mpc.getOptions().use_input_rate_cost)
+  if (mpc.getOptions().input_rate_cost != InputRateCostMode::Off)
     os << ", R_rate=" << mpc.getInputRateWeights().format(fmt);
   os << ", u_min=" << mpc.getInputMin().format(fmt)
      << ", u_max=" << mpc.getInputMax().format(fmt);
@@ -1231,17 +2160,34 @@ printInline(std::ostream& os, const MPC& mpc, bool capitalize_bools)
     os << ", u0_slew=" << mpc.getSlewRateInitial().format(fmt);
   if (mpc.getOptions().slew_bounds != SlewBoundMode::Off)
     os << ", slew_rate=" << mpc.getSlewRate().format(fmt);
-  const IOFormat mat_fmt{
-      StreamPrecision, DontAlignCols, ", ", ", ", "[", "]", "[", "]"};
-  if (mpc.getOptions().num_general_constraints > 0)
-    os << ", Hx=" << mpc.getGeneralConstraintStateMatrix().format(mat_fmt)
-       << ", Hu=" << mpc.getGeneralConstraintInputMatrix().format(mat_fmt)
-       << ", h_min=" << mpc.getGeneralConstraintMin().format(fmt)
-       << ", h_max=" << mpc.getGeneralConstraintMax().format(fmt);
-  if (mpc.getOptions().num_terminal_constraints > 0)
-    os << ", Hf=" << mpc.getTerminalConstraintMatrix().format(mat_fmt)
-       << ", hf_min=" << mpc.getTerminalConstraintMin().format(fmt)
-       << ", hf_max=" << mpc.getTerminalConstraintMax().format(fmt);
+  if (mpc.getOptions().num_general_constraints_hard > 0)
+    os << ", Hx_hard="
+       << mpc.getGeneralConstraintStateMatrixHard().format(mat_fmt)
+       << ", Hu_hard="
+       << mpc.getGeneralConstraintInputMatrixHard().format(mat_fmt)
+       << ", h_min_hard=" << mpc.getGeneralConstraintMinHard().format(fmt)
+       << ", h_max_hard=" << mpc.getGeneralConstraintMaxHard().format(fmt);
+  if (mpc.getOptions().num_general_constraints_soft > 0)
+    os << ", Hx_soft="
+       << mpc.getGeneralConstraintStateMatrixSoft().format(mat_fmt)
+       << ", Hu_soft="
+       << mpc.getGeneralConstraintInputMatrixSoft().format(mat_fmt)
+       << ", h_min_soft=" << mpc.getGeneralConstraintMinSoft().format(fmt)
+       << ", h_max_soft=" << mpc.getGeneralConstraintMaxSoft().format(fmt);
+  if (mpc.getOptions().num_general_constraints_soft > 0)
+    os << ", h_soft_l1=" << mpc.getGeneralConstraintL1Penalties().format(fmt)
+       << ", h_soft_l2=" << mpc.getGeneralConstraintL2Penalties().format(fmt);
+  if (mpc.getOptions().num_terminal_constraints_hard > 0)
+    os << ", Hf_hard=" << mpc.getTerminalConstraintMatrixHard().format(mat_fmt)
+       << ", hf_min_hard=" << mpc.getTerminalConstraintMinHard().format(fmt)
+       << ", hf_max_hard=" << mpc.getTerminalConstraintMaxHard().format(fmt);
+  if (mpc.getOptions().num_terminal_constraints_soft > 0)
+    os << ", Hf_soft=" << mpc.getTerminalConstraintMatrixSoft().format(mat_fmt)
+       << ", hf_min_soft=" << mpc.getTerminalConstraintMinSoft().format(fmt)
+       << ", hf_max_soft=" << mpc.getTerminalConstraintMaxSoft().format(fmt);
+  if (mpc.getOptions().num_terminal_constraints_soft > 0)
+    os << ", hf_soft_l1=" << mpc.getTerminalConstraintL1Penalties().format(fmt)
+       << ", hf_soft_l2=" << mpc.getTerminalConstraintL2Penalties().format(fmt);
   os << ')';
   return os;
 }

@@ -36,7 +36,7 @@ Some of the symbols collide with MPC symbols,
 so we made slight modifications in notation from OSQP's documentation.
 
 The design variable and the constraint rows are stacked from blocks, and only the blocks the options enable are present.
-The design variable holds the control points $\bm{c}$, then the predicted states $\bm{x}$ (sparse formulation only), then the slacks $\bm{s}$ (soft state bounds only).
+The design variable holds the control points $\bm{c}$, then the predicted states $\bm{x}$ (sparse formulation only), then the slacks of the soft state bounds $\bm{s}_x$, soft general constraints $\bm{s}_h$, and soft terminal constraints $\bm{s}_{\mathrm{f}}$ (each only when present).
 The constraint rows are stacked in this order:
 
 $$
@@ -78,8 +78,8 @@ $$
 | slew0 | initial input slew rate | `initial_slew` | `slew_initial_input` |
 | slew | slew rate | `slew_bounds` | `slew_bounds` is `ControlPoints` or `Trajectory` |
 | xsat | state saturation | `state_bounds` | `state_bounds` is `Hard` or `Soft` |
-| gen | general constraints | `general_constraints` | `num_general_constraints` $> 0$ |
-| term | terminal constraints | `terminal_constraints` | `num_terminal_constraints` $> 0$ |
+| gen | general constraints | `general_constraints`, `soft_general_constraints` | `num_general_constraints_hard` or `num_general_constraints_soft` $> 0$ |
+| term | terminal constraints | `terminal_constraints`, `soft_terminal_constraints` | `num_terminal_constraints_hard` or `num_terminal_constraints_soft` $> 0$ |
 
 The MPC problem has summation terms in the cost function and a list of various constraints,
 which both need to be converted into a matrix multiply.
@@ -95,7 +95,7 @@ $$
     = \begin{bmatrix} \bm{c} \\ \bm{x} \end{bmatrix}
 $$
 
-With soft state bounds, both append the slacks $\bm{s}$ (see [Selected and Soft State Bounds](#selected-and-soft-state-bounds)).
+With soft state bounds or constraints, both append their slacks (see [Selected and Soft State Bounds](#selected-and-soft-state-bounds)).
 
 !!! note
 
@@ -128,6 +128,8 @@ $$
 \bar{Q} = \mathrm{blkdiag}(Q, \dots, Q, Q_{\mathrm{f}})
     \quad \quad \quad \bar{R} = I_\eta \otimes R
 $$
+
+$\bar{Q}$ is diagonal, except for its last block with a dense $Q_{\mathrm{f}}$ ([Terminal Cost](problem-formulation.md#terminal-cost)).
 
 Now the cost function can be written as
 
@@ -237,6 +239,18 @@ $$
     =
     \underbrace{-\bm{s}_w}_{\bm{\upsilon}_{\mathrm{model}}}
 $$
+
+#### Time-Varying Models
+
+With a time-varying model, $\bm{x}_{k+1} = A_k \bm{x}_k + B_k \bm{u}_k + \bm{w}_k$ (`ModelVariation::TimeVarying`), each block row $k = 0, \dots, T-1$ uses its own step's model:
+
+$$
+-\bm{w}_k - [k = 0] A_0 \bm{x}_0 = -\bm{x}_{k+1} + [k \ge 1] A_k \bm{x}_k + B_k \bm{u}_k,
+$$
+
+so $S_x$ has $A_1, \dots, A_{T-1}$ on its subdiagonal blocks, $S_u = \mathrm{blkdiag}(B_0, \dots, B_{T-1})$, and $\bm{s}_w = (\bm{w}_0, \dots, \bm{w}_{T-1}) + \bm{e}_1 \otimes A_0 \bm{x}_0$.
+The pattern of the rows is the same as for a time-invariant model: every block declares the same tracked entries (see [Model Entries](runtime-updates.md#model-entries-initial-nonzeros-or-full)).
+With only a time-varying offset (`ModelVariation::TimeVaryingOffset`), $A_k = A$ and $B_k = B$ and only the bounds change.
 
 ### Cost Terms
 
@@ -349,7 +363,7 @@ $$
 \underbrace{\mathbf{1}_{\eta_{\mathrm{r}}} \otimes \bm{u}_{\mathrm{max}}}_{\bm{\upsilon}_{\mathrm{usat}}}
 $$
 
-The $\eta_{\mathrm{r}} \times \eta$ matrix $\Omega$ maps the control points of each input channel to the control points of the same spline on a refined knot vector (knot insertion), keeping only the $\eta_{\mathrm{r}}$ refined control points that some sample depends on.
+The $\eta_{\mathrm{r}} \times \eta$ matrix $\Omega$ maps the control points of each input channel to the control points of the same input curve on a refined knot vector (knot insertion), keeping only the $\eta_{\mathrm{r}}$ refined control points that some sample depends on.
 It is banded (each row has at most $p+1$ nonzeros) and depends only on the knots, so it is computed once at construction.
 For $p \le 1$, `Refined` uses the `ControlPoints` ($p = 0$) or `Trajectory` ($p = 1$) rows, and for $p \ge 2$ it uses the `Trajectory` rows when $\eta_{\mathrm{r}} \ge T$.
 See [Input Bounds](input-parameterization.md#input-bounds).
@@ -583,6 +597,22 @@ $A_{\mathrm{model}}$,
 $\bm{\ell}_{\mathrm{model}}$,
 and $\bm{\upsilon}_{\mathrm{model}}$ are all empty.
 
+#### Time-Varying Models
+
+With a time-varying model, $\bm{x}_{k+1} = A_k \bm{x}_k + B_k \bm{u}_k + \bm{w}_k$, the powers of $A$ become products of the steps' matrices.
+Writing $S_k$ and $\bm{v}_k$ for the block rows of $S$ and $\bm{v}$ that give $\bm{x}_{k+1}$, and $\Psi_k$ for the rows of $(I_T \otimes I_m)\Psi^p(\boldsymbol{\tau})$ that give $\bm{u}_k$ (so $\bm{u}_k = \Psi_k \bm{z}_{\mathrm{c}}$), the library builds them step by step:
+
+$$
+\begin{align}
+    S_0 &= B_0 \Psi_0, & S_k &= A_k S_{k-1} + B_k \Psi_k, \\
+    \bm{v}_0 &= A_0 \bm{x}_0 + \bm{w}_0, & \bm{v}_k &= A_k \bm{v}_{k-1} + \bm{w}_k,
+\end{align}
+$$
+
+for $k = 1, \dots, T-1$, which is the same recursion as for a time-invariant model with each step's $A_k$, $B_k$, $\bm{w}_k$.
+In closed form, the block of $S$ that maps $\bm{u}_i$ to $\bm{x}_{k+1}$ is $A_k A_{k-1} \cdots A_{i+1} B_i$ for $i \le k$.
+With only a time-varying offset, $S$ is that of the time-invariant model and only $\bm{v}$ uses the per-step offsets.
+
 ### Cost Terms
 
 Starting with the cost function we derived above:
@@ -741,7 +771,7 @@ $$
 \underbrace{\mathbf{1}_{\eta_{\mathrm{r}}} \otimes \bm{u}_{\mathrm{max}}}_{\bm{\upsilon}_{\mathrm{usat}}}
 $$
 
-The $\eta_{\mathrm{r}} \times \eta$ matrix $\Omega$ maps the control points of each input channel to the control points of the same spline on a refined knot vector (knot insertion), keeping only the $\eta_{\mathrm{r}}$ refined control points that some sample depends on.
+The $\eta_{\mathrm{r}} \times \eta$ matrix $\Omega$ maps the control points of each input channel to the control points of the same input curve on a refined knot vector (knot insertion), keeping only the $\eta_{\mathrm{r}}$ refined control points that some sample depends on.
 It is banded (each row has at most $p+1$ nonzeros) and depends only on the knots, so it is computed once at construction.
 For $p \le 1$, `Refined` uses the `ControlPoints` ($p = 0$) or `Trajectory` ($p = 1$) rows, and for $p \ge 2$ it uses the `Trajectory` rows when $\eta_{\mathrm{r}} \ge T$.
 See [Input Bounds](input-parameterization.md#input-bounds).
@@ -860,19 +890,19 @@ With `bounded_states` listing $n_b$ of the $n$ states, let $E_b \in \R^{n_b \tim
 The state saturation rows become $(I_T \otimes E_b)$ times the state rows above, with bounds $\mathbf{1}_T \otimes \bm{x}_{\mathrm{min}}$ and $\mathbf{1}_T \otimes \bm{x}_{\mathrm{max}}$ of size $n_b$ (and $-(I_T \otimes E_b)\bm{v}$ in the condensed formulation): $n_b T$ rows instead of $nT$.
 In the condensed formulation these are the selected rows of $S$, so no product is needed.
 
-Soft bounds add one slack per bounded state, $\bm{s} \in \R^{n_b}$, after the formulation's variables.
+Soft bounds add one slack per bounded state, $\bm{s}_x \in \R^{n_b}$, after the formulation's variables.
 A row can not hold one slack on both of its sides, so each limit becomes its own one-sided row:
 
 $$
 \begin{aligned}
-(I_T \otimes E_b)\, \bm{x} - \mathbf{1}_T \otimes \bm{s} &\leq \mathbf{1}_T \otimes \bm{x}_{\mathrm{max}}, \\
-(I_T \otimes E_b)\, \bm{x} + \mathbf{1}_T \otimes \bm{s} &\geq \mathbf{1}_T \otimes \bm{x}_{\mathrm{min}}, \\
-\bm{s} &\geq \mathbf{0},
+(I_T \otimes E_b)\, \bm{x} - \mathbf{1}_T \otimes \bm{s}_x &\leq \mathbf{1}_T \otimes \bm{x}_{\mathrm{max}}, \\
+(I_T \otimes E_b)\, \bm{x} + \mathbf{1}_T \otimes \bm{s}_x &\geq \mathbf{1}_T \otimes \bm{x}_{\mathrm{min}}, \\
+\bm{s}_x &\geq \mathbf{0},
 \end{aligned}
 $$
 
 which is $2 n_b T + n_b$ rows.
-The penalty $J_s = \bm{\rho}_1^\T \bm{s} + \bm{s}^\T \diag(\bm{\rho}_2) \bm{s}$ is scaled by $\frac{1}{2}$ like the rest of the cost, so the slack block of $P$ is $\diag(\bm{\rho}_2)$ and the slack part of $\bm{q}$ is $\frac{1}{2} \bm{\rho}_1$.
+The penalty $J_s = \bm{\rho}_{x,1}^\T \bm{s}_x + \bm{s}_x^\T \diag(\bm{\rho}_{x,2}) \bm{s}_x$ is scaled by $\frac{1}{2}$ like the rest of the cost, so the slack block of $P$ is $\diag(\bm{\rho}_{x,2})$ and the slack part of $\bm{q}$ is $\frac{1}{2} \bm{\rho}_{x,1}$.
 
 ### Input Rate Cost
 
@@ -901,6 +931,15 @@ Since $\Psi = \Phi \otimes I_m$, $(D \Psi)^\T \bar{R}_\Delta (D \Psi) = G \otime
 $G$ depends only on the basis (banded for B-splines, dense for a custom basis), so it is computed once; a weight change only rescales it.
 The previous input $\bm{u}_{-1}$ changes after every solve, so $\bm{q}$ is updated at every solve when this cost is enabled.
 
+With `InputRateCostMode::ControlPoints`, $D_T \Phi$ is replaced by the weighted control point differences: $G = \bm{e}_1 \bm{e}_1^\T + D_\eta^\T W D_\eta$ with $W = \diag(w_1, \dots, w_{\eta-1})$, which is tridiagonal, and $\Phi_0 = \bm{e}_1^\T$ (since $\bm{u}_0 = \bm{c}_0$), so the linear part is the same.
+The weights come from the derivative of each input channel: $u'(t) = \sum_i d_i B_{i,p-1}(t)$ with $d_i = p (c_i - c_{i-1}) / (t_{i+p} - t_i)$, so by convexity $u'(t)^2 \leq \sum_i d_i^2 B_{i,p-1}(t)$, and integrating, with $\int B_{i,p-1} = (t_{i+p} - t_i) / p$,
+
+$$
+\sum_{k=1}^{T-1} (u_k - u_{k-1})^2 \leq \int_0^{T-1} u'(t)^2 \, dt \leq \sum_{i=1}^{\eta-1} w_i (c_i - c_{i-1})^2,
+$$
+
+where the first inequality is Cauchy-Schwarz on each sample step.
+
 ### Input Cost on the Sampled Inputs
 
 The derivations above use the input cost on the control points (`InputCostMode::ControlPoints`), whose block of $P$ is $\bar{R} = I_\eta \otimes R$.
@@ -923,6 +962,33 @@ $\Phi^\T \Phi$ depends only on the basis, so it is computed once and declared in
 For a B-spline of degree $p$ it is banded with bandwidth $2p + 1$ (diagonal for degree 0, where its entries are the block lengths of move-blocking), and it is dense for a custom basis.
 A reference change only updates $\bm{q}$, accumulated sample by sample from the band of $\Phi$, so it needs no matrix update or refactorization.
 
+### Without Tracked States
+
+Without tracked states (`StateOutputCostMode::Outputs` or `Off`), $\bar{Q}$ is zero except its last block, $Q_{\mathrm{f}}$.
+The sparse formulation writes the same diagonal with zeros, and the condensed formulation computes $S^\T \bar{Q} S$ and $S^\T \bar{Q} (\bm{v} - \bm{x}_{\mathrm{ref}})$ only over the rows of $S$ for $\bm{x}_T$, instead of multiplying zeros.
+
+### Linear Cost
+
+The linear cost $\bm{q}_x^\T \bm{x} + \bm{q}_u^\T \bm{u}$ (stacked over the horizon) only adds to $\bm{q}$, scaled by $\frac{1}{2}$ like the rest of the cost (as the linear part of the slack penalty is).
+With $\bm{u} = \Psi \bm{c}$, its control point part is $\frac{1}{2} \Psi^\T \bm{q}_u$, accumulated sample by sample from the band of $\Phi$ as for the sampled reference above.
+Its state part is $\frac{1}{2} \bm{q}_x$ on the state columns in the sparse formulation, and $\frac{1}{2} S^\T \bm{q}_x$ in the condensed one, since $\bm{x} = S \bm{c} + \bm{v}$ and $\bm{q}_x^\T \bm{v}$ does not depend on $\bm{c}$.
+So a change of $\bm{q}_x$ or $\bm{q}_u$ never touches $P$, and only a model change recomputes the condensed $S^\T \bm{q}_x$.
+
+### Output Cost
+
+The output cost $\sum_{k=0}^{T} (\bm{y}_k - \bm{y}_{\mathrm{ref},k})^\T W_k (\bm{y}_k - \bm{y}_{\mathrm{ref},k})$ with $\bm{y}_k = C \bm{x}_k + D \bm{u}_k$ for $k < T$, $\bm{y}_T = C \bm{x}_T$, $W_k = W$ for $k < T$, and $W_T = W_{\mathrm{f}}$ is written as above, scaled by $\frac{1}{2}$.
+Let $\Psi_k$ be the rows of $\Psi$ for $\bm{u}_k$.
+
+- Sparse: $P$ gains $C^\T W_k C$ on each block of $\bm{x}_k$ ($k = 1, \dots, T$), $\Psi_k^\T D^\T W C$ between the control points and $\bm{x}_k$, and $\sum_k \Psi_k^\T D^\T W D \Psi_k$ on the control points; $\bm{q}$ gains $-C^\T W_k \bm{y}_{\mathrm{ref},k}$ on $\bm{x}_k$ and $\Psi_k^\T D^\T W \bm{e}_k$ on the control points, with $\bm{e}_0 = C \bm{x}_0 - \bm{y}_{\mathrm{ref},0}$ and $\bm{e}_k = -\bm{y}_{\mathrm{ref},k}$ otherwise.
+  These blocks hold the entries the tracked entries of $C$ and $D$ can reach for any $W$ (see `ModelSparsity`): every entry with `Full`, and with `InitialNonzeros` the entries $(i, j)$ for which some output row has nonzeros in both columns $i$ and $j$ at initialization.
+  The block of $\bm{x}_T$ shares the entries of the terminal state cost above its diagonal, which are declared when either can be nonzero at initialization (a dense $Q_{\mathrm{f}}$, or an output row with two tracked entries of $C$).
+- Condensed: with $\bm{x}_k = S_k \bm{c} + \bm{v}_k$, $\bm{y}_k = M_k \bm{c} + C \bm{v}_k$ with $M_k = C S_k + D \Psi_k$ (and $M_0 = D \Psi_0$, $\bm{v}_0 = \bm{x}_0$, $M_T = C S_T$), so $P$ gains $M^\T \bar{W} M$ and $\bm{q}$ gains $M^\T \bar{W} (C \bm{v} - \bm{y}_{\mathrm{ref}})$, with $M$ and $\bar{W} = \mathrm{blkdiag}(W, \dots, W, W_{\mathrm{f}})$ stacked over $k = 0, \dots, T$.
+  $M$ is rebuilt with $P$ on a model or weight change, and the vector part is updated at every solve, since $\bm{v}$ depends on $\bm{x}_0$.
+
+With $C = I$, $D = 0$, and $W_{\mathrm{f}} = W$ this is the state cost on $\bm{x}_1, \dots, \bm{x}_T$ with $Q = Q_{\mathrm{f}} = W$ (the $k = 0$ term is then constant), and with $C = 0$ and $D = I$ it is the input cost on the sampled inputs.
+
+With time-varying outputs (`ModelVariation::TimeVarying`), each step's $C_k$ and $D_k$ (and $C_T$) replace $C$ and $D$ in its terms: the sparse blocks of step $k$ hold $C_k^\T W_k C_k$, $\Psi_k^\T D_k^\T W C_k$, and $\Psi_k^\T D_k^\T W D_k \Psi_k$ on the same entries at every step, and the condensed $M_k = C_k S_k + D_k \Psi_k$.
+
 ### General and Terminal Constraints
 
 The general constraints pair $\bm{x}_k$ with $\bm{u}_k$, while the stacked state $\bm{x}$ starts at $\bm{x}_1$, so the $k = 0$ rows only hold the input part, with the measured state moved into the bounds:
@@ -932,6 +998,8 @@ $$
 \qquad
 \bm{h}_{\min} \leq H_x \bm{x}_k + H_u \bm{u}_k \leq \bm{h}_{\max} \quad k = 1, \dots, T-1.
 $$
+
+A $k = 0$ row without an input part (a zero row of $H_u$, or a basis with $\bm{u}_0 = \mathbf{0}$) has bounds $\pm\infty$ instead, since it can not change the solution and would only make the QP infeasible when $\bm{x}_0$ violates it.
 
 With $\bm{u} = \Psi^p(\bm{\tau})\, \bm{c}$, the input part of all $n_h T$ rows is $(I_T \otimes H_u)\, \Psi^p(\bm{\tau})\, \bm{c}$: row block $k$ holds $H_u$ times the basis weights of $\bm{u}_k$ on the control points of its band.
 The state part of the rows for $k \geq 1$ is $H_x$ applied to $\bm{x}_1, \dots, \bm{x}_{T-1}$, which each formulation writes as it writes state rows:
@@ -944,6 +1012,11 @@ The terminal rows are the same state rows for $\bm{x}_T$ alone: $H_{\mathrm{f}}$
 State bounds on selected states are the special case $H_u = 0$ with $H_x = E_b$.
 
 The general rows add $n_h T$ rows and the terminal rows $n_{h,\mathrm{f}}$, after every other block of $A_{\mathrm{qp}}$.
+
+These blocks hold only the hard constraints; the soft ones form their own block after each, built like soft state bounds.
+Their slacks $\bm{s}_h$ and $\bm{s}_{\mathrm{f}}$ follow the state bound slacks, and the block holds the rows of $\breve{H}_x$ and $\breve{H}_u$ (or $\breve{H}_{\mathrm{f}}$), written like the hard rows, with $-\bm{s}_h$ (or $-\bm{s}_{\mathrm{f}}$) and only the upper bounds, then the same rows with $+\bm{s}_h$ and only the lower bounds, then $\bm{s}_h \geq \mathbf{0}$: $2 \breve{n}_h T + \breve{n}_h$ rows for general constraints and $3 \breve{n}_{h,\mathrm{f}}$ for terminal ones.
+The $k = 0$ rows keep $\bm{x}_0$ in their bounds, and a $k = 0$ row without an input part stays unbounded on both sides.
+The penalties enter $P$ and $\bm{q}$ as for the state bounds.
 The general bounds depend on $\bm{x}_0$ (through the $k = 0$ rows in both formulations, and through $\bm{v}$ in the condensed one), and so do the condensed terminal bounds (through $\bm{v}$), so they are updated at every solve.
 
 ## Accessing the QP
@@ -960,13 +1033,17 @@ Neither function is meant for the control loop: both copy the QP, and `assembleQ
 | `control_points` | variables | the input coefficients $\bm{c}$ |
 | `states` | variables | sparse formulation only: $\bm{x}_1, \dots, \bm{x}_T$ |
 | `state_slacks` | variables | soft state bounds: one slack per bounded state |
+| `general_slacks` | variables | one slack per soft general constraint (`num_general_constraints_soft`) |
+| `terminal_slacks` | variables | one slack per soft terminal constraint (`num_terminal_constraints_soft`) |
 | `dynamics` | rows | sparse formulation only: the model as equality rows |
 | `input_bounds` | rows | input bounds on the control points, the sampled inputs, or the refined control points |
 | `initial_slew` | rows | `slew_initial_input` |
 | `slew_bounds` | rows | `slew_bounds` `ControlPoints` (control point differences) or `Trajectory` (sampled changes) |
-| `state_bounds` | rows | `state_bounds` `Hard` or `Soft` (soft: upper rows, lower rows, then $\bm{s} \ge 0$) |
-| `general_constraints` | rows | `num_general_constraints` rows per step, steps in order |
-| `terminal_constraints` | rows | `num_terminal_constraints` rows on $\bm{x}_T$ |
+| `state_bounds` | rows | `state_bounds` `Hard` or `Soft` (soft: upper rows, lower rows, then $\bm{s}_x \ge 0$) |
+| `general_constraints` | rows | the hard general constraints, rows per step, steps in order |
+| `soft_general_constraints` | rows | the soft general constraints: upper rows, lower rows, then $\bm{s}_h \ge 0$ |
+| `terminal_constraints` | rows | the hard terminal constraints, on $\bm{x}_T$ |
+| `soft_terminal_constraints` | rows | the soft terminal constraints: upper rows, lower rows, then $\bm{s}_{\mathrm{f}} \ge 0$ |
 
 For example, to hand the QP to another solver or to count its rows and nonzeros:
 
