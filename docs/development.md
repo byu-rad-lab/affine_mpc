@@ -307,6 +307,14 @@ If `main` already has changes that should wait for a later release, make the pat
 1. Create the GitHub release with the new tag and that branch as its target, and publish it.
 1. Bring the fix into `main` with a PR (without the version bump if `main` is already ahead).
 
+### Wheels for a New Platform
+
+PyPI accepts new files for a released version, so wheels for a platform added to the build matrix can join the current release instead of waiting for the next one:
+
+1. Merge the workflow change into `main`.
+1. Run `Build and publish to PyPI` by hand on `main` with the release's tag (e.g. `v0.7.0`), the new runners as a JSON list (e.g. `["ubuntu-26.04-arm", "windows-11-arm"]`), and publish checked.
+   The run builds and tests the tag's sources on those runners and uploads only the files PyPI does not already have, so the existing wheels and the sdist stay as they were.
+
 ### Release Notes
 
 Start with one paragraph that summarizes the release, then use the sections that apply, in this order:
